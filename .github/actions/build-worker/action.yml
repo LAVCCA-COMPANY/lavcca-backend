@@ -53,9 +53,10 @@ runs:
         rm -rf _ai
         test -f apps/worker/mvp_ver_1_9_3.py && test -f apps/worker/requirements.txt && test -f apps/worker/copyright_detector/requirements.txt
 
+    # 러너의 containerd 이미지 저장소는 provenance 를 붙여 OCI image index 로 push → ECR BASIC 스캔 불가. 단일 매니페스트로 고정
     - name: Build
       shell: bash
-      run: docker build -t "lavcca-worker:${{ inputs.tag }}" "apps/worker"
+      run: docker build --platform linux/amd64 --provenance=false --sbom=false -t "lavcca-worker:${{ inputs.tag }}" "apps/worker"
 
     - name: Image size
       shell: bash
