@@ -34,8 +34,8 @@
 | `infra/supabase/migrations/0001_jobs.sql` | jobs·job_steps·feedback·copyright_matches·labels + RLS + anon/authenticated 최소 권한 | **dev 적용됨**(2026-10-21) |
 | `infra/supabase/migrations/0002_service_role_grants.sql` | service_role 에 5개 테이블 SELECT/INSERT/UPDATE/DELETE | **dev 적용됨**(2026-10-21) |
 | `infra/supabase/tests/`, `rollback/` | 카탈로그 검증(읽기 전용)·RLS 동작 테스트(ROLLBACK)·PostgREST 점검(`api_smoke.py`)·되돌리기 | dev 실행: 검증 8/8, RLS PASS, API 17/17 |
-| `infra/supabase/migrations/0003_rls_auto_enable_revoke.sql` | `public.rls_auto_enable()`(저장소 밖에서 생긴 이벤트 트리거 함수) 의 PUBLIC·anon·authenticated EXECUTE 철회 | **미적용**(PM 승인 대기). 격리 검증 `run_isolated.sh` |
-| `infra/supabase/migrations/0004_versions_agent_runs.sql` | model_versions·dataset_versions·model_status_history·agent_runs·agent_artifacts + jobs 버전 FK 2개 | **미적용**(PM 승인 대기). 설계·절차: `docs/SUPABASE_*.md` |
+| `infra/supabase/migrations/0003_rls_auto_enable_revoke.sql` | `public.rls_auto_enable()`(저장소 밖에서 생긴 이벤트 트리거 함수) 의 PUBLIC·anon·authenticated EXECUTE 철회 | **dev 적용됨**(2026-11-30) |
+| `infra/supabase/migrations/0004_versions_agent_runs.sql` | model_versions·dataset_versions·model_status_history·agent_runs·agent_artifacts + jobs 버전 FK 2개 | **dev 적용됨**(2026-11-30). 설계·절차: `docs/SUPABASE_*.md` |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
@@ -198,6 +198,9 @@ S3 Gateway 엔드포인트는 두지 않는다: 같은 리전 S3 전송은 원�
 | 2026-10-21 | `0002_service_role_grants.sql` | 성공. 검증 **8/8** (시퀀스 GRANT 불필요: id 는 IDENTITY) |
 | 2026-10-21 | `tests/0001_jobs_rls_test.sql` | `PASS`, 남은 테스트 데이터 0 (auth.users·5개 테이블 0행 확인, MCP 읽기 전용) |
 | 2026-10-21 | `tests/api_smoke.py` (PostgREST, 새 sb_ 키를 apikey 헤더로만) | **17/17 PASS** — publishable: 5개 테이블 HTTP 401 / secret: 5개 테이블 HTTP 200·`count=exact` 0행 / 없는 id PATCH: 204·`*/0` / jobs 전후 0→0 (MCP 로 재확인) |
+| 2026-11-30 | 백업 `pg_dump`(public + auth.users) → `tests/verify_backup.sh` | 실제 dev 백업 복원 **7/7 PASS**(함수 md5 `846ec2fb…` 일치, auth.users 0행). 파일은 PM WSL 홈 700 폴더 |
+| 2026-11-30 | `0003_rls_auto_enable_revoke.sql` → `0004_versions_agent_runs.sql` (ChatGPT 의 Supabase 연결, PM 승인) | 성공. 0003_0004_verify **14/14**, 0001_jobs_verify **8/8**, RLS 테스트 2종 PASS, public 테이블 10, jobs 컬럼 18, 기존 데이터 변동 없음, 테스트 잔여 0, Security Advisor SECURITY DEFINER 경고 해소. **`supabase_migrations.schema_migrations` 에 이력 2행 생김**(0003·0004 — 0001·0002 는 이 표만) |
+| 2026-11-30 | `tests/api_smoke.py` (10개 테이블, PM 창에서 키 숨김 입력) | **32/32 PASS** — publishable: 10개 HTTP 401(42501) / secret: 10개 HTTP 200·`count=exact` 0행 / 없는 id PATCH 204·`*/0` / jobs 0→0 |
 
 `api_smoke.py` 는 PM 터미널에서 `python infra/supabase/tests/api_smoke.py` 로 실행한다. 키는 숨김 입력(getpass)으로만 받고, 대상이 dev 가 아니면 키를 묻기 전에 중단한다.
 쓰기는 무작위 없는 id 에 대한 PATCH 1건뿐이다(0행). 출력은 HTTP 코드·행 수·Content-Range 만.
