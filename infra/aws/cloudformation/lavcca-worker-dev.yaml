@@ -14,6 +14,11 @@ Parameters:
     Default: bootstrap
     AllowedPattern: "^[A-Za-z0-9._-]{1,128}$"
     Description: Git SHA tag pushed by GitHub Actions. "bootstrap" until the first image exists (task cannot run yet).
+  ImageDigest:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^sha256:[a-f0-9]{64}$"
+    Description: Promoted production image digest. When set, the task runs exactly this image (ImageTag is ignored).
   TaskCpu:
     Type: String
     Default: "4096"
@@ -66,6 +71,7 @@ Parameters:
 
 Conditions:
   CreateOidc: !Equals [!Ref CreateGitHubOidcProvider, "true"]
+  UseDigest: !Not [!Equals [!Ref ImageDigest, ""]]
 
 Resources:
   WorkerRepository:
@@ -305,7 +311,7 @@ Resources:
     Type: AWS::ECS::Cluster
     Properties:
       ClusterName: lavcca-dev
-      CapacityProviders: [FARGATE]
+      CapacityProviders: [FARGATE, FARGATE_SPOT]
       ClusterSettings:
         - Name: containerInsights
           Value: disabled
@@ -330,11 +336,15 @@ Resources:
       TaskRoleArn: !GetAtt WorkerTaskRole.Arn
       ContainerDefinitions:
         - Name: worker
-          Image: !Sub "${WorkerRepository.RepositoryUri}:${ImageTag}"
+          Image: !If
+            - UseDigest
+            - !Sub "${WorkerRepository.RepositoryUri}@${ImageDigest}"
+            - !Sub "${WorkerRepository.RepositoryUri}:${ImageTag}"
           Essential: true
-          StopTimeout: 30
+          StopTimeout: 120          # Fargate maximum: the worker needs time to record retry_later on SIGTERM
           Environment:
             - { Name: MVP_LOGGING, Value: "1" }
+            - { Name: WORKER_TIMEOUT_SEC, Value: "3600" }
             - { Name: USE_LEARNED_DB, Value: "false" }
             - { Name: LEARN_TO_DB, Value: "false" }
             - { Name: GEN_MODEL_FALLBACK, Value: models/gemini-3.6-flash }
