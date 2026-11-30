@@ -94,9 +94,10 @@ set local role service_role;
 select set_config('request.jwt.claims', '', true);
 do $$
 begin
-  assert (select count(*) from public.jobs) = 3, 'service_role: jobs 전체';
-  assert (select count(*) from public.feedback) = 2, 'service_role: feedback 전체';
-  assert (select count(*) from public.job_steps) = 1 and (select count(*) from public.labels) = 1, 'service_role: 내부 테이블';
+  assert (select count(*) from public.jobs where id like 'rls%') = 3, 'service_role: jobs 전체';   -- 기존 데이터가 있어도(테스트 행만 센다)
+  assert (select count(*) from public.feedback where job_id like 'rls%') = 2, 'service_role: feedback 전체';
+  assert (select count(*) from public.job_steps where job_id like 'rls%') = 1
+     and (select count(*) from public.labels where job_id like 'rls%') = 1, 'service_role: 내부 테이블';
   -- api Lambda: uploading → queued 조건부 갱신 / dispatcher·워커: 상태 갱신
   insert into public.jobs (id, user_id, input_key)
     values ('rlsSvc', '00000000-0000-4000-8000-00000000000a', 'uploads/rlsSvc/a.mp4');
