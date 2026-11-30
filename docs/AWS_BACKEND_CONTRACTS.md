@@ -44,8 +44,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 이미 실행·끝난 작업의 메시지 | 같은 규칙으로 무시(상태 그대로) |
 | RunTask 실패 | `running→queued` 되돌림 후 재시도 |
 
-남은 위험(shortcut): 잡은 직후 Lambda 가 죽으면(RunTask 전) 작업이 `running` 으로 남는다. 워커 제한 시간이 1시간이므로
-`status='running' and started_at < now() - interval '2 hours'` 를 정리 대상으로 본다 — 정리 작업(sweeper)은 후속.
+고착 재조정(`dispatcher.reconcile`, 10분 일정, 장애 주입 테스트 `tests/test_fault_injection.py`):
+- 잡은 뒤 RunTask 전에 Lambda 가 죽어 `running` 인데 **이 작업의 태스크(`startedBy=job-<id>`)가 없고** 10분이 지났으면 → 한 번 `queued` 로 되돌려 메시지를 다시 넣는다(`jobs.error` 에 표시). 또 그러면 `failed`(무한 반복 없음).
+- 태스크가 살아 있는데 `running` 이 2시간을 넘으면(워커 제한 3600초 + 유예 300초보다 길게) → `StopTask` → task_stopped 가 `failed`. 워커가 SIGTERM 을 처리하면 `retry_later` 로 끝난다.
+- `queued` 가 6시간을 넘으면(메시지 유실) → `failed`. 모든 갱신은 상태 + `started_at` 조건부라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.
 
 ## 4. ECS 동시 실행·자원 상한
 
@@ -64,6 +66,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | api | uploading→queued, queued→uploading(큐 실패) |
 | dispatcher | queued→running(잡기), running→queued(RunTask 실패), running→failed(마지막 수신 실패), queued→retry_later(지연 한도) |
 | task_stopped | queued,running→failed(워커가 상태를 못 남기고 죽음) |
+| reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째), queued→failed(6시간) — 태스크 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | running→ok·partial·failed·retry_later(무조건 갱신, 끝난 뒤 task_stopped 는 바꾸지 않음) |
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
@@ -103,18 +106,6 @@ secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS �
 
 실환경 검증에 필요한 것: API·큐·Lambda 스택 템플릿(다음 PR) → change set 승인 → 이미지 승격·CS-1(`docs/AWS_P0_AUDIT.md` §4).
 
-## 배포 계획 — 스택 `lavcca-api-dev` (승인 대상, 미실행)
+## 배포 계획
 
-템플릿 `infra/aws/cloudformation/lavcca-api-dev.yaml` — **별도 스택**이라 운영 중인 `lavcca-worker-dev` 는 바뀌지 않는다.
-검증: cfn-lint 0건, `validate-template` 통과(CAPABILITY_NAMED_IAM), 계약 테스트(큐 180초 = 6×30초, 수신 3회 = MAX_RECEIVES,
-예약 동시성 1·배치 1, MaxRunning 1~4, CORS 없음, 경로 3개 = api.py, 역할 = 정책 파일 + 비밀 읽기, 평문 키 없음). 변이 시험으로 테스트가 깨짐을 확인.
-
-새 리소스 23개(전부 추가, 기존 리소스 변경 0): HTTP API 1·통합 1·경로 3·스테이지 1(스로틀 10 rps/버스트 20, 접근 로그) ·
-Lambda 3(arm64, python3.12)·권한 2·SQS 매핑 1 · SQS 2(본 큐·DLQ, SSE) · IAM 역할 3(api·dispatcher·task-stopped 분리) ·
-EventBridge 규칙 1(클러스터 `lavcca-dev` STOPPED) · 로그 그룹 4(14일) · 시크릿 1(`lavcca/dev/lambda`, 값은 콘솔에서, 삭제 시 보존).
-
-고정비(서울): 시크릿 $0.40/월 + 로그 소량. 요청 비용(HTTP API·Lambda·SQS)은 dev 규모에서 무료 한도 안. 워커 비용은 작업당(§4).
-
-순서: ① Lambda zip 업로드(`lambdas/<git sha>.zip`) ② change set(CREATE) 검토 — 23개 Add 만 ③ 실행 ④ 시크릿 값 입력(PM 콘솔)
-⑤ 스모크: 토큰 없이 `POST /jobs` → 401 `UNAUTHENTICATED`, 없는 경로 404 ⑥ CS-1(이미지 승격·digest) 뒤 영상 1건 E2E → §완료 판정의 실환경 칸.
-Rollback: `delete-stack`(큐가 비어 있을 때) — 시크릿은 보존, 나머지 삭제. 워커 스택·S3·Supabase 는 영향 없음.
+`docs/AWS_DEPLOY_PLAN.md`(스택 3개 순서, 예상 Change Set, 비용, rollback, 승인 범위).

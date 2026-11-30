@@ -276,7 +276,9 @@ Resources:
       Role: !GetAtt DispatcherRole.Arn
       MemorySize: 256
       Timeout: 30
-      ReservedConcurrentExecutions: 1   # one decision at a time: the running-count check does not race
+      # One decision at a time: the running-count check does not race. Needs the account Lambda concurrency
+      # quota >= 11 (AWS keeps 10 unreserved; new accounts start at 10 — quota increase before deploying).
+      ReservedConcurrentExecutions: 1
       Environment:
         Variables:
           CLUSTER: !Ref ClusterName
@@ -346,8 +348,7 @@ Resources:
       Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
       Role: !GetAtt ReconcilerRole.Arn
       MemorySize: 128
-      Timeout: 60
-      ReservedConcurrentExecutions: 1   # never two reconcilers at once
+      Timeout: 60                       # no reserved concurrency: every update is conditional, overlap is harmless
       Environment:
         Variables:
           CLUSTER: !Ref ClusterName
