@@ -80,5 +80,8 @@ Claude Code 세션은 dev 에 직접 접속하지 않았다(접속 수단 없음
 - `tests/dev_state_fixture.sql` 정의의 md5(같은 방식 `md5(pg_get_functiondef(...))`, 격리 DB) = `fe9cd616ff7419ce599172896aa23db2` ≠ dev `846ec2fb…`. **본문이 다르다.**
 - 0003 에 대한 영향: 0003 은 EXECUTE 만 철회하고, 이벤트 트리거는 본문과 무관하게 발동 시 EXECUTE 를 검사하지 않는다 → 0003 의 동작·안전성 판단은 바뀌지 않는다.
 - 남는 차이: 0004 가 public 에 테이블을 만들 때 실제 본문이 어떻게 반응하는지, 직접 호출 시 무엇을 하는지는 실제 본문으로 확인해야 한다.
-- 해소 방법: 적용 전 논리 백업(`public-*.sql`)에 실제 정의가 들어 있다. `tests/verify_backup.sh` 를 `EXPECT_FN_MD5=846ec2fb… EXTRACT_FN=<파일>` 로 돌리면
+- **해소(2026-11-30):** dev 논리 백업(`20261130-222840`, server 17.11, 5개 테이블·auth.users 0행, 백업 시점 fn md5 `846ec2fb…`)에서
+  정의를 꺼내 `tests/dev_state_fixture.sql` 에 그대로 넣었다 → 픽스처 md5 = dev 값(`run_isolated.sh` 가 매번 확인), 격리 테스트 44/44 PASS.
+  실제 본문: public 의 `CREATE TABLE`/`CREATE TABLE AS`/`SELECT INTO` 만 RLS 켬, 실패는 로그만 — 0003·0004 판단 변화 없음.
+- (이전 절차) 적용 전 논리 백업(`public-*.sql`)에 실제 정의가 들어 있다. `tests/verify_backup.sh` 를 `EXPECT_FN_MD5=846ec2fb… EXTRACT_FN=<파일>` 로 돌리면
   복원 정의가 dev 와 같은지 확인하고 정의를 꺼낸다 → 픽스처를 실제 정의로 바꾸고 `run_isolated.sh` 43단계를 다시 통과시킨 뒤 0004 를 적용한다(`SUPABASE_MIGRATION_PLAN.md` §4).

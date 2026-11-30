@@ -64,7 +64,9 @@ EXPECT_FN_MD5=846ec2fbff751d24b890656d63c3a9bf EXTRACT_FN=$HOME/lavcca-db-backup
 ```
 
 기대: `PASS 7 / FAIL 0` — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
-`0001_jobs_rls_test` PASS, 이벤트 트리거 있음·anon/authenticated 실행 불가, 행 수 출력. (합성 백업으로 시험: 7/7 PASS, 2026-11-30)
+`0001_jobs_rls_test` PASS, 이벤트 트리거 있음·anon/authenticated 실행 불가, 행 수 출력.
+실행 기록(2026-11-30): 실제 dev 백업 **7/7 PASS**. 이미지의 `auth.users` 는 GoTrue 스키마가 아닌 자리표시자라, 덤프에 데이터 행이 없으면
+행 수(0)만 판정하고 열 호환은 미검증으로 표시한다. 행이 있으면 복원을 시도해 실패 시 FAIL(합성 백업 2행: 복원 PASS).
 
 ### 4-3. 실제 정의로 격리 테스트 재실행
 
