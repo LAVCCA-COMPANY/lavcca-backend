@@ -1,13 +1,14 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Lavcca dev job API: API Gateway HTTP API -> api Lambda -> SQS (+DLQ) -> dispatcher Lambda -> ECS RunTask,
-  plus the ECS task-stopped handler. Separate stack from lavcca-worker-dev (that stack is not modified).
+  plus the ECS task-stopped handler and the stuck-job reconciler (every 10 minutes). Separate stack from lavcca-worker-dev (that stack is not modified).
   Contracts: docs/AWS_BACKEND_CONTRACTS.md. Not deployed; apply only through a reviewed change set.
 
 Parameters:
   CodeBucket:
     Type: String
-    Description: Bucket holding the Lambda zip (supa.py jobmsg.py api.py dispatcher.py). PM decision.
+    Default: lavcca-dev-artifacts
+    Description: Artifact bucket from stack lavcca-artifacts-dev (Lambda zip supa.py jobmsg.py api.py dispatcher.py).
   CodeKey:
     Type: String
     Description: Object key of the zip, versioned by Git SHA (e.g. lambdas/<sha>.zip).
@@ -86,6 +87,9 @@ Resources:
   TaskStoppedLogGroup:
     Type: AWS::Logs::LogGroup
     Properties: { LogGroupName: /aws/lambda/lavcca-dev-task-stopped, RetentionInDays: 14 }
+  ReconcilerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-dev-reconciler, RetentionInDays: 14 }
   ApiAccessLogGroup:
     Type: AWS::Logs::LogGroup
     Properties: { LogGroupName: /aws/apigateway/lavcca-dev-api, RetentionInDays: 14 }
@@ -202,6 +206,42 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub "${TaskStoppedLogGroup.Arn}"
 
+  ReconcilerRole:                   # finds this job's task, stops overdue tasks, requeues once
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaReconcilerLambdaRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: lavcca-reconciler
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: FindJobTasks
+                Effect: Allow
+                Action: ecs:ListTasks
+                Resource: "*"
+                Condition:
+                  ArnEquals: { "ecs:cluster": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}" }
+              - Sid: StopOverdueTasks
+                Effect: Allow
+                Action: ecs:StopTask
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${ClusterName}/*"
+              - Sid: Requeue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt JobsQueue.Arn
+              - Sid: SupabaseKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref LambdaSecret
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ReconcilerLogGroup.Arn}"
+
   # ── functions ──
   ApiFunction:
     Type: AWS::Lambda::Function
@@ -294,6 +334,44 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt TaskStoppedRule.Arn
+
+  ReconcilerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ReconcilerLogGroup
+    Properties:
+      FunctionName: lavcca-dev-reconciler
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.reconcile
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt ReconcilerRole.Arn
+      MemorySize: 128
+      Timeout: 60
+      ReservedConcurrentExecutions: 1   # never two reconcilers at once
+      Environment:
+        Variables:
+          CLUSTER: !Ref ClusterName
+          QUEUE_URL: !Ref JobsQueue
+          CLAIM_GRACE_SEC: "600"
+          RUNNING_MAX_SEC: "7200"      # > worker WORKER_TIMEOUT_SEC 3600 + 300 s grace
+          QUEUED_MAX_SEC: "21600"
+          SUPABASE_SECRET_ARN: !Ref LambdaSecret
+
+  ReconcileSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lavcca-dev-reconcile
+      ScheduleExpression: rate(10 minutes)
+      Targets:
+        - { Id: reconciler, Arn: !GetAtt ReconcilerFunction.Arn }
+
+  ReconcileInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReconcilerFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReconcileSchedule.Arn
 
   # ── HTTP API (no CORS until the web domain is decided; auth is the Supabase token checked in api.py) ──
   HttpApi:

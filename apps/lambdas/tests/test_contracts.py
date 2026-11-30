@@ -383,17 +383,22 @@ def test_api_stack_roles_least_privilege():
     t = API_TPL.read_text(encoding="utf-8")
     api_role = _actions(_block(t, "ApiRole", "DispatcherRole"))
     disp_role = _actions(_block(t, "DispatcherRole", "TaskStoppedRole"))
-    stopped_role = _actions(_block(t, "TaskStoppedRole", "ApiFunction"))
+    stopped_role = _actions(_block(t, "TaskStoppedRole", "ReconcilerRole"))
+    reconciler_role = _actions(_block(t, "ReconcilerRole", "ApiFunction"))
     json_actions = lambda n: {a for st in _policy(n)["Statement"]   # noqa: E731
                               for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])}
     # 정책 파일과 같은 권한 + 비밀 읽기만(로그 그룹은 템플릿이 만들므로 CreateLogGroup 없음)
     assert api_role == json_actions("api-lambda-policy.json") - {"logs:CreateLogGroup"} | {"secretsmanager:GetSecretValue"}
     assert disp_role == json_actions("dispatcher-lambda-policy.json") - {"logs:CreateLogGroup"} | {"secretsmanager:GetSecretValue"}
     assert stopped_role == {"secretsmanager:GetSecretValue", "logs:CreateLogStream", "logs:PutLogEvents"}
-    assert t.count('Resource: "*"') == 2                                 # TagResource·ListTasks 만(둘 다 조건 있음)
+    assert reconciler_role == {"ecs:ListTasks", "ecs:StopTask", "sqs:SendMessage", "secretsmanager:GetSecretValue",
+                               "logs:CreateLogStream", "logs:PutLogEvents"}   # S3·RunTask·PassRole 없음
+    assert t.count('Resource: "*"') == 3                                 # TagResource·ListTasks×2 만(모두 조건 있음)
+    assert t.count("ecs:cluster") == 3                                   # RunTask·ListTasks×2 는 클러스터 조건
+    assert "task/${ClusterName}/*" in t                                  # StopTask 는 리소스 ARN 으로 이 클러스터만
 
 
 def test_api_stack_has_no_plaintext_supabase_keys():
     t = API_TPL.read_text(encoding="utf-8")
     assert not re.search(r"SUPABASE_(URL|SERVICE_ROLE_KEY|ANON_KEY)\s*:", t)
-    assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 3
+    assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 4
