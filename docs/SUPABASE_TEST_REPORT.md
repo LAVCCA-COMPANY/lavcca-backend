@@ -11,10 +11,13 @@
 | 백엔드 회귀(Lambda) | `python -m pytest apps/lambdas/tests -q` · 같은 환경 | 29 | 0 | 0 | — |
 | 에이전트 가드 | `python -m pytest .claude/hooks -q` · 같은 환경 | 19 | 0 | 0 | — |
 | 같은 3개(Windows 로컬 Python 3.12) | `python -m pytest apps/worker/tests apps/lambdas/tests .claude/hooks -q` | 85 | 0 | 2 | — (SKIP: `google.genai` 미설치, SIGALRM 없음 → Linux 실행으로 대체, 위 0 SKIP) |
-| dev 읽기 전용 재확인 | `phase2_readonly_audit.sql`, `0001_jobs_verify.sql` | — | — | — | **미실행**(이 세션에 dev 접근 없음, PM 실행) |
-| PostgREST API 계약(dev) | `api_smoke.py`(10개 테이블) | — | — | — | **미실행**(0004 dev 적용 후) |
-| Security Advisor(dev) | 대시보드 | — | — | — | **미실행**(0003 dev 적용 후). 같은 조건의 SQL 검사는 격리에서 PASS |
-| CI | GitHub Actions `tests` | — | — | — | PR 생성 후 확인 |
+| dev 읽기 전용 재확인 | `phase2_readonly_audit.sql`, `0001_jobs_verify.sql` | 8/8 | 0 | 0 | — (외부 감사 증거: ChatGPT Supabase 연결, 2026-11-30) |
+| PostgREST API 계약(dev) | `api_smoke.py`(10개 테이블, 2026-11-30 적용 후) | 32 | 0 | 0 | — |
+| 실제 dev 백업 복원 | `verify_backup.sh` (백업 `20261130-222840`) | 7 | 0 | 0 | — (auth.users 열 호환은 0행이라 미검증 표시) |
+| dev 적용 후 검증(0003·0004) | `0003_0004_verify` / `0001_jobs_verify` / RLS 테스트 2종 | 14/14 · 8/8 · 2/2 | 0 | 0 | — (외부 증거: ChatGPT 가 적용·검증) |
+| 실제 정의 기반 격리 | `run_isolated.sh` (#38) | 44 | 0 | 0 | — |
+| Security Advisor(dev) | 대시보드 | 해소 | — | — | — (외부 증거: 0003 적용 후 SECURITY DEFINER 경고 없음) |
+| CI | GitHub Actions `tests` | #36·#37·#38 pytest SUCCESS | 0 | 0 | — |
 
 ## 2. 격리 실행 43단계 (run 7, 전체 출력 그대로)
 

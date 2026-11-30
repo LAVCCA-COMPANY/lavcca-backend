@@ -1,6 +1,6 @@
 # Supabase 최종 ERD (Phase 2)
 
-상태: **설계 확정안 — 0004 로 구현·격리 검증 완료, dev 미적용(PM 승인 대기).** 구현: `infra/supabase/migrations/0004_versions_agent_runs.sql`.
+상태: **확정 — 0004 로 구현, 격리 검증(44/44), dev 적용·검증 완료(2026-11-30).** 구현: `infra/supabase/migrations/0004_versions_agent_runs.sql`.
 이전 초안(PR #35 `02-erd-lineage-proposal`)과의 차이는 §1 결정에 적었다.
 
 ## 1. 핵심 결정

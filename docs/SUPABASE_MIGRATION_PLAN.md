@@ -11,6 +11,10 @@
 
 `schema_migrations` 를 손으로 만들지 않는다(나중 CLI 전환 때 형식 충돌).
 
+**2026-11-30 적용 후 상태:** 0003·0004 는 Supabase 연결(MCP 마이그레이션 적용)로 실행돼 `supabase_migrations.schema_migrations` 에 **2행**이 생겼다.
+0001·0002 는 여전히 `infra/README.md` T4 표에만 있다 → 이력의 원본은 계속 README 표(A)이고, DB 이력은 부분 사본이다.
+B(CLI)로 전환할 때는 0001·0002 를 `supabase migration repair --status applied` 로 기록해 맞춘다(재실행 금지). 앞으로의 마이그레이션도 같은 방식으로 적용해 두 기록을 함께 남긴다.
+
 ## 2. 적용 전 확인 (읽기 전용)
 
 1. `tests/0001_jobs_verify.sql` → 8/8.
