@@ -13,6 +13,7 @@
 | P3 | PR #43(staging 파이프라인 이식, `.github/`) 병합 | 대기 | main 에서 만든 이미지가 staging 으로 가게 |
 | P4 | 노출된 Google 키 교체(`docs/AWS_P0_AUDIT.md` §1) | 대기 | 워커 첫 실행 전 |
 | P5 | `lavcca/dev/lambda` 값 입력(스택 생성 직후, 콘솔) | — | Supabase URL·secret 키·publishable 키 JSON |
+| P6 | **저장소 시크릿 `LAVCCA_AI_READ_TOKEN` 재발급**(ai 저장소 Contents 읽기 전용, fine-grained) | 필요 | 10/27 등록 뒤 11/30 빌드에서 ai 체크아웃 거부(`could not read Username`) — 만료 추정. 없으면 단계 F(이미지 빌드) 불가 |
 
 ## 1. 순서와 예상 Change Set
 
@@ -87,4 +88,4 @@ Supabase 데이터는 어느 단계도 쓰지 않는다(재조정은 queued/runn
 2. 단계 A·C(새 스택 2개, 고정 ≈ $0.5/월) + B 업로드
 3. 단계 E(CS-1a, 워커 스택 파라미터) · F(main publish·승격) · G(CS-1b)
 4. 단계 H(유료 ECS 실행, 영상 1건 ≈ $0.2)
-5. PR 병합: #45 → #43 → (G 실행 뒤) #44
+5. PR 병합: #45 → #43(P6 뒤 build 재실행 통과 확인) → (G 실행 뒤) #44
