@@ -12,7 +12,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
 환경변수: UPLOAD_BUCKET(고객 업로드, 예 lavcca-dev-customer-uploads), UPLOAD_PREFIX(기본 uploads/),
           OUTPUT_BUCKET(결과, 예 lavcca-dev-datalake), OUTPUT_PREFIX(기본 ai-output/),
-          QUEUE_URL, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY,
+          QUEUE_URL, SUPABASE_SECRET_ARN(배포: Secrets Manager JSON) 또는 SUPABASE_URL·SUPABASE_ANON_KEY·SUPABASE_SERVICE_ROLE_KEY,
           DAILY_JOB_LIMIT(기본 5), MAX_UPLOAD_MB(기본 500)
 
 계약(요청·응답·오류 코드, SQS 메시지): docs/AWS_BACKEND_CONTRACTS.md. 오류 본문은 {"error": 사람용 문장, "code": 기계용 코드}.
@@ -24,7 +24,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import jobmsg
-from supa import Supabase, SupabaseError
+from supa import Supabase, SupabaseError, config as supa_config
 
 # 확장자 → 업로드 Content-Type(presigned POST 조건과 제출 시 확인). 확장자 목록은 mvp_ver_1_9_3 CLI 와 같음
 MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
@@ -62,8 +62,10 @@ def sqs():
 
 def supabase():
     if "supa" not in _clients:
-        _clients["supa"] = Supabase(_env("SUPABASE_URL"), _env("SUPABASE_SERVICE_ROLE_KEY"),
-                                    _env("SUPABASE_ANON_KEY"))
+        c = supa_config()
+        if not (c["SUPABASE_URL"] and c["SUPABASE_SERVICE_ROLE_KEY"] and c["SUPABASE_ANON_KEY"]):
+            raise RuntimeError("Supabase 설정 없음(SUPABASE_SECRET_ARN 또는 환경변수)")
+        _clients["supa"] = Supabase(c["SUPABASE_URL"], c["SUPABASE_SERVICE_ROLE_KEY"], c["SUPABASE_ANON_KEY"])
     return _clients["supa"]
 
 

@@ -89,3 +89,19 @@ class Supabase:
         if not total.isdigit():
             raise SupabaseError(f"count {table}: content-range 없음({cr!r})")
         return int(total)
+
+
+def config(get_secret=None) -> dict:
+    """SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY·SUPABASE_ANON_KEY.
+    SUPABASE_SECRET_ARN 이 있으면 Secrets Manager JSON 에서(배포 — 값이 Lambda 설정 화면에 평문으로 안 남는다), 없으면 환경변수(로컬·테스트).
+    get_secret(arn) -> SecretString 은 테스트용 주입."""
+    import os
+    arn = os.getenv("SUPABASE_SECRET_ARN")
+    if not arn:
+        return {k: os.getenv(k, "") for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY")}
+    if get_secret is None:
+        import boto3
+        sm = boto3.client("secretsmanager")
+        get_secret = lambda a: sm.get_secret_value(SecretId=a)["SecretString"]   # noqa: E731
+    data = json.loads(get_secret(arn))
+    return {k: str(data.get(k) or "") for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY")}

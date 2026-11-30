@@ -23,7 +23,7 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
           MAX_RECEIVES(기본 3 — 큐 RedrivePolicy maxReceiveCount 와 같게),
           CAPACITY_PROVIDER(비우면 Fargate 온디맨드, FARGATE_SPOT 이면 Spot — 클러스터에 Spot 용량 공급자 연결 필요.
             회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
-          SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+          SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY
 """
 import json
 import os
@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 
 import jobmsg
 from jobmsg import JOB_ID_RE
-from supa import Supabase
+from supa import Supabase, config as supa_config
 
 MAX_RUNNING_CAP = 4   # 비용 상한: 4 vCPU 태스크 × 4 ≈ $1.1/시간(서울 온디맨드). 넘는 설정은 거부
 _clients = {}
@@ -53,7 +53,10 @@ def _client(name):
 
 def supabase():
     if "supa" not in _clients:
-        _clients["supa"] = Supabase(_env("SUPABASE_URL"), _env("SUPABASE_SERVICE_ROLE_KEY"))
+        c = supa_config()
+        if not (c["SUPABASE_URL"] and c["SUPABASE_SERVICE_ROLE_KEY"]):
+            raise RuntimeError("Supabase 설정 없음(SUPABASE_SECRET_ARN 또는 환경변수)")
+        _clients["supa"] = Supabase(c["SUPABASE_URL"], c["SUPABASE_SERVICE_ROLE_KEY"])
     return _clients["supa"]
 
 

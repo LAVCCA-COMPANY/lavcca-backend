@@ -311,3 +311,25 @@ def test_server_key_never_in_responses_or_messages(env):
     blob = r["body"] + json.dumps(sqs.sent)
     assert not any(v and v in blob for v in env_values)
     assert set(sqs.sent[0][0]) <= {"v", "job_id", "input_key", "include_copyright", "defers"}
+
+
+def test_supabase_config_from_secret(monkeypatch):
+    """배포: SUPABASE_SECRET_ARN 이 있으면 환경변수 값이 아니라 Secrets Manager JSON 을 쓴다."""
+    import supa
+    monkeypatch.setenv("SUPABASE_URL", "https://env-should-not-win")
+    monkeypatch.setenv("SUPABASE_SECRET_ARN", "arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:lavcca/dev/lambda")
+    seen = []
+    c = supa.config(get_secret=lambda arn: seen.append(arn) or json.dumps(
+        {"SUPABASE_URL": "https://ref.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": SECRET, "SUPABASE_ANON_KEY": "sb_publishable_x"}))
+    assert seen == ["arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:lavcca/dev/lambda"]
+    assert c["SUPABASE_URL"] == "https://ref.supabase.co" and c["SUPABASE_SERVICE_ROLE_KEY"] == SECRET
+    monkeypatch.delenv("SUPABASE_SECRET_ARN")
+    assert supa.config()["SUPABASE_URL"] == "https://env-should-not-win"   # 로컬·테스트는 환경변수
+
+
+def test_lambda_refuses_to_start_without_supabase_config(env, monkeypatch):
+    for k in ("SUPABASE_SECRET_ARN", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    api._clients = {}
+    r = api.handler(_ev("POST", "/jobs", {}))
+    assert r["statusCode"] == 503 and json.loads(r["body"])["code"] == "AUTH_UNAVAILABLE"   # 설정 오류도 401 로 숨기지 않는다
