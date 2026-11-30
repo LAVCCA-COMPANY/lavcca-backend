@@ -8,12 +8,12 @@
 
 | # | 조건 | 상태 | 비고 |
 |---|---|---|---|
-| P1 | **Lambda 동시 실행 할당량 10 → 1000 증가 요청**(Service Quotas `L-B99A9384`, 무료) | 필요 | 지금 10(전부 비예약). AWS 는 비예약 10 을 남겨야 해서 dispatcher 예약 1 이 **배포 실패**한다(2026-12-01 조회) |
+| P1 | **Lambda 동시 실행 할당량 10 → 1000 증가 요청**(Service Quotas `L-B99A9384`, 무료) | 필요 | 서울: 적용값 10(전부 비예약), AWS 기본값 1000, 조정 가능, **요청 이력 없음**(2026-12-01). 비예약 10 을 남겨야 해서 dispatcher 예약 1 이 **배포 실패** |
 | P2 | PR #45(이 계획·템플릿·재조정) 병합 | 대기 | #42 의 템플릿이 main 에 못 들어간 것도 함께 반영 |
 | P3 | PR #43(staging 파이프라인 이식, `.github/`) 병합 | 대기 | main 에서 만든 이미지가 staging 으로 가게 |
 | P4 | 노출된 Google 키 교체(`docs/AWS_P0_AUDIT.md` §1) | 대기 | 워커 첫 실행 전 |
 | P5 | `lavcca/dev/lambda` 값 입력(스택 생성 직후, 콘솔) | — | Supabase URL·secret 키·publishable 키 JSON |
-| P6 | **저장소 시크릿 `LAVCCA_AI_READ_TOKEN` 재발급**(ai 저장소 Contents 읽기 전용, fine-grained) | 필요 | 10/27 등록 뒤 11/30 빌드에서 ai 체크아웃 거부(`could not read Username`) — 만료 추정. 없으면 단계 F(이미지 빌드) 불가 |
+| P6 | **저장소 시크릿 `LAVCCA_AI_READ_TOKEN` 재발급**(§6) | 필요 | 원인 §6. 없으면 단계 F(이미지 빌드) 불가 |
 
 ## 1. 순서와 예상 Change Set
 
@@ -89,3 +89,32 @@ Supabase 데이터는 어느 단계도 쓰지 않는다(재조정은 queued/runn
 3. 단계 E(CS-1a, 워커 스택 파라미터) · F(main publish·승격) · G(CS-1b)
 4. 단계 H(유료 ECS 실행, 영상 1건 ≈ $0.2)
 5. PR 병합: #45 → #43(P6 뒤 build 재실행 통과 확인) → (G 실행 뒤) #44
+
+## 6. `LAVCCA_AI_READ_TOKEN` 실패 원인과 교체 (2026-12-01, 값 미열람)
+
+| 가능한 원인 | 그럴 때의 증상 | 관측(PR #43 run, `actions/checkout` of `LAVCCA-COMPANY/ai`) | 판정 |
+|---|---|---|---|
+| Actions secrets 전달 실패 | 빈 값 검사에서 실패 | 통과, `***` 로 가려짐(값 있음). 같은 저장소 PR(포크 아님) | 원인 아님 |
+| ai 저장소 권한 없음 | `remote: Repository not found`(404) | 없음 | 가능성 낮음 |
+| 조직 정책·승인 대기 | 403 + 정책 문구 | 없음 | 가능성 낮음 |
+| **토큰 만료·폐기** | 자격 증명 거부(401) → git 이 사용자명을 물음 → `could not read Username` | **일치**(3회 재시도 모두) | **가장 유력** |
+
+근거: 시크릿 값은 10/27 이후 그대로이고 10/27 빌드(`refactor/split-ai-data`)는 같은 토큰으로 성공. 30일 만료면 11/26 경. 토큰 설정 화면에서 "Expired" 확인.
+같은 날 등록된 ai 저장소의 `LAVCCA_DATA_READ_TOKEN`(eval-gate 만 사용)도 같은 만료일 가능성 — 함께 확인.
+
+교체(PM, GitHub 화면 — 값은 채팅·터미널·커밋에 넣지 않는다):
+1. github.com → 프로필 Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → 기존 토큰 상태 확인 → **Regenerate** 또는 새로 만들기.
+2. Resource owner **LAVCCA-COMPANY** · Repository access **Only select repositories → `ai`** · Repository permissions **Contents: Read-only**(Metadata 는 자동 읽기) · 그 밖 권한 없음 ·
+   Expiration 90일(만료 1주 전 교체 일정 등록).
+3. 조직이 fine-grained 토큰 승인을 요구하면: 조직 Settings → Personal access tokens → Pending requests → Approve.
+4. `lavcca-backend` → Settings → Secrets and variables → Actions → Repository secrets → `LAVCCA_AI_READ_TOKEN` → Update.
+5. 확인: PR #43 의 실패한 `build` 잡 재실행(이미지 빌드·Trivy 만, AWS 접근 없음) → ai 체크아웃·빌드 통과.
+후속 제안: 만료 없는 **ai 저장소 읽기 전용 deploy key**(SSH) + `actions/checkout` `ssh-key` 로 바꾸면 만료 사고가 없다(`.github/` 변경, 별도 PR·승인).
+
+## 7. CS-1a / CS-1b 독립 검증 (정적 분석, change set 미생성)
+
+현재 배포 템플릿과 PR #44 템플릿을 cfn-lint 파서로 읽어 참조 관계를 계산했다.
+- **CS-1a**(템플릿 그대로, `GitHubBranch=main`): 이 파라미터를 참조하는 리소스는 **`GitHubEcrPushRole` 하나**(신뢰 정책 조건), 출력 0 → Modify 1, 교체 없음.
+- **CS-1b**(#44, `ImageDigest`): 리소스 추가·삭제 0, 변경 2 — `WorkerCluster.CapacityProviders`(중단 없음), `WorkerTaskDefinition.ContainerDefinitions`(교체 → 새 revision).
+  `ImageDigest`/`UseDigest` 는 태스크 정의만 참조. 태스크 정의 ARN 을 쓰는 곳은 스택 출력뿐이고 API 스택은 family(`lavcca-worker`)로 부른다 → 교체 영향 없음.
+- 두 변경은 서로 다른 리소스만 건드리므로 순서대로 각각 적용·롤백할 수 있다(1a 롤백 = `GitHubBranch` 원래 값, 1b 롤백 = 표준 템플릿).
