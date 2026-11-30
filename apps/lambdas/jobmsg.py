@@ -1,0 +1,52 @@
+"""
+jobmsg.py — SQS 작업 메시지 계약 v1 (api.py 가 만들고 dispatcher.py 가 읽는다). 계약 문서: docs/AWS_BACKEND_CONTRACTS.md §2.
+
+  {"v": 1, "job_id": "<[A-Za-z0-9_-]{1,64}>", "input_key": "<UPLOAD_PREFIX><job_id>/<파일명>",
+   "include_copyright": true|false, "defers": <0 이상 정수, 선택>}
+
+모르는 필드·다른 버전은 거부한다(조용히 버리지 않고 dispatcher 가 실패로 돌려 DLQ 로 보낸다).
+버전을 올리면 dispatcher 가 두 버전을 함께 읽게 먼저 배포하고, 그 뒤에 api 를 바꾼다.
+"""
+import json
+import re
+
+VERSION = 1
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_FIELDS = {"v", "job_id", "input_key", "include_copyright", "defers"}
+
+
+class InvalidMessage(ValueError):
+    pass
+
+
+def build(job_id: str, input_key: str, include_copyright: bool, defers: int = 0) -> str:
+    msg = {"v": VERSION, "job_id": job_id, "input_key": input_key, "include_copyright": bool(include_copyright)}
+    if defers:
+        msg["defers"] = defers
+    return json.dumps(msg, ensure_ascii=False)
+
+
+def parse(body: str, upload_prefix: str) -> dict:
+    """검증된 메시지 dict. 어긋나면 InvalidMessage(메시지 본문은 오류에 넣지 않는다 — 파일명이 들어 있다)."""
+    try:
+        msg = json.loads(body)
+    except (TypeError, ValueError):
+        raise InvalidMessage("JSON 아님") from None
+    if not isinstance(msg, dict):
+        raise InvalidMessage("객체 아님")
+    if msg.get("v") != VERSION:
+        raise InvalidMessage(f"버전 {msg.get('v')!r} (지원: {VERSION})")
+    extra = set(msg) - _FIELDS
+    if extra:
+        raise InvalidMessage(f"모르는 필드 {sorted(extra)}")
+    job_id, key = msg.get("job_id"), msg.get("input_key")
+    if not isinstance(job_id, str) or not JOB_ID_RE.match(job_id):
+        raise InvalidMessage("job_id 형식")
+    if not isinstance(key, str) or not key.startswith(f"{upload_prefix}{job_id}/") or len(key) <= len(upload_prefix) + len(job_id) + 1:
+        raise InvalidMessage("input_key 가 업로드 경로/job_id 와 다름")
+    if not isinstance(msg.get("include_copyright"), bool):
+        raise InvalidMessage("include_copyright 는 bool")
+    defers = msg.get("defers", 0)
+    if not isinstance(defers, int) or isinstance(defers, bool) or defers < 0:
+        raise InvalidMessage("defers 는 0 이상 정수")
+    return {**msg, "defers": defers}
