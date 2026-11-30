@@ -74,6 +74,7 @@ start "$A"
 
 # ── 1. 기준선: 감사 시점 dev 재현(0001·0002 + RLS 자동 활성화 이벤트 트리거) ─────────
 check "fixture: dev 기본 권한 + rls_auto_enable 이벤트 트리거" sql "$A" supabase_admin < "$HERE/dev_state_fixture.sql"
+check "fixture: rls_auto_enable 정의 = dev(md5 846ec2fb…)" same   "$(sql "$A" postgres -c "select md5(pg_get_functiondef('public.rls_auto_enable()'::regprocedure))")" 846ec2fbff751d24b890656d63c3a9bf
 check "baseline: 0001 적용" mig "$A" migrations/0001_jobs.sql
 check "baseline: 0002 적용" mig "$A" migrations/0002_service_role_grants.sql
 check "baseline: 0001_jobs_verify 8/8" all_ok "$A" tests/0001_jobs_verify.sql

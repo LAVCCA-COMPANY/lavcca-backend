@@ -38,7 +38,15 @@ fn_md5() { [ "$(sql postgres -c "select md5(pg_get_functiondef('public.rls_auto_
 echo "백업 $(basename "$U") sha256=$(sha256sum "$U" | cut -c1-16) / $(basename "$P") sha256=$(sha256sum "$P" | cut -c1-16)"
 # 대상 = 호스팅처럼 GoTrue auth.uid() 만 갖춘 빈 DB(픽스처의 \connect 앞부분)
 sed '/^\\connect/,$d' "$SB/tests/dev_state_fixture.sql" | sql supabase_admin >/dev/null
-check "복원: auth.users 데이터" sql supabase_admin -1 < "$U"
+# 이미지의 auth.users 는 GoTrue 마이그레이션 전 자리표시자라 실제 덤프의 COPY 열(email_confirmed_at 등)을 못 받는다.
+# 데이터 행이 없으면 복원할 것이 없으므로 행 수만 판정하고(열 호환은 미검증으로 알림), 행이 있으면 복원을 시도한다(실패 = FAIL).
+users_rows() { awk '/^COPY auth\.users /{c=1; next} /^\\\.$/{c=0} c' "$U" | grep -c . || true; }
+if [ "$(users_rows)" = 0 ]; then
+  check "auth.users 덤프 데이터 0행(복원할 행 없음)" grep -q '^COPY auth\.users ' "$U"
+  echo "      참고: auth.users 열 호환(GoTrue 스키마)은 이 이미지에서 검증하지 않음"
+else
+  check "복원: auth.users 데이터 $(users_rows)행" sql supabase_admin -1 < "$U"
+fi
 check "복원: public 스키마+데이터" restore_public
 [ -n "${EXPECT_FN_MD5:-}" ] && check "복원된 rls_auto_enable 정의 md5 = dev 감사 값" fn_md5
 [ -n "${EXTRACT_FN:-}" ] && sql postgres -c "select pg_get_functiondef('public.rls_auto_enable()'::regprocedure)" > "$EXTRACT_FN"
