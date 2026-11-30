@@ -102,3 +102,19 @@ secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS �
 | 7 | 인증 경계 | PASS(정책·템플릿·응답 검사) | IAM Access Analyzer·정책 시뮬레이션 | 대기 |
 
 실환경 검증에 필요한 것: API·큐·Lambda 스택 템플릿(다음 PR) → change set 승인 → 이미지 승격·CS-1(`docs/AWS_P0_AUDIT.md` §4).
+
+## 배포 계획 — 스택 `lavcca-api-dev` (승인 대상, 미실행)
+
+템플릿 `infra/aws/cloudformation/lavcca-api-dev.yaml` — **별도 스택**이라 운영 중인 `lavcca-worker-dev` 는 바뀌지 않는다.
+검증: cfn-lint 0건, `validate-template` 통과(CAPABILITY_NAMED_IAM), 계약 테스트(큐 180초 = 6×30초, 수신 3회 = MAX_RECEIVES,
+예약 동시성 1·배치 1, MaxRunning 1~4, CORS 없음, 경로 3개 = api.py, 역할 = 정책 파일 + 비밀 읽기, 평문 키 없음). 변이 시험으로 테스트가 깨짐을 확인.
+
+새 리소스 23개(전부 추가, 기존 리소스 변경 0): HTTP API 1·통합 1·경로 3·스테이지 1(스로틀 10 rps/버스트 20, 접근 로그) ·
+Lambda 3(arm64, python3.12)·권한 2·SQS 매핑 1 · SQS 2(본 큐·DLQ, SSE) · IAM 역할 3(api·dispatcher·task-stopped 분리) ·
+EventBridge 규칙 1(클러스터 `lavcca-dev` STOPPED) · 로그 그룹 4(14일) · 시크릿 1(`lavcca/dev/lambda`, 값은 콘솔에서, 삭제 시 보존).
+
+고정비(서울): 시크릿 $0.40/월 + 로그 소량. 요청 비용(HTTP API·Lambda·SQS)은 dev 규모에서 무료 한도 안. 워커 비용은 작업당(§4).
+
+순서: ① Lambda zip 업로드(`lambdas/<git sha>.zip`) ② change set(CREATE) 검토 — 23개 Add 만 ③ 실행 ④ 시크릿 값 입력(PM 콘솔)
+⑤ 스모크: 토큰 없이 `POST /jobs` → 401 `UNAUTHENTICATED`, 없는 경로 404 ⑥ CS-1(이미지 승격·digest) 뒤 영상 1건 E2E → §완료 판정의 실환경 칸.
+Rollback: `delete-stack`(큐가 비어 있을 때) — 시크릿은 보존, 나머지 삭제. 워커 스택·S3·Supabase 는 영향 없음.
