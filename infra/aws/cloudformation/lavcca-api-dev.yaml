@@ -1,0 +1,351 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Lavcca dev job API: API Gateway HTTP API -> api Lambda -> SQS (+DLQ) -> dispatcher Lambda -> ECS RunTask,
+  plus the ECS task-stopped handler. Separate stack from lavcca-worker-dev (that stack is not modified).
+  Contracts: docs/AWS_BACKEND_CONTRACTS.md. Not deployed; apply only through a reviewed change set.
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Description: Bucket holding the Lambda zip (supa.py jobmsg.py api.py dispatcher.py). PM decision.
+  CodeKey:
+    Type: String
+    Description: Object key of the zip, versioned by Git SHA (e.g. lambdas/<sha>.zip).
+  ClusterName:
+    Type: String
+    Default: lavcca-dev
+  TaskDefinitionFamily:
+    Type: String
+    Default: lavcca-worker
+    Description: Family only, so a new task definition revision (digest pin) does not break dispatch.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Public subnets of the default VPC (the worker needs a public IP for external APIs).
+  WorkerSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: lavcca-worker-dev output SecurityGroupId (no inbound, outbound 443).
+  UploadBucket:
+    Type: String
+    Default: lavcca-dev-customer-uploads
+  OutputBucket:
+    Type: String
+    Default: lavcca-dev-datalake
+  MaxRunning:
+    Type: Number
+    Default: 2
+    AllowedValues: [1, 2, 3, 4]
+    Description: Concurrent worker tasks (code also refuses values outside 1..4).
+  MaxReceives:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 5
+    Description: Queue maxReceiveCount; the dispatcher gets the same value as MAX_RECEIVES.
+  DailyJobLimit:
+    Type: Number
+    Default: 5
+  MaxUploadMb:
+    Type: Number
+    Default: 500
+
+Resources:
+  # Supabase keys for the Lambdas. Created empty; the PM sets the JSON value in the console
+  # ({"SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"}). Kept on stack deletion.
+  LambdaSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: lavcca/dev/lambda
+      Description: Supabase URL and keys for lavcca-dev Lambdas (value set outside CloudFormation)
+
+  JobsDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: lavcca-dev-jobs-dlq
+      MessageRetentionPeriod: 1209600     # 14 days
+      SqsManagedSseEnabled: true
+
+  JobsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: lavcca-dev-jobs
+      VisibilityTimeout: 180              # 6 x dispatcher timeout (30 s)
+      MessageRetentionPeriod: 345600      # 4 days
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt JobsDeadLetterQueue.Arn
+        maxReceiveCount: !Ref MaxReceives
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-dev-api, RetentionInDays: 14 }
+  DispatcherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-dev-dispatcher, RetentionInDays: 14 }
+  TaskStoppedLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-dev-task-stopped, RetentionInDays: 14 }
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/apigateway/lavcca-dev-api, RetentionInDays: 14 }
+
+  # ── roles (same statements as infra/aws/iam/*.json, plus the Lambda secret) ──
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaApiLambdaRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: lavcca-api
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SignUploadsAndCheck
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/uploads/*"
+              - Sid: SignReportDownloads
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/ai-output/*"
+              - Sid: ListReports
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}"
+                Condition: { StringLike: { "s3:prefix": "ai-output/*" } }
+              - Sid: Enqueue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt JobsQueue.Arn
+              - Sid: SupabaseKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref LambdaSecret
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ApiLogGroup.Arn}"
+
+  DispatcherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaDispatcherLambdaRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: lavcca-dispatcher
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RunWorker
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${TaskDefinitionFamily}:*"
+                Condition:
+                  ArnEquals: { "ecs:cluster": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}" }
+              - Sid: TagOnRun
+                Effect: Allow
+                Action: ecs:TagResource
+                Resource: "*"
+                Condition: { StringEquals: { "ecs:CreateAction": RunTask } }
+              - Sid: CountRunning
+                Effect: Allow
+                Action: ecs:ListTasks
+                Resource: "*"
+                Condition:
+                  ArnEquals: { "ecs:cluster": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}" }
+              - Sid: PassWorkerRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaWorkerExecutionRole"
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaWorkerTaskRole"
+                Condition: { StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com } }
+              - Sid: JobQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, sqs:SendMessage]
+                Resource: !GetAtt JobsQueue.Arn
+              - Sid: SupabaseKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref LambdaSecret
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${DispatcherLogGroup.Arn}"
+
+  TaskStoppedRole:                  # only marks jobs failed: no ECS, SQS or S3
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaTaskStoppedLambdaRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: lavcca-task-stopped
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SupabaseKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref LambdaSecret
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${TaskStoppedLogGroup.Arn}"
+
+  # ── functions ──
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogGroup
+    Properties:
+      FunctionName: lavcca-dev-api
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: api.handler
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt ApiRole.Arn
+      MemorySize: 256
+      Timeout: 15
+      Environment:
+        Variables:
+          UPLOAD_BUCKET: !Ref UploadBucket
+          OUTPUT_BUCKET: !Ref OutputBucket
+          QUEUE_URL: !Ref JobsQueue
+          SUPABASE_SECRET_ARN: !Ref LambdaSecret
+          DAILY_JOB_LIMIT: !Ref DailyJobLimit
+          MAX_UPLOAD_MB: !Ref MaxUploadMb
+
+  DispatcherFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: DispatcherLogGroup
+    Properties:
+      FunctionName: lavcca-dev-dispatcher
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.dispatch
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt DispatcherRole.Arn
+      MemorySize: 256
+      Timeout: 30
+      ReservedConcurrentExecutions: 1   # one decision at a time: the running-count check does not race
+      Environment:
+        Variables:
+          CLUSTER: !Ref ClusterName
+          TASK_DEFINITION: !Ref TaskDefinitionFamily
+          SUBNETS: !Join [",", !Ref SubnetIds]
+          SECURITY_GROUPS: !Ref WorkerSecurityGroupId
+          UPLOAD_BUCKET: !Ref UploadBucket
+          OUTPUT_BUCKET: !Ref OutputBucket
+          QUEUE_URL: !Ref JobsQueue
+          MAX_RUNNING: !Ref MaxRunning
+          MAX_RECEIVES: !Ref MaxReceives
+          SUPABASE_SECRET_ARN: !Ref LambdaSecret
+
+  DispatcherQueueMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt JobsQueue.Arn
+      FunctionName: !Ref DispatcherFunction
+      BatchSize: 1
+      FunctionResponseTypes: [ReportBatchItemFailures]
+
+  TaskStoppedFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: TaskStoppedLogGroup
+    Properties:
+      FunctionName: lavcca-dev-task-stopped
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.task_stopped
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt TaskStoppedRole.Arn
+      MemorySize: 128
+      Timeout: 15
+      Environment:
+        Variables:
+          SUPABASE_SECRET_ARN: !Ref LambdaSecret
+
+  TaskStoppedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lavcca-dev-worker-task-stopped
+      EventPattern:
+        source: [aws.ecs]
+        detail-type: [ECS Task State Change]
+        detail:
+          lastStatus: [STOPPED]
+          clusterArn: [!Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}"]
+      Targets:
+        - { Id: task-stopped, Arn: !GetAtt TaskStoppedFunction.Arn }
+
+  TaskStoppedInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TaskStoppedFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt TaskStoppedRule.Arn
+
+  # ── HTTP API (no CORS until the web domain is decided; auth is the Supabase token checked in api.py) ──
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: lavcca-dev-api
+      ProtocolType: HTTP
+
+  ApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 15000
+
+  RouteCreateJob:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: POST /jobs, Target: !Sub "integrations/${ApiIntegration}" }
+  RouteSubmitJob:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "POST /jobs/{id}/submit", Target: !Sub "integrations/${ApiIntegration}" }
+  RouteJobFiles:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/files", Target: !Sub "integrations/${ApiIntegration}" }
+
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 10 }
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey","status":"$context.status","latency":"$context.integrationLatency"}'
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
+
+Outputs:
+  ApiEndpoint:
+    Value: !GetAtt HttpApi.ApiEndpoint
+  JobsQueueUrl:
+    Value: !Ref JobsQueue
+  JobsDeadLetterQueueUrl:
+    Value: !Ref JobsDeadLetterQueue
+  LambdaSecretArn:
+    Value: !Ref LambdaSecret
