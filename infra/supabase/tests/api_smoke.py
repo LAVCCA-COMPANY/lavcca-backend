@@ -1,8 +1,9 @@
 """
 api_smoke.py — Supabase Data API(PostgREST) 연결 점검 1~4 (dev 전용, 데이터 변경 없음)
 
-  1. publishable 키: 5개 테이블 GET 이 거부되는지(anon 접근 차단)
-  2. secret 키: 5개 테이블 GET → HTTP 코드, 행 수
+  1. publishable 키: 10개 테이블 GET 이 거부되는지(anon 접근 차단)
+  2. secret 키: 10개 테이블 GET → HTTP 코드, 행 수
+  (0001 의 5개 + 0004 의 5개. 0004 적용 전에 실행하면 새 5개가 404 로 FAIL — 적용 후 점검용)
   3. count=exact → Content-Range 형식·총 행 수
   4. 없는 id 로만 jobs PATCH → 0행 갱신(Content-Range */0), 전후 jobs 행 수 동일
 
@@ -24,7 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "apps" / "worker"))
 from worker import affected_rows   # noqa: E402  (워커와 같은 Content-Range 해석)
 
 REF = "vbfurkpxfudyksfuzusw"   # Lavcca dev
-TABLES = ("jobs", "job_steps", "feedback", "copyright_matches", "labels")
+TABLES = {"jobs": "id", "job_steps": "id", "feedback": "id", "copyright_matches": "id", "labels": "id",   # 테이블: 키 컬럼
+          "dataset_versions": "id", "model_versions": "id", "model_status_history": "id",
+          "agent_runs": "run_id", "agent_artifacts": "id"}
 
 
 def _key(env, prefix):
@@ -78,12 +81,12 @@ def main(base=None):
 
     before = jobs_count()
 
-    for t in TABLES:                                         # 1. anon 차단
-        st, _, code, _ = call(f"{base}/{t}?select=id&limit=1", pub)
+    for t, k in TABLES.items():                              # 1. anon 차단
+        st, _, code, _ = call(f"{base}/{t}?select={k}&limit=1", pub)
         check(f"1 publishable GET {t}", st in (401, 403), f"HTTP {st} {code or ''}".strip())
 
-    for t in TABLES:                                         # 2·3. secret 읽기 + count
-        st, cr, code, n = call(f"{base}/{t}?select=id&limit=1", sec, prefer="count=exact")
+    for t, k in TABLES.items():                              # 2·3. secret 읽기 + count
+        st, cr, code, n = call(f"{base}/{t}?select={k}&limit=1", sec, prefer="count=exact")
         total = affected_rows(cr)
         check(f"2 secret GET {t}", st in (200, 206) and n is not None,
               f"HTTP {st} rows={n}" + (f" {code}" if code else ""))
