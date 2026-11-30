@@ -55,6 +55,7 @@ jobs:
           tag: ${{ github.sha }}
           fail-on-critical: "0"
           ai-token: ${{ secrets.LAVCCA_AI_READ_TOKEN }}
+          ai-ssh-key: ${{ secrets.LAVCCA_AI_DEPLOY_KEY }}
 
   # 수동 실행 + auth_check_only: OIDC 토큰으로 역할을 맡을 수 있는지만 본다. checkout·빌드·ECR 단계가 없다.
   auth-check:
@@ -124,6 +125,7 @@ jobs:
           tag: ${{ github.sha }}
           fail-on-critical: "1"
           ai-token: ${{ secrets.LAVCCA_AI_READ_TOKEN }}
+          ai-ssh-key: ${{ secrets.LAVCCA_AI_DEPLOY_KEY }}
 
       - name: AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4

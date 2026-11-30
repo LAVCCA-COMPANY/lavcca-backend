@@ -12,8 +12,13 @@ inputs:
     description: '"1" fails the job on fixable CRITICAL vulnerabilities, "0" only reports'
     required: true
   ai-token:
-    description: read-only token for LAVCCA-COMPANY/ai (secret LAVCCA_AI_READ_TOKEN)
-    required: true
+    description: read-only token for LAVCCA-COMPANY/ai (secret LAVCCA_AI_READ_TOKEN); used only when ai-ssh-key is empty
+    required: false
+    default: ""
+  ai-ssh-key:
+    description: read-only deploy key of LAVCCA-COMPANY/ai (secret LAVCCA_AI_DEPLOY_KEY) — preferred, does not expire
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -27,11 +32,13 @@ runs:
       shell: bash
       env:
         AI_TOKEN: ${{ inputs.ai-token }}
+        AI_SSH_KEY: ${{ inputs.ai-ssh-key }}
       run: |
-        if [ -z "$AI_TOKEN" ]; then
-          echo "::error::LAVCCA_AI_READ_TOKEN 미설정 — ai(비공개)를 받을 수 없어 이미지를 만들 수 없습니다"
+        if [ -z "$AI_SSH_KEY" ] && [ -z "$AI_TOKEN" ]; then
+          echo "::error::LAVCCA_AI_DEPLOY_KEY·LAVCCA_AI_READ_TOKEN 둘 다 미설정 — ai(비공개)를 받을 수 없어 이미지를 만들 수 없습니다"
           exit 1
         fi
+        echo "ai 인증: $([ -n "$AI_SSH_KEY" ] && echo deploy-key || echo token)"
         ref=$(tr -d '[:space:]' < apps/worker/ai-engine.ref)
         echo "ref=$ref" >> "$GITHUB_OUTPUT"
         echo "ai ref: $ref"
@@ -40,7 +47,9 @@ runs:
       with:
         repository: LAVCCA-COMPANY/ai
         ref: ${{ steps.ai.outputs.ref }}
-        token: ${{ inputs.ai-token }}
+        # deploy key 가 있으면 SSH(저장소 1개 읽기 전용, 만료 없음), 없으면 기존 토큰
+        ssh-key: ${{ inputs.ai-ssh-key }}
+        token: ${{ inputs.ai-ssh-key == '' && inputs.ai-token || github.token }}
         path: _ai
         persist-credentials: false
 
