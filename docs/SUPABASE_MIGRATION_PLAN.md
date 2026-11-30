@@ -14,10 +14,10 @@
 ## 2. 적용 전 확인 (읽기 전용)
 
 1. `tests/0001_jobs_verify.sql` → 8/8.
-2. `tests/phase2_readonly_audit.sql` → 결과를 `SUPABASE_BASELINE_AUDIT.md` §6 에. 5번(이름 충돌) 0행.
-   실제 `rls_auto_enable` 정의가 `tests/dev_state_fixture.sql` 과 다르면 픽스처를 고치고 `run_isolated.sh` 재실행 후 진행.
+2. `tests/phase2_readonly_audit.sql` → 결과를 `SUPABASE_BASELINE_AUDIT.md` §6 에. 5번(이름 충돌) 0행. **2026-11-30 완료(외부 감사 증거)**.
+   실제 `rls_auto_enable` 정의 md5 가 픽스처와 다름 → §4-3 에서 픽스처를 실제 정의로 바꾸고 재실행.
 3. 격리 검증 최신 PASS: `bash infra/supabase/tests/run_isolated.sh` → `FAIL 0`.
-4. **백업**(§4) 확보.
+4. **백업**(§4-1) 확보 + 복원 판정(§4-2) PASS.
 
 ## 3. 적용 (PM, SQL Editor = postgres, 파일 전체 한 번)
 
@@ -34,12 +34,42 @@
 
 권장 시점: 워커·API 트래픽이 없는 때(현재 dev 는 수동 실행뿐).
 
-## 4. 백업
+## 4. 백업과 복원 검증 (0003·0004 적용 전 필수)
 
-- 적용 직전 논리 백업(PM 터미널, DB 비밀번호 필요 — 저장소·채팅에 남기지 않는다):
-  `pg_dump "<dev 연결 문자열>" -n public > backup-public-<날짜>.sql` 과 `pg_dump ... -a -t auth.users > backup-users-<날짜>.sql`
-  (또는 `supabase db dump --linked`). OneDrive 밖, 접근 제한 폴더에 보관. 고객 데이터가 들어 있으면 PM 정책대로 암호화.
-- 플랜에 대시보드 백업/PITR 이 있으면 그 복원 지점 시각을 적어 둔다(물리 복원은 권한·이벤트 트리거까지 그대로라 1순위).
+dev 는 5개 테이블이 0행이지만 `auth.users` 와 함수·정책·권한이 복구 대상이다. **파일이 생겼다는 것만으로 완료가 아니다 — 4-2 의 복원 판정이 PASS 여야 한다.**
+
+### 4-1. 받기 (PM 터미널, WSL `lavcca`)
+
+DB 비밀번호는 PM 만 입력한다(채팅·`!` 명령·저장소·셸 기록에 남기지 않는다). 호스트는 대시보드 **Connect → Session pooler** 값
+(`aws-…-ap-northeast-2.pooler.supabase.com`, 사용자 `postgres.vbfurkpxfudyksfuzusw`). 직접 연결(`db.<ref>.supabase.co`)은 IPv6 전용일 수 있다.
+
+```bash
+mkdir -p ~/lavcca-db-backup/20261130 && chmod 700 ~/lavcca-db-backup && cd ~/lavcca-db-backup/20261130
+read -rsp 'DB password: ' PGPASSWORD; export PGPASSWORD; echo
+H='<Session pooler host>'
+CONN="host=$H port=5432 dbname=postgres user=postgres.vbfurkpxfudyksfuzusw sslmode=require"
+IMG=supabase/postgres:17.12.0.005          # pg_dump 17.12 (서버 17 과 같은 메이저)
+docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -n public           > public-20261130.sql
+docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -a -t auth.users    > users-20261130.sql
+unset PGPASSWORD
+chmod 600 *.sql && sha256sum *.sql && grep -c 'rls_auto_enable' public-20261130.sql
+```
+
+`auth.users` 덤프에는 개인정보(이메일 등)가 있다 — 이 폴더 밖으로 복사하지 않는다. 대시보드 백업/PITR 이 있는 플랜이면 복원 지점 시각도 기록한다.
+
+### 4-2. 복원 판정 (격리 컨테이너, 원격 접속 없음)
+
+```bash
+EXPECT_FN_MD5=846ec2fbff751d24b890656d63c3a9bf EXTRACT_FN=$HOME/lavcca-db-backup/20261130/rls_auto_enable.sql   bash infra/supabase/tests/verify_backup.sh ~/lavcca-db-backup/20261130
+```
+
+기대: `PASS 7 / FAIL 0` — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
+`0001_jobs_rls_test` PASS, 이벤트 트리거 있음·anon/authenticated 실행 불가, 행 수 출력. (합성 백업으로 시험: 7/7 PASS, 2026-11-30)
+
+### 4-3. 실제 정의로 격리 테스트 재실행
+
+꺼낸 `rls_auto_enable.sql` 본문으로 `tests/dev_state_fixture.sql` 의 함수 정의를 바꾸고(md5 일치 확인) `run_isolated.sh` 를 다시 돌린다 → 43/43 PASS 여야 0004 진행.
+0003 은 본문과 무관하게 EXECUTE 철회만이라 4-1·4-2 PASS 뒤 바로 적용할 수 있다.
 
 ## 5. Runbook — 실패·복구
 

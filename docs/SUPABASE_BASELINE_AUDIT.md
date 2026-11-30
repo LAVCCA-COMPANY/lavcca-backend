@@ -11,9 +11,8 @@
 | 저장소 SQL·코드 | `infra/supabase/**`, `apps/lambdas/*.py`, `apps/worker/worker.py` | 이 세션에서 직접 확인 |
 | 격리 DB 재현 | `supabase/postgres:17.12.0.005` + `tests/dev_state_fixture.sql` | 이 세션에서 실행 (`SUPABASE_TEST_REPORT.md`) |
 
-**이 세션에는 Supabase MCP·CLI·DB 자격 증명이 없어 dev 를 직접 재조회하지 않았다.** 원격 재확인은
-`infra/supabase/tests/phase2_readonly_audit.sql` + `tests/0001_jobs_verify.sql` 를 PM 이 읽기 전용으로 실행해 이 문서 §6 에 붙인다.
-특히 `rls_auto_enable()` 의 실제 본문·소유자는 아직 저장소에 없다 — 격리 테스트는 Supabase 문서 예시를 따른 근사 정의를 쓴다.
+Claude Code 세션에는 Supabase MCP·CLI·DB 자격 증명이 없다. 원격 재확인(`phase2_readonly_audit.sql`, `0001_jobs_verify.sql`)은
+ChatGPT 의 Supabase 연결로 수행됐다 — 결과와 출처는 §6(외부 감사 증거로 구분).
 
 ## 2. 저장소 계약 ↔ dev (PM 감사 기준)
 
@@ -59,17 +58,27 @@ FK 로 정규화된 참조를 옆에 더한다.
   소유자(postgres) 권한으로 본문을 실행했다. 근사 정의의 본문은 이벤트 밖에서 할 일이 없지만, 실제 본문은 §6 으로 확인해야 한다.
 - 조치: `0003_rls_auto_enable_revoke.sql` — PUBLIC·anon·authenticated EXECUTE 만 철회(함수·트리거 삭제 없음).
 
-## 6. dev 재확인 결과 (PM 실행 후 채움)
+## 6. dev 재확인 결과 — Step A 완료 (2026-11-30)
 
-| 조회 | 결과 |
-|---|---|
-| `tests/0001_jobs_verify.sql` | _대기_ |
-| `phase2_readonly_audit.sql` 1 (정의·소유자·ACL·def_md5) | _대기_ |
-| 2 (이벤트 트리거) | _대기_ |
-| 3 (노출된 SECURITY DEFINER 함수 전체) | _대기_ |
-| 4 (`schema_migrations`) | _대기_ |
-| 5 (0004 이름 충돌) | _대기 — 0행이어야 함_ |
-| 6 (행 수, jobs 컬럼 16) | _대기_ |
-| 7 (postgres 기본 권한) | _대기_ |
+**출처: 외부 감사 증거.** ChatGPT 가 연결된 Supabase 로 `Lavcca dev` 에 읽기 전용 조회를 했고 PM 이 결과를 전달했다.
+Claude Code 세션은 dev 에 직접 접속하지 않았다(접속 수단 없음). 아래 값은 그 전달 내용을 그대로 옮긴 것이다.
 
-실제 `rls_auto_enable` 정의가 `tests/dev_state_fixture.sql` 과 다르면 픽스처를 실제 정의로 바꾸고 `run_isolated.sh` 를 다시 돌린 뒤에 적용한다.
+| 조회 | 결과 | 판정 |
+|---|---|---|
+| `tests/0001_jobs_verify.sql` | 8/8 | PASS — 기준선 유지 |
+| 기존 5개 테이블·RLS·GRANT | 정상 | PASS |
+| audit 1: `rls_auto_enable()` | 소유자 `postgres`, SECURITY DEFINER true, anon EXECUTE true, authenticated EXECUTE true, `def_md5 = 846ec2fbff751d24b890656d63c3a9bf` | 감사와 일치(0003 대상 확인) |
+| audit 2: 이벤트 트리거 | `ensure_rls`, `ddl_command_end`, 켜짐, 소유자 `postgres` | 0003 이 건드리지 않음 |
+| audit 3: 노출된 SECURITY DEFINER 함수 | 조회 완료(전달 내용에 `rls_auto_enable` 외 항목 언급 없음) | 0003 뒤 Advisor 로 재확인 |
+| audit 4: `schema_migrations` | 없음 | §4 와 일치 |
+| audit 5: 0004 이름 충돌 | 없음 | PASS — 0004 가드 통과 예상 |
+| audit 6: 행 수 | jobs·job_steps·feedback·labels·copyright_matches 각 0행, jobs 컬럼 16 | 데이터 보존 위험 최소. `auth.users` 행 수는 전달 안 됨 |
+| audit 7: postgres 기본 권한 | 조회 완료(값 전달 안 됨) | 복원 판단용, 적용 차단 요인 아님 |
+
+### 실제 함수 정의 ↔ 격리 픽스처
+
+- `tests/dev_state_fixture.sql` 정의의 md5(같은 방식 `md5(pg_get_functiondef(...))`, 격리 DB) = `fe9cd616ff7419ce599172896aa23db2` ≠ dev `846ec2fb…`. **본문이 다르다.**
+- 0003 에 대한 영향: 0003 은 EXECUTE 만 철회하고, 이벤트 트리거는 본문과 무관하게 발동 시 EXECUTE 를 검사하지 않는다 → 0003 의 동작·안전성 판단은 바뀌지 않는다.
+- 남는 차이: 0004 가 public 에 테이블을 만들 때 실제 본문이 어떻게 반응하는지, 직접 호출 시 무엇을 하는지는 실제 본문으로 확인해야 한다.
+- 해소 방법: 적용 전 논리 백업(`public-*.sql`)에 실제 정의가 들어 있다. `tests/verify_backup.sh` 를 `EXPECT_FN_MD5=846ec2fb… EXTRACT_FN=<파일>` 로 돌리면
+  복원 정의가 dev 와 같은지 확인하고 정의를 꺼낸다 → 픽스처를 실제 정의로 바꾸고 `run_isolated.sh` 43단계를 다시 통과시킨 뒤 0004 를 적용한다(`SUPABASE_MIGRATION_PLAN.md` §4).
