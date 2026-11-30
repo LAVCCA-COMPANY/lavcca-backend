@@ -224,7 +224,7 @@ Supabase MCP 는 `read_only=true` 로 둔다. 다음 마이그레이션도 새 �
 2. IAM 역할(`infra/aws/iam/`, 신뢰 정책 `lambda-trust-policy.json`):
    - `LavccaApiLambdaRole` ← `api-lambda-policy.json`
    - `LavccaDispatcherLambdaRole` ← `dispatcher-lambda-policy.json` (워커 역할 2개 PassRole, `lavcca-worker` RunTask)
-3. Lambda 3개 (Python 3.12, 같은 zip: `cd apps/lambdas && zip ../lambdas.zip supa.py api.py dispatcher.py`):
+3. Lambda 3개 (Python 3.12, 같은 zip: `cd apps/lambdas && zip ../lambdas.zip supa.py jobmsg.py api.py dispatcher.py`):
    - `lavcca-dev-dispatcher` 핸들러 `dispatcher.dispatch` — **예약 동시성 1**, SQS 트리거 배치 크기 1, `ReportBatchItemFailures` 켬
    - `lavcca-dev-task-stopped` 핸들러 `dispatcher.task_stopped` — EventBridge 규칙: source `aws.ecs`, detail-type `ECS Task State Change`, `lastStatus=STOPPED`, `clusterArn=lavcca-dev`
    - `lavcca-dev-api` 핸들러 `api.handler` — Function URL(인증 NONE, 인증은 Supabase 토큰으로 코드에서) + CORS(웹 도메인만)

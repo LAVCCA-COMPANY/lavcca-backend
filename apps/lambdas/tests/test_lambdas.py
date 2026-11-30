@@ -52,13 +52,16 @@ class FakeS3:
     def __init__(self, objects=None):
         self.objects = objects or {}
 
-    def generate_presigned_post(self, bucket, key, Conditions=None, ExpiresIn=None):
-        return {"url": f"https://{bucket}.s3", "fields": {"key": key}, "conditions": Conditions}
+    def generate_presigned_post(self, bucket, key, Fields=None, Conditions=None, ExpiresIn=None):
+        return {"url": f"https://{bucket}.s3", "fields": dict(Fields or {}, key=key), "conditions": Conditions}
 
     def head_object(self, Bucket, Key):
+        """objects 값: 크기(int, Content-Type 은 확장자대로) 또는 (크기, Content-Type)."""
         if Key not in self.objects:
             raise KeyError(Key)
-        return {"ContentLength": self.objects[Key]}
+        v = self.objects[Key]
+        size, ctype = v if isinstance(v, tuple) else (v, api.MIME.get(Path(Key).suffix))
+        return {"ContentLength": size, "ContentType": ctype}
 
     def list_objects_v2(self, Bucket, Prefix, Delimiter=None):
         return {"Contents": [{"Key": k, "Size": v} for k, v in self.objects.items() if k.startswith(Prefix)]}
@@ -68,10 +71,12 @@ class FakeS3:
 
 
 class FakeSQS:
-    def __init__(self):
-        self.sent = []
+    def __init__(self, fail=False):
+        self.sent, self.fail = [], fail
 
     def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
+        if self.fail:
+            raise ConnectionError("sqs down")
         self.sent.append((json.loads(MessageBody), DelaySeconds))
 
 
@@ -156,7 +161,7 @@ def test_submit_job_once(env):
     api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
     assert api.handler(_ev("POST", "/jobs/j1/submit"))["statusCode"] == 202
     assert sb.jobs["j1"]["status"] == "queued" and sb.jobs["j1"]["input_bytes"] == 123
-    assert sqs.sent == [({"job_id": "j1", "input_key": "uploads/j1/a.mp4", "include_copyright": False}, 0)]
+    assert sqs.sent == [({"v": 1, "job_id": "j1", "input_key": "uploads/j1/a.mp4", "include_copyright": False}, 0)]
     assert api.handler(_ev("POST", "/jobs/j1/submit"))["statusCode"] == 409    # 두 번째는 거절
     assert len(sqs.sent) == 1
 
@@ -188,16 +193,21 @@ def test_unknown_route(env):
 
 
 # ── dispatcher ───────────────────────────────────────────────────────
-def _sqs_event(*msgs):
-    return {"Records": [{"messageId": f"m{i}", "body": json.dumps(m)} for i, m in enumerate(msgs)]}
+def _sqs_event(*msgs, receives=1):
+    return {"Records": [{"messageId": f"m{i}", "body": json.dumps(m),
+                         "attributes": {"ApproximateReceiveCount": str(receives)}} for i, m in enumerate(msgs)]}
 
 
-MSG = {"job_id": "j1", "input_key": "uploads/j1/a b.mp4", "include_copyright": False}
+MSG = {"v": 1, "job_id": "j1", "input_key": "uploads/j1/a b.mp4", "include_copyright": False}
+
+
+def _queued(*ids):
+    return FakeSupa(jobs={j: {"id": j, "user_id": "u-1", "status": "queued"} for j in ids})
 
 
 def test_dispatch_runs_task(env):
-    ecs = FakeECS(running=1)
-    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS()}
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
     assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": []}
     run = ecs.runs[0]
     assert run["taskDefinition"] == "lavcca-worker:3"
@@ -205,29 +215,32 @@ def test_dispatch_runs_task(env):
     assert run["overrides"]["containerOverrides"][0]["command"] == [
         "--job-id", "j1", "--input", "s3://up/uploads/j1/a b.mp4", "--output-dir", "/tmp/out/j1",
         "--output-s3", "s3://lake/ai-output/j1/", "--no-copyright"]
+    assert sb.jobs["j1"]["status"] == "running" and sb.jobs["j1"]["started_at"]   # RunTask 전에 잡았다
 
 
 def test_dispatch_capacity_provider(env, monkeypatch):
     ecs = FakeECS()
-    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS()}
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": _queued("j1")}
     dispatcher.dispatch(_sqs_event(MSG))
     assert ecs.runs[0]["launchType"] == "FARGATE" and "capacityProviderStrategy" not in ecs.runs[0]
 
     monkeypatch.setenv("CAPACITY_PROVIDER", "FARGATE_SPOT")
+    dispatcher._clients["supa"] = _queued("j1")
     dispatcher.dispatch(_sqs_event(MSG))
     assert ecs.runs[1]["capacityProviderStrategy"] == [{"capacityProvider": "FARGATE_SPOT", "weight": 1}]
     assert "launchType" not in ecs.runs[1]
 
     monkeypatch.setenv("CAPACITY_PROVIDER", "EC2")
+    sb = dispatcher._clients["supa"] = _queued("j1")
     assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
-    assert len(ecs.runs) == 2
+    assert len(ecs.runs) == 2 and sb.jobs["j1"]["status"] == "queued"   # 못 띄웠으면 되돌린다
 
 
 def test_dispatch_prefix_env(env, monkeypatch):
     monkeypatch.setenv("UPLOAD_PREFIX", "")
     monkeypatch.setenv("OUTPUT_PREFIX", "out/")
     ecs = FakeECS()
-    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS()}
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": _queued("j1")}
     msg = dict(MSG, input_key="j1/a.mp4")
     assert dispatcher.dispatch(_sqs_event(msg)) == {"batchItemFailures": []}
     cmd = ecs.runs[0]["overrides"]["containerOverrides"][0]["command"]
@@ -235,25 +248,28 @@ def test_dispatch_prefix_env(env, monkeypatch):
 
 
 def test_dispatch_defers_when_busy(env):
-    sqs = FakeSQS()
-    dispatcher._clients = {"ecs": FakeECS(running=2), "sqs": sqs}
+    sqs, sb = FakeSQS(), _queued("j1")
+    dispatcher._clients = {"ecs": FakeECS(running=2), "sqs": sqs, "supa": sb}
     assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": []}
-    assert sqs.sent == [(dict(MSG, defers=1), 120)]
+    assert sqs.sent == [(dict(MSG, defers=1), 120)]          # 미룬 메시지도 v1 계약
+    assert sb.jobs["j1"]["status"] == "queued" and sb.updates == []   # 미룰 때는 잡지 않는다
 
 
 def test_dispatch_gives_up_after_max_defers(env, monkeypatch):
     monkeypatch.setenv("MAX_DEFERS", "3")
-    sb, sqs = FakeSupa(jobs={"j1": {"id": "j1", "status": "queued"}}), FakeSQS()
+    sb, sqs = _queued("j1"), FakeSQS()
     dispatcher._clients = {"ecs": FakeECS(running=2), "sqs": sqs, "supa": sb}
     dispatcher.dispatch(_sqs_event(dict(MSG, defers=3)))
     assert sqs.sent == [] and sb.jobs["j1"]["status"] == "retry_later"
 
 
 def test_dispatch_reports_failures(env):
-    dispatcher._clients = {"ecs": FakeECS(fail=True), "sqs": FakeSQS()}
+    sb = _queued("j1")
+    dispatcher._clients = {"ecs": FakeECS(fail=True), "sqs": FakeSQS(), "supa": sb}
     bad_key = dict(MSG, input_key="uploads/OTHER/a.mp4")
     r = dispatcher.dispatch(_sqs_event(MSG, bad_key))
     assert r == {"batchItemFailures": [{"itemIdentifier": "m0"}, {"itemIdentifier": "m1"}]}
+    assert sb.jobs["j1"]["status"] == "queued"
 
 
 def _stopped(exit_code, job_id="j1"):

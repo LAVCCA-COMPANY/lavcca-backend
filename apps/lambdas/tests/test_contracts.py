@@ -1,0 +1,335 @@
+"""
+AWS 노란색 7개 항목의 계약 테스트(docs/AWS_BACKEND_CONTRACTS.md). 가짜 클라이언트만 쓴다 — AWS·Supabase 호출 없음.
+
+실행:  cd apps/lambdas && python -m pytest tests -q
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import api          # noqa: E402
+import dispatcher   # noqa: E402
+import jobmsg       # noqa: E402
+from supa import Supabase, SupabaseError   # noqa: E402
+from test_lambdas import (MSG, FakeECS, FakeHTTP, FakeS3, FakeSQS, FakeSupa, _ev, _job, _queued,   # noqa: F401
+                          _sqs_event, env)
+
+ROOT = Path(__file__).resolve().parents[3]
+SECRET = "sb_secret_" + "x" * 20
+
+# 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
+ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "UPLOAD_MISSING", "UPLOAD_MISMATCH"},
+               401: {"UNAUTHENTICATED"}, 404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
+               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY"}, 429: {"DAILY_LIMIT"},
+               500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE"}}
+
+# 문서 §5 상태 전이 — 람다가 하는 조건부 갱신(이전 상태 필터 → 새 상태)
+ALLOWED = {("uploading", "queued"), ("queued", "uploading"), ("queued", "running"), ("running", "queued"),
+           ("running", "failed"), ("queued", "retry_later"), ("queued,running", "failed")}
+
+
+def _body(r):
+    return json.loads(r["body"])
+
+
+def _transitions(sb):
+    out = set()
+    for _, filters, fields in sb.updates:
+        f = filters.get("status", "")
+        out.add((f[4:-1] if f.startswith("in.(") else f[3:], fields.get("status")))
+    return out
+
+
+# ── 1. API 요청·응답·오류 코드 계약 ─────────────────────────────────────
+class Boom:
+    """get_user 는 통과시키고 다른 호출은 정해진 예외를 낸다."""
+    def __init__(self, exc):
+        self.exc = exc
+
+    def get_user(self, token):
+        return {"id": "u-1"}
+
+    def __getattr__(self, name):
+        def fail(*a, **k):
+            raise self.exc
+        return fail
+
+
+class AuthDown(FakeSupa):
+    def get_user(self, token):
+        raise SupabaseError("auth/v1/user: HTTP 503")
+
+
+@pytest.mark.parametrize("clients,event,status,code", [
+    ({"supa": FakeSupa()}, _ev("POST", "/jobs", token="bad"), 401, "UNAUTHENTICATED"),
+    ({"supa": FakeSupa()}, dict(_ev("POST", "/jobs"), body="{x"), 400, "INVALID_JSON"),
+    ({"supa": FakeSupa()}, _ev("POST", "/jobs", {"file_name": "a.exe", "size_bytes": 1}), 400, "UNSUPPORTED_FILE"),
+    ({"supa": FakeSupa()}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": True}), 400, "INVALID_SIZE"),
+    ({"supa": FakeSupa(used=5)}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 1}), 429, "DAILY_LIMIT"),
+    ({"supa": FakeSupa()}, _ev("POST", "/jobs/nope/submit"), 404, "JOB_NOT_FOUND"),
+    ({"supa": FakeSupa()}, _ev("GET", "/jobs"), 404, "ROUTE_NOT_FOUND"),
+    ({"supa": FakeSupa(jobs={"j1": _job(status="queued")})}, _ev("POST", "/jobs/j1/submit"), 409, "ALREADY_SUBMITTED"),
+    ({"supa": FakeSupa(jobs={"j1": _job(status="running")})}, _ev("GET", "/jobs/j1/files"), 409, "RESULT_NOT_READY"),
+    ({"supa": FakeSupa(jobs={"j1": _job()}), "s3": FakeS3()}, _ev("POST", "/jobs/j1/submit"), 400, "UPLOAD_MISSING"),
+    ({"supa": AuthDown()}, _ev("POST", "/jobs", {}), 503, "AUTH_UNAVAILABLE"),
+    ({"supa": Boom(SupabaseError("insert jobs: HTTP 500"))}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 1}),
+     503, "UPSTREAM_UNAVAILABLE"),
+    ({"supa": Boom(KeyError("internal detail"))}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 1}),
+     500, "INTERNAL"),
+])
+def test_error_contract(env, clients, event, status, code):
+    api._clients = dict({"s3": FakeS3(), "sqs": FakeSQS()}, **clients)
+    r = api.handler(event)
+    body = _body(r)
+    assert r["statusCode"] == status and body["code"] == code and code in ERROR_CODES[status]
+    assert isinstance(body["error"], str) and body["error"]
+    assert r["headers"]["Content-Type"].startswith("application/json")
+    assert "internal detail" not in r["body"]   # 예외 내용은 응답에 넣지 않는다
+
+
+def test_auth_outage_is_not_401():
+    """Supabase Auth 5xx 는 SupabaseError(→ 503), 틀린 토큰(401·403)은 None(→ 401)."""
+    assert Supabase("https://x", SECRET, opener=FakeHTTP(status=401)).get_user("t") is None
+    with pytest.raises(SupabaseError, match="503"):
+        Supabase("https://x", SECRET, opener=FakeHTTP(status=503)).get_user("t")
+
+
+# ── 2. SQS 메시지 스키마·버전 ────────────────────────────────────────────
+def test_message_roundtrip():
+    m = jobmsg.parse(jobmsg.build("j1", "uploads/j1/영상.mp4", True), "uploads/")
+    assert m == {"v": 1, "job_id": "j1", "input_key": "uploads/j1/영상.mp4", "include_copyright": True, "defers": 0}
+    assert json.loads(jobmsg.build("j1", "uploads/j1/a.mp4", False, defers=2))["defers"] == 2
+
+
+@pytest.mark.parametrize("body", [
+    "not json", "[1]", json.dumps(dict(MSG, v=2)), json.dumps({k: v for k, v in MSG.items() if k != "v"}),
+    json.dumps(dict(MSG, extra=1)), json.dumps(dict(MSG, job_id="../x")), json.dumps(dict(MSG, input_key="uploads/j2/a.mp4")),
+    json.dumps(dict(MSG, input_key="uploads/j1/")), json.dumps(dict(MSG, include_copyright="yes")),
+    json.dumps(dict(MSG, defers=-1)), json.dumps(dict(MSG, defers=True)), None,
+])
+def test_message_rejects(body):
+    with pytest.raises(jobmsg.InvalidMessage):
+        jobmsg.parse(body, "uploads/")
+
+
+def test_invalid_message_goes_to_dlq_not_dropped(env):
+    ecs = FakeECS()
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": _queued("j1")}
+    ev = {"Records": [{"messageId": "m0", "body": "{not json"}, {"messageId": "m1", "body": json.dumps(dict(MSG, v=9))}]}
+    assert dispatcher.dispatch(ev) == {"batchItemFailures": [{"itemIdentifier": "m0"}, {"itemIdentifier": "m1"}]}
+    assert ecs.runs == []
+
+
+def test_api_enqueues_v1_message(env):
+    sqs = FakeSQS()
+    api._clients = {"supa": FakeSupa(jobs={"j1": _job()}), "s3": FakeS3({"uploads/j1/a.mp4": 9}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit"))["statusCode"] == 202
+    assert jobmsg.parse(json.dumps(sqs.sent[0][0]), "uploads/")["job_id"] == "j1"
+
+
+# ── 3. 중복 실행 방지·멱등성 ────────────────────────────────────────────
+def test_duplicate_messages_run_once(env):
+    ecs, sb = FakeECS(), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    assert dispatcher.dispatch(_sqs_event(MSG, MSG)) == {"batchItemFailures": []}   # 같은 배치의 중복
+    assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": []}        # 나중에 다시 온 중복
+    assert len(ecs.runs) == 1
+
+
+@pytest.mark.parametrize("status", ["uploading", "running", "ok", "partial", "failed", "retry_later"])
+def test_not_queued_is_not_run(env, status):
+    ecs = FakeECS()
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": status}})
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": []}   # 메시지는 지우고
+    assert ecs.runs == [] and sb.jobs["j1"]["status"] == status               # 상태는 그대로
+
+
+def test_submit_twice_and_enqueue_failure(env):
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS(fail=True)
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 9}), "sqs": sqs}
+    r = api.handler(_ev("POST", "/jobs/j1/submit"))
+    assert r["statusCode"] == 500 and sb.jobs["j1"]["status"] == "uploading"   # 큐 실패면 되돌려 다시 제출 가능
+    api._clients["sqs"] = FakeSQS()
+    assert api.handler(_ev("POST", "/jobs/j1/submit"))["statusCode"] == 202
+    assert api.handler(_ev("POST", "/jobs/j1/submit"))["statusCode"] == 409
+    assert len(api._clients["sqs"].sent) == 1
+
+
+# ── 4. ECS 동시 실행 상한·자원 상한 ─────────────────────────────────────
+@pytest.mark.parametrize("value", ["0", "5", "-1"])
+def test_max_running_out_of_range_fails_closed(env, monkeypatch, value):
+    monkeypatch.setenv("MAX_RUNNING", value)
+    ecs = FakeECS()
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": _queued("j1")}
+    with pytest.raises(RuntimeError, match="MAX_RUNNING"):
+        dispatcher.dispatch(_sqs_event(MSG))
+    assert ecs.runs == []
+
+
+def test_never_exceeds_max_running(env, monkeypatch):
+    monkeypatch.setenv("MAX_RUNNING", "2")
+    ecs, sqs = FakeECS(running=0), FakeSQS()
+    ids = [f"j{i}" for i in range(5)]
+    dispatcher._clients = {"ecs": ecs, "sqs": sqs, "supa": _queued(*ids)}
+    orig = ecs.run_task
+
+    def run_and_count(**kw):   # 띄울 때마다 실행 중 수가 늘어난다
+        ecs.running += 1
+        return orig(**kw)
+    ecs.run_task = run_and_count
+    for j in ids:   # 예약 동시성 1 → 메시지는 한 번에 하나씩
+        dispatcher.dispatch(_sqs_event(dict(MSG, job_id=j, input_key=f"uploads/{j}/a.mp4")))
+    assert len(ecs.runs) == 2 and len(sqs.sent) == 3
+
+
+def test_worker_task_resource_caps():
+    """배포 템플릿의 태스크 자원(비용 상한 계산의 근거)과 dispatcher 상한."""
+    t = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
+    cpu = re.search(r"TaskCpu:\s*\n(?:\s+.*\n)*?\s+Default:\s*\"?(\d+)", t)
+    mem = re.search(r"TaskMemory:\s*\n(?:\s+.*\n)*?\s+Default:\s*\"?(\d+)", t)
+    assert cpu and mem and int(cpu.group(1)) <= 4096 and int(mem.group(1)) <= 16384
+    assert dispatcher.MAX_RUNNING_CAP == 4
+
+
+# ── 5. 상태 전이·재시도·DLQ ─────────────────────────────────────────────
+def test_runtask_failure_retries_then_marks_failed(env, monkeypatch):
+    monkeypatch.setenv("MAX_RECEIVES", "3")
+    sb = _queued("j1")
+    dispatcher._clients = {"ecs": FakeECS(fail=True), "sqs": FakeSQS(), "supa": sb}
+    for n in (1, 2):
+        assert dispatcher.dispatch(_sqs_event(MSG, receives=n))["batchItemFailures"]
+        assert sb.jobs["j1"]["status"] == "queued"                                 # 재시도 가능하게 되돌림
+    assert dispatcher.dispatch(_sqs_event(MSG, receives=3))["batchItemFailures"]   # → DLQ
+    assert sb.jobs["j1"]["status"] == "failed" and "워커 시작 실패" in sb.jobs["j1"]["error"]
+
+
+def test_all_transitions_are_in_contract(env, monkeypatch):
+    seen = set()
+    # api: 제출, 큐 실패 되돌림
+    for sqs in (FakeSQS(), FakeSQS(fail=True)):
+        sb = FakeSupa(jobs={"j1": _job()})
+        api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 9}), "sqs": sqs}
+        api.handler(_ev("POST", "/jobs/j1/submit"))
+        seen |= _transitions(sb)
+    # dispatcher: 실행, 실패 되돌림, 마지막 실패, 지연 한도
+    for ecs, receives, running in ((FakeECS(), 1, 0), (FakeECS(fail=True), 1, 0), (FakeECS(fail=True), 3, 0)):
+        sb = _queued("j1")
+        dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+        dispatcher.dispatch(_sqs_event(MSG, receives=receives))
+        seen |= _transitions(sb)
+    monkeypatch.setenv("MAX_DEFERS", "0")
+    sb = _queued("j1")
+    dispatcher._clients = {"ecs": FakeECS(running=2), "sqs": FakeSQS(), "supa": sb}
+    dispatcher.dispatch(_sqs_event(MSG))
+    seen |= _transitions(sb)
+    # task_stopped
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running"}})
+    dispatcher._clients = {"supa": sb}
+    dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
+        {"name": "worker", "command": ["--job-id", "j1"]}]}, "containers": [{"name": "worker", "exitCode": 137}]}})
+    seen |= _transitions(sb)
+    assert seen <= ALLOWED, seen - ALLOWED
+    assert seen == ALLOWED   # 표의 전이는 전부 실제로 일어난다(죽은 규칙 없음)
+
+
+# ── 6. S3 업로드 경로·소유권·접근 규칙 ──────────────────────────────────
+def test_upload_key_and_presigned_conditions(env):
+    sb = FakeSupa()
+    api._clients = {"supa": sb, "s3": FakeS3()}
+    r = _body(api.handler(_ev("POST", "/jobs", {"file_name": "../../x/내 영상.MOV", "size_bytes": 10})))
+    key = r["upload"]["fields"]["key"]
+    # 경로 구분자는 지워 한 단계(uploads/{32자 job_id}/{파일명})를 벗어나지 못한다
+    assert re.fullmatch(r"uploads/[0-9a-f]{32}/x내 영상\.mov", key) and key == sb.inserted[0][1]["input_key"]
+    assert r["upload"]["fields"]["Content-Type"] == "video/quicktime"
+    conds = r["upload"]["conditions"]
+    assert ["content-length-range", 1, 500 * 1024 * 1024] in conds and {"Content-Type": "video/quicktime"} in conds
+
+
+@pytest.mark.parametrize("obj", [(9, "text/html"), (9, None), (0, "video/mp4"), (501 * 1024 * 1024, "video/mp4")])
+def test_submit_rejects_mismatched_upload(env, obj):
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": obj}), "sqs": sqs}
+    r = api.handler(_ev("POST", "/jobs/j1/submit"))
+    assert r["statusCode"] == 400 and _body(r)["code"] == "UPLOAD_MISMATCH"
+    assert sqs.sent == [] and sb.jobs["j1"]["status"] == "uploading"
+
+
+def test_other_users_job_is_invisible(env):
+    api._clients = {"supa": FakeSupa(jobs={"j1": _job(status="ok", user="other")}),
+                    "s3": FakeS3({"ai-output/j1/report.pdf": 1, "uploads/j1/a.mp4": 9}), "sqs": FakeSQS()}
+    for ev in (_ev("POST", "/jobs/j1/submit"), _ev("GET", "/jobs/j1/files")):
+        r = api.handler(ev)
+        assert r["statusCode"] == 404 and _body(r)["code"] == "JOB_NOT_FOUND"   # 있다는 것도 알리지 않는다
+
+
+# ── 7. Lambda·ECS·Supabase 인증 경계 ───────────────────────────────────
+def _policy(name):
+    return json.loads((ROOT / f"infra/aws/iam/{name}").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", ["api-lambda-policy.json", "dispatcher-lambda-policy.json"])
+def test_lambda_policies_least_privilege(name):
+    for st in _policy(name)["Statement"]:
+        actions = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
+        assert st["Effect"] == "Allow" and all("*" not in a for a in actions), st["Sid"]
+        resources = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
+        if "*" in resources:   # 리소스 수준 권한이 없는 동작만, 조건으로 묶어서
+            assert st.get("Condition"), st["Sid"]
+
+
+def test_lambda_roles_are_separated():
+    api_actions = {a for st in _policy("api-lambda-policy.json")["Statement"]
+                   for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])}
+    disp = _policy("dispatcher-lambda-policy.json")["Statement"]
+    disp_actions = {a for st in disp for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])}
+    assert not any(a.startswith(("ecs:", "iam:")) for a in api_actions)        # API 는 태스크를 못 띄운다
+    assert not any(a.startswith("s3:") for a in disp_actions)                  # dispatcher 는 고객 파일을 못 읽는다
+    passrole = next(st for st in disp if st["Action"] == "iam:PassRole")
+    assert passrole["Condition"]["StringEquals"]["iam:PassedToService"] == "ecs-tasks.amazonaws.com"
+    assert all(r.endswith(("/LavccaWorkerExecutionRole", "/LavccaWorkerTaskRole")) for r in passrole["Resource"])
+
+
+def test_worker_secrets_only_via_secrets_manager():
+    """태스크 정의 Environment(평문)에 비밀 이름이 없고, 비밀은 Secrets(ValueFrom) 로만."""
+    t = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
+    env_names = re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*Value:", t)
+    assert env_names and not [n for n in env_names if re.search(r"KEY|SECRET|TOKEN|PASSWORD", n)]
+    assert {"GEMINI_API_KEY"} <= set(re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*ValueFrom:", t))
+
+
+def test_server_key_never_in_responses_or_messages(env):
+    sqs = FakeSQS()
+    api._clients = {"supa": FakeSupa(jobs={"j1": _job()}), "s3": FakeS3({"uploads/j1/a.mp4": 9}), "sqs": sqs}
+    env_values = [v for k, v in __import__("os").environ.items() if "KEY" in k]
+    r = api.handler(_ev("POST", "/jobs/j1/submit"))
+    blob = r["body"] + json.dumps(sqs.sent)
+    assert not any(v and v in blob for v in env_values)
+    assert set(sqs.sent[0][0]) <= {"v", "job_id", "input_key", "include_copyright", "defers"}
+
+
+def test_supabase_config_from_secret(monkeypatch):
+    """배포: SUPABASE_SECRET_ARN 이 있으면 환경변수 값이 아니라 Secrets Manager JSON 을 쓴다."""
+    import supa
+    monkeypatch.setenv("SUPABASE_URL", "https://env-should-not-win")
+    monkeypatch.setenv("SUPABASE_SECRET_ARN", "arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:lavcca/dev/lambda")
+    seen = []
+    c = supa.config(get_secret=lambda arn: seen.append(arn) or json.dumps(
+        {"SUPABASE_URL": "https://ref.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": SECRET, "SUPABASE_ANON_KEY": "sb_publishable_x"}))
+    assert seen == ["arn:aws:secretsmanager:ap-northeast-2:000000000000:secret:lavcca/dev/lambda"]
+    assert c["SUPABASE_URL"] == "https://ref.supabase.co" and c["SUPABASE_SERVICE_ROLE_KEY"] == SECRET
+    monkeypatch.delenv("SUPABASE_SECRET_ARN")
+    assert supa.config()["SUPABASE_URL"] == "https://env-should-not-win"   # 로컬·테스트는 환경변수
+
+
+def test_lambda_refuses_to_start_without_supabase_config(env, monkeypatch):
+    for k in ("SUPABASE_SECRET_ARN", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    api._clients = {}
+    r = api.handler(_ev("POST", "/jobs", {}))
+    assert r["statusCode"] == 503 and json.loads(r["body"])["code"] == "AUTH_UNAVAILABLE"   # 설정 오류도 401 로 숨기지 않는다

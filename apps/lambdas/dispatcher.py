@@ -1,10 +1,14 @@
 """
 dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py)를 띄운다. 초안, 배포 전.
 
-  dispatch(event)      SQS 이벤트 소스. 메시지 {"job_id", "input_key", "include_copyright"}
+  dispatch(event)      SQS 이벤트 소스. 메시지는 jobmsg v1(계약: docs/AWS_BACKEND_CONTRACTS.md §2)
+                       · 계약에 안 맞는 메시지 → batchItemFailures → 재시도 후 DLQ(조용히 버리지 않는다)
                        · 돌고 있는 워커가 MAX_RUNNING 이상이면 같은 메시지를 DEFER_SECONDS 뒤로 다시 넣는다
                          (실패로 돌려보내면 수신 횟수가 늘어 DLQ 로 가므로 '재전송'으로 미룬다)
-                       · RunTask 실패 → batchItemFailures → SQS 재시도(최대 3회 후 DLQ)
+                       · RunTask 전에 jobs 를 queued→running 으로 조건부 갱신해 작업을 잡는다 — 못 잡으면
+                         (중복 메시지·이미 실행·끝난 작업) 태스크를 띄우지 않고 메시지만 지운다
+                       · RunTask 실패 → running→queued 로 되돌리고 batchItemFailures → SQS 재시도.
+                         마지막 수신(ApproximateReceiveCount ≥ MAX_RECEIVES)이면 jobs=failed 로 남기고 DLQ 로 보낸다
                        · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다
   task_stopped(event)  EventBridge "ECS Task State Change"(STOPPED). 워커가 상태를 못 남기고
                        죽은 경우(OOM·강제 종료) queued/running 인 jobs 를 failed 로 바꾼다.
@@ -16,17 +20,20 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
           SUBNETS, SECURITY_GROUPS(쉼표 구분), UPLOAD_BUCKET, UPLOAD_PREFIX(기본 uploads/),
           OUTPUT_BUCKET, OUTPUT_PREFIX(기본 ai-output/), QUEUE_URL, MAX_RUNNING(기본 2),
           DEFER_SECONDS(기본 120, 최대 900), MAX_DEFERS(기본 30), ASSIGN_PUBLIC_IP(기본 ENABLED),
+          MAX_RECEIVES(기본 3 — 큐 RedrivePolicy maxReceiveCount 와 같게),
           CAPACITY_PROVIDER(비우면 Fargate 온디맨드, FARGATE_SPOT 이면 Spot — 클러스터에 Spot 용량 공급자 연결 필요.
             회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
-          SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+          SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY
 """
 import json
 import os
-import re
+from datetime import datetime, timezone
 
-from supa import Supabase
+import jobmsg
+from jobmsg import JOB_ID_RE
+from supa import Supabase, config as supa_config
 
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_RUNNING_CAP = 4   # 비용 상한: 4 vCPU 태스크 × 4 ≈ $1.1/시간(서울 온디맨드). 넘는 설정은 거부
 _clients = {}
 
 
@@ -46,7 +53,10 @@ def _client(name):
 
 def supabase():
     if "supa" not in _clients:
-        _clients["supa"] = Supabase(_env("SUPABASE_URL"), _env("SUPABASE_SERVICE_ROLE_KEY"))
+        c = supa_config()
+        if not (c["SUPABASE_URL"] and c["SUPABASE_SERVICE_ROLE_KEY"]):
+            raise RuntimeError("Supabase 설정 없음(SUPABASE_SECRET_ARN 또는 환경변수)")
+        _clients["supa"] = Supabase(c["SUPABASE_URL"], c["SUPABASE_SERVICE_ROLE_KEY"])
     return _clients["supa"]
 
 
@@ -107,31 +117,63 @@ def run_worker(msg: dict) -> str:
     return r["tasks"][0]["taskArn"]
 
 
+def max_running() -> int:
+    n = int(_env("MAX_RUNNING", "2"))
+    if not 1 <= n <= MAX_RUNNING_CAP:
+        raise RuntimeError(f"MAX_RUNNING 은 1~{MAX_RUNNING_CAP}: {n}")   # 설정 오류면 아무것도 띄우지 않는다
+    return n
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _jobs(job_id, status_filter, fields) -> bool:
+    return bool(supabase().update("jobs", {"id": f"eq.{job_id}", "status": status_filter}, fields))
+
+
 def dispatch(event, context=None):
+    limit = max_running()
+    prefix = _env("UPLOAD_PREFIX", "uploads/")
     failures = []
     for rec in event.get("Records", []):
         try:
-            msg = json.loads(rec["body"])
-        except ValueError:
-            print(f"버림(JSON 아님): {rec.get('messageId')}")
+            msg = jobmsg.parse(rec.get("body"), prefix)
+        except jobmsg.InvalidMessage as e:
+            print(f"계약 위반(DLQ 로): {rec.get('messageId')} {e}")
+            failures.append({"itemIdentifier": rec["messageId"]})
             continue
+        job_id = msg["job_id"]
         try:
-            if running_count() >= int(_env("MAX_RUNNING", "2")):
-                defers = int(msg.get("defers", 0)) + 1
+            if running_count() >= limit:
+                defers = msg["defers"] + 1
                 if defers > int(_env("MAX_DEFERS", "30")):
-                    supabase().update("jobs", {"id": f"eq.{msg.get('job_id')}", "status": "eq.queued"},
-                                      {"status": "retry_later", "error": "대기열 지연 한도 초과"})
-                    print(f"retry_later: {msg.get('job_id')}")
+                    _jobs(job_id, "eq.queued", {"status": "retry_later", "error": "대기열 지연 한도 초과"})
+                    print(f"retry_later: {job_id}")
                     continue
                 _client("sqs").send_message(
-                    QueueUrl=_env("QUEUE_URL"), MessageBody=json.dumps(dict(msg, defers=defers)),
+                    QueueUrl=_env("QUEUE_URL"),
+                    MessageBody=jobmsg.build(job_id, msg["input_key"], msg["include_copyright"], defers),
                     DelaySeconds=min(int(_env("DEFER_SECONDS", "120")), 900))
-                print(f"미룸({defers}회): {msg.get('job_id')}")
+                print(f"미룸({defers}회): {job_id}")
                 continue
-            arn = run_worker(msg)
-            print(f"시작: {msg['job_id']} → {arn}")
+            if not _jobs(job_id, "eq.queued", {"status": "running", "started_at": _now()}):
+                print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
+                continue
         except Exception as e:
             print(f"실패: {rec.get('messageId')} {type(e).__name__}: {e}")
+            failures.append({"itemIdentifier": rec["messageId"]})
+            continue
+        try:
+            arn = run_worker(msg)
+            print(f"시작: {job_id} → {arn}")
+        except Exception as e:
+            last = int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
+            if last:
+                _jobs(job_id, "eq.running", {"status": "failed", "error": f"워커 시작 실패: {type(e).__name__}"[:500]})
+            else:
+                _jobs(job_id, "eq.running", {"status": "queued"})   # 다음 재시도가 다시 잡을 수 있게
+            print(f"RunTask 실패({'마지막, failed' if last else '재시도'}): {job_id} {type(e).__name__}: {e}")
             failures.append({"itemIdentifier": rec["messageId"]})
     return {"batchItemFailures": failures}
 

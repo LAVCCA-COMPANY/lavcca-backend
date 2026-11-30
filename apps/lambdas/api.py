@@ -12,8 +12,10 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
 환경변수: UPLOAD_BUCKET(고객 업로드, 예 lavcca-dev-customer-uploads), UPLOAD_PREFIX(기본 uploads/),
           OUTPUT_BUCKET(결과, 예 lavcca-dev-datalake), OUTPUT_PREFIX(기본 ai-output/),
-          QUEUE_URL, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY,
+          QUEUE_URL, SUPABASE_SECRET_ARN(배포: Secrets Manager JSON) 또는 SUPABASE_URL·SUPABASE_ANON_KEY·SUPABASE_SERVICE_ROLE_KEY,
           DAILY_JOB_LIMIT(기본 5), MAX_UPLOAD_MB(기본 500)
+
+계약(요청·응답·오류 코드, SQS 메시지): docs/AWS_BACKEND_CONTRACTS.md. 오류 본문은 {"error": 사람용 문장, "code": 기계용 코드}.
 """
 import json
 import os
@@ -21,9 +23,13 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from supa import Supabase
+import jobmsg
+from supa import Supabase, SupabaseError, config as supa_config
 
-VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4a", ".mp3", ".wav"}   # mvp_ver_1_9_3 CLI 와 같음
+# 확장자 → 업로드 Content-Type(presigned POST 조건과 제출 시 확인). 확장자 목록은 mvp_ver_1_9_3 CLI 와 같음
+MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
+        ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
+VIDEO_EXTS = set(MIME)
 CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 ai-output/{id}/ 바로 아래에 두는 고객용 파일
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)$")
 UPLOAD_TTL = 15 * 60
@@ -56,14 +62,20 @@ def sqs():
 
 def supabase():
     if "supa" not in _clients:
-        _clients["supa"] = Supabase(_env("SUPABASE_URL"), _env("SUPABASE_SERVICE_ROLE_KEY"),
-                                    _env("SUPABASE_ANON_KEY"))
+        c = supa_config()
+        if not (c["SUPABASE_URL"] and c["SUPABASE_SERVICE_ROLE_KEY"] and c["SUPABASE_ANON_KEY"]):
+            raise RuntimeError("Supabase 설정 없음(SUPABASE_SECRET_ARN 또는 환경변수)")
+        _clients["supa"] = Supabase(c["SUPABASE_URL"], c["SUPABASE_SERVICE_ROLE_KEY"], c["SUPABASE_ANON_KEY"])
     return _clients["supa"]
 
 
 def _resp(status, body):
     return {"statusCode": status, "headers": {"Content-Type": "application/json; charset=utf-8"},
             "body": json.dumps(body, ensure_ascii=False)}
+
+
+def _err(status, code, message):
+    return _resp(status, {"error": message, "code": code})
 
 
 def safe_file_name(name: str) -> str | None:
@@ -73,6 +85,10 @@ def safe_file_name(name: str) -> str | None:
     if ext.lower() not in VIDEO_EXTS or not stem:
         return None
     return stem[:150] + ext.lower()
+
+
+def _max_bytes() -> int:
+    return int(_env("MAX_UPLOAD_MB", "500")) * 1024 * 1024
 
 
 def _today_start_kst_utc() -> str:
@@ -90,25 +106,28 @@ def _owned_job(user_id, job_id):
 def create_job(user, body):
     name = safe_file_name(body.get("file_name"))
     if not name:
-        return _resp(400, {"error": f"지원하지 않는 파일 형식. 허용: {sorted(VIDEO_EXTS)}"})
-    max_bytes = int(_env("MAX_UPLOAD_MB", "500")) * 1024 * 1024
+        return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(VIDEO_EXTS)}")
+    max_bytes = _max_bytes()
     size = body.get("size_bytes")
-    if not isinstance(size, int) or not 0 < size <= max_bytes:
-        return _resp(400, {"error": f"size_bytes 는 1 ~ {max_bytes} 사이 정수"})
+    if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= max_bytes:
+        return _err(400, "INVALID_SIZE", f"size_bytes 는 1 ~ {max_bytes} 사이 정수")
 
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     used = supabase().count("jobs", {"user_id": f"eq.{user['id']}",
                                      "created_at": f"gte.{_today_start_kst_utc()}"})
     if used >= limit:
-        return _resp(429, {"error": f"오늘 분석 한도({limit}건)를 다 썼습니다."})
+        return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
 
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
     supabase().insert("jobs", {"id": job_id, "user_id": user["id"], "status": "uploading",
                                "input_key": key, "input_name": name,
                                "include_copyright": bool(body.get("include_copyright", True))})
+    # 키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다
+    mime = MIME[os.path.splitext(name)[1]]
     post = s3().generate_presigned_post(
-        _env("UPLOAD_BUCKET"), key, Conditions=[["content-length-range", 1, max_bytes]],
+        _env("UPLOAD_BUCKET"), key, Fields={"Content-Type": mime},
+        Conditions=[["content-length-range", 1, max_bytes], {"Content-Type": mime}],
         ExpiresIn=UPLOAD_TTL)
     return _resp(201, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL})
 
@@ -116,31 +135,40 @@ def create_job(user, body):
 def submit_job(user, job_id):
     job = _owned_job(user["id"], job_id)
     if not job:
-        return _resp(404, {"error": "작업 없음"})
+        return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
-        return _resp(409, {"error": f"이미 제출됨(status={job['status']})"})
+        return _err(409, "ALREADY_SUBMITTED", f"이미 제출됨(status={job['status']})")
     try:
         head = s3().head_object(Bucket=_env("UPLOAD_BUCKET"), Key=job["input_key"])
     except Exception:
-        return _resp(400, {"error": "업로드된 파일이 없습니다."})
+        return _err(400, "UPLOAD_MISSING", "업로드된 파일이 없습니다.")
+    # presigned POST 조건이 막지만, 조건 없이 올린 객체(콘솔·다른 경로)는 여기서 거른다
+    size, ctype = head.get("ContentLength"), head.get("ContentType")
+    if (not isinstance(size, int) or not 0 < size <= _max_bytes()
+            or ctype != MIME.get(os.path.splitext(job["input_key"])[1])):
+        return _err(400, "UPLOAD_MISMATCH", "업로드된 파일의 크기·형식이 요청과 다릅니다.")
 
     # status 조건부 갱신 — 동시에 두 번 눌러도 큐에는 한 번만 들어간다
     changed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.uploading"},
-                                {"status": "queued", "input_bytes": head.get("ContentLength")})
+                                {"status": "queued", "input_bytes": size})
     if not changed:
-        return _resp(409, {"error": "이미 제출됨"})
-    sqs().send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=json.dumps({
-        "job_id": job_id, "input_key": job["input_key"],
-        "include_copyright": job["include_copyright"]}))
+        return _err(409, "ALREADY_SUBMITTED", "이미 제출됨")
+    try:
+        sqs().send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+            job_id, job["input_key"], job["include_copyright"]))
+    except Exception:
+        # 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게
+        supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"status": "uploading"})
+        raise
     return _resp(202, {"job_id": job_id, "status": "queued"})
 
 
 def job_files(user, job_id):
     job = _owned_job(user["id"], job_id)
     if not job:
-        return _resp(404, {"error": "작업 없음"})
+        return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] not in ("ok", "partial"):
-        return _resp(409, {"error": f"아직 결과 없음(status={job['status']})"})
+        return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={job['status']})")
     bucket, prefix = _env("OUTPUT_BUCKET"), f"{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/"
     listed = s3().list_objects_v2(Bucket=bucket, Prefix=prefix, Delimiter="/")
     files = []
@@ -154,13 +182,29 @@ def job_files(user, job_id):
 
 
 def handler(event, context=None):
+    """예상 못 한 오류도 계약 형식으로 답한다(본문에 내부 정보 없음, 로그에는 예외 종류만)."""
+    try:
+        return _route(event)
+    except SupabaseError as e:
+        print(f"Supabase 오류: {e}")
+        return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
+    except Exception as e:
+        print(f"처리 실패: {type(e).__name__}")
+        return _err(500, "INTERNAL", "서버 오류")
+
+
+def _route(event):
     http = (event.get("requestContext") or {}).get("http") or {}
     method, path = http.get("method", ""), event.get("rawPath", "")
     auth = (event.get("headers") or {}).get("authorization", "")
     token = auth[7:] if auth.lower().startswith("bearer ") else ""
-    user = supabase().get_user(token)
+    try:
+        user = supabase().get_user(token)
+    except Exception as e:   # 인증 서버 장애·연결 실패는 로그인 실패(401)와 구분한다
+        print(f"인증 확인 실패: {type(e).__name__}")
+        return _err(503, "AUTH_UNAVAILABLE", "로그인 확인을 잠시 할 수 없습니다.")
     if not user:
-        return _resp(401, {"error": "로그인이 필요합니다."})
+        return _err(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
 
     if method == "POST" and path == "/jobs":
         try:
@@ -170,11 +214,11 @@ def handler(event, context=None):
                 raw = base64.b64decode(raw).decode("utf-8")
             body = json.loads(raw)
         except ValueError:
-            return _resp(400, {"error": "JSON 본문 필요"})
+            return _err(400, "INVALID_JSON", "JSON 본문 필요")
         return create_job(user, body if isinstance(body, dict) else {})
     m = JOB_PATH_RE.match(path)
     if m and method == "POST" and m.group(2) == "submit":
         return submit_job(user, m.group(1))
     if m and method == "GET" and m.group(2) == "files":
         return job_files(user, m.group(1))
-    return _resp(404, {"error": "없는 경로"})
+    return _err(404, "ROUTE_NOT_FOUND", "없는 경로")
