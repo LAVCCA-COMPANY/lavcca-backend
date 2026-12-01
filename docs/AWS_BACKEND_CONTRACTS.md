@@ -44,8 +44,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 이미 실행·끝난 작업의 메시지 | 같은 규칙으로 무시(상태 그대로) |
 | RunTask 실패 | `running→queued` 되돌림 후 재시도 |
 
-남은 위험(shortcut): 잡은 직후 Lambda 가 죽으면(RunTask 전) 작업이 `running` 으로 남는다. 워커 제한 시간이 1시간이므로
-`status='running' and started_at < now() - interval '2 hours'` 를 정리 대상으로 본다 — 정리 작업(sweeper)은 후속.
+고착 재조정(`dispatcher.reconcile`, 10분 일정, 장애 주입 테스트 `tests/test_fault_injection.py`):
+- 잡은 뒤 RunTask 전에 Lambda 가 죽어 `running` 인데 **이 작업의 태스크(`startedBy=job-<id>`)가 없고** 10분이 지났으면 → 한 번 `queued` 로 되돌려 메시지를 다시 넣는다(`jobs.error` 에 표시). 또 그러면 `failed`(무한 반복 없음).
+- 태스크가 살아 있는데 `running` 이 2시간을 넘으면(워커 제한 3600초 + 유예 300초보다 길게) → `StopTask` → task_stopped 가 `failed`. 워커가 SIGTERM 을 처리하면 `retry_later` 로 끝난다.
+- `queued` 가 6시간을 넘으면(메시지 유실) → `failed`. 모든 갱신은 상태 + `started_at` 조건부라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.
 
 ## 4. ECS 동시 실행·자원 상한
 
@@ -64,6 +66,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | api | uploading→queued, queued→uploading(큐 실패) |
 | dispatcher | queued→running(잡기), running→queued(RunTask 실패), running→failed(마지막 수신 실패), queued→retry_later(지연 한도) |
 | task_stopped | queued,running→failed(워커가 상태를 못 남기고 죽음) |
+| reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째), queued→failed(6시간) — 태스크 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | running→ok·partial·failed·retry_later(무조건 갱신, 끝난 뒤 task_stopped 는 바꾸지 않음) |
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
@@ -102,3 +105,7 @@ secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS �
 | 7 | 인증 경계 | PASS(정책·템플릿·응답 검사) | IAM Access Analyzer·정책 시뮬레이션 | 대기 |
 
 실환경 검증에 필요한 것: API·큐·Lambda 스택 템플릿(다음 PR) → change set 승인 → 이미지 승격·CS-1(`docs/AWS_P0_AUDIT.md` §4).
+
+## 배포 계획
+
+`docs/AWS_DEPLOY_PLAN.md`(스택 3개 순서, 예상 Change Set, 비용, rollback, 승인 범위).

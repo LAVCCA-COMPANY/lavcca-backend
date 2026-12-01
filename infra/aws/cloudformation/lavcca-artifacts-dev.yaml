@@ -1,0 +1,66 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Lavcca dev deployment artifacts (Lambda zips, keyed by Git SHA). Deployed before lavcca-api-dev.
+  Not for customer data. Not deployed; apply only through a reviewed change set.
+
+Parameters:
+  BucketName:
+    Type: String
+    Default: lavcca-dev-artifacts
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: Globally unique. If taken, use lavcca-dev-artifacts-<account id>.
+
+Resources:
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain            # rollback zips must survive a stack delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }   # SSE-S3: no KMS key cost
+      VersioningConfiguration: { Status: Enabled }   # an overwritten zip can still be restored
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-noncurrent-30d
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+          - Id: abort-incomplete-multipart-1d
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+      Tags:
+        - { Key: Project, Value: lavcca }
+        - { Key: Env, Value: dev }
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt ArtifactBucket.Arn, !Sub "${ArtifactBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+          - Sid: DenyUnencryptedPut
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource: !Sub "${ArtifactBucket.Arn}/*"
+            Condition: { StringNotEquals: { "s3:x-amz-server-side-encryption": AES256 },
+                         "Null": { "s3:x-amz-server-side-encryption": "false" } }
+
+Outputs:
+  ArtifactBucketName:
+    Value: !Ref ArtifactBucket
