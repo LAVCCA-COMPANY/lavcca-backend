@@ -15,7 +15,10 @@ permissions:
 
 jobs:
   ai-checkout:
-    if: vars.LAVCCA_AI_APP_CLIENT_ID != ''
+    # App 미설정이면 건너뛴다. 포크 PR 은 시크릿을 못 받으므로 실행하지 않는다(헷갈리는 실패 방지)
+    if: >-
+      vars.LAVCCA_AI_APP_CLIENT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -23,6 +26,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # 설치 범위 확인용: 저장소를 지정하지 않으면 설치된 저장소 전부에 대한 토큰이 나온다 → ai 하나여야 한다
+      - id: install-scope
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
+        with:
+          client-id: ${{ vars.LAVCCA_AI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.LAVCCA_AI_APP_PRIVATE_KEY }}
+          owner: LAVCCA-COMPANY
+          permission-contents: read
+      - name: Installation scope
+        env:
+          GH_TOKEN: ${{ steps.install-scope.outputs.token }}
+        run: |
+          repos=$(gh api /installation/repositories --jq '[.repositories[].full_name] | sort | join(",")')
+          echo "app installed on = $repos"
+          [ "$repos" = "LAVCCA-COMPANY/ai" ] || { echo "::error::App 설치 범위가 ai 하나가 아님 — Only select repositories → ai 로 고칠 것"; exit 1; }
+
+      # 빌드가 쓰는 것과 같은 토큰(ai 하나, Contents 읽기)
       - id: ai-app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
         with:
@@ -32,7 +52,7 @@ jobs:
           repositories: ai
           permission-contents: read
 
-      # 토큰이 닿는 저장소가 ai 하나뿐인지(설치 범위) — 토큰 값은 출력하지 않는다
+      # 빌드 토큰이 닿는 저장소가 ai 하나뿐인지 — 토큰 값은 출력하지 않는다
       - name: Token scope
         env:
           GH_TOKEN: ${{ steps.ai-app.outputs.token }}
