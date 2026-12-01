@@ -333,3 +333,72 @@ def test_lambda_refuses_to_start_without_supabase_config(env, monkeypatch):
     api._clients = {}
     r = api.handler(_ev("POST", "/jobs", {}))
     assert r["statusCode"] == 503 and json.loads(r["body"])["code"] == "AUTH_UNAVAILABLE"   # 설정 오류도 401 로 숨기지 않는다
+
+
+# ── API·큐·Lambda 스택 템플릿(lavcca-api-dev.yaml) ↔ 코드 계약 ─────────────────
+API_TPL = ROOT / "infra/aws/cloudformation/lavcca-api-dev.yaml"
+
+
+def _block(text, name, nxt):
+    """최상위 리소스 이름 사이의 텍스트(정규식 검사용 — 템플릿 순서에 의존)."""
+    return text[text.index(f"\n  {name}:"):text.index(f"\n  {nxt}:")]
+
+
+def _actions(text):
+    """Action: 줄의 동작만(조건 키 s3:prefix 등과 신뢰 정책의 sts:AssumeRole 제외)."""
+    found = set()
+    for line in re.findall(r"Action:\s*\[?([^\]\n}]+)", text):
+        found |= {a.strip() for a in line.split(",")
+                  if re.fullmatch(r"(s3|sqs|ecs|iam|logs|secretsmanager):[A-Za-z]+", a.strip())}
+    return found
+
+
+def test_api_stack_queue_and_dispatcher_settings():
+    t = API_TPL.read_text(encoding="utf-8")
+    disp = _block(t, "DispatcherFunction", "DispatcherQueueMapping")
+    timeout = int(re.search(r"Timeout:\s*(\d+)", disp).group(1))
+    visibility = int(re.search(r"VisibilityTimeout:\s*(\d+)", _block(t, "JobsQueue", "ApiLogGroup")).group(1))
+    assert visibility == 6 * timeout                                   # AWS 권장: 처리 중 메시지가 다시 보이지 않게
+    assert "maxReceiveCount: !Ref MaxReceives" in t and "MAX_RECEIVES: !Ref MaxReceives" in disp   # DLQ 판정과 failed 표시가 같은 수
+    assert "ReservedConcurrentExecutions: 1" in disp
+    mapping = _block(t, "DispatcherQueueMapping", "TaskStoppedFunction")
+    assert "BatchSize: 1" in mapping and "ReportBatchItemFailures" in mapping
+    allowed = re.search(r"MaxRunning:[\s\S]*?AllowedValues:\s*\[([^\]]*)\]", t).group(1)
+    assert [int(x) for x in allowed.split(",")] == list(range(1, dispatcher.MAX_RUNNING_CAP + 1))
+    assert "TASK_DEFINITION: !Ref TaskDefinitionFamily" in disp        # revision 이 아니라 family(digest 교체에 안 깨짐)
+
+
+def test_api_stack_handlers_exist_and_no_cors():
+    t = API_TPL.read_text(encoding="utf-8")
+    for handler in re.findall(r"Handler:\s*(\S+)", t):
+        mod, fn = handler.split(".")
+        assert callable(getattr({"api": api, "dispatcher": dispatcher}[mod], fn)), handler
+    assert "Cors" not in t                                               # 웹 도메인 확정 전 CORS 없음
+    routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
+    assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files"}   # api.py 가 처리하는 것만
+    assert "ThrottlingRateLimit" in t
+
+
+def test_api_stack_roles_least_privilege():
+    t = API_TPL.read_text(encoding="utf-8")
+    api_role = _actions(_block(t, "ApiRole", "DispatcherRole"))
+    disp_role = _actions(_block(t, "DispatcherRole", "TaskStoppedRole"))
+    stopped_role = _actions(_block(t, "TaskStoppedRole", "ReconcilerRole"))
+    reconciler_role = _actions(_block(t, "ReconcilerRole", "ApiFunction"))
+    json_actions = lambda n: {a for st in _policy(n)["Statement"]   # noqa: E731
+                              for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])}
+    # 정책 파일과 같은 권한 + 비밀 읽기만(로그 그룹은 템플릿이 만들므로 CreateLogGroup 없음)
+    assert api_role == json_actions("api-lambda-policy.json") - {"logs:CreateLogGroup"} | {"secretsmanager:GetSecretValue"}
+    assert disp_role == json_actions("dispatcher-lambda-policy.json") - {"logs:CreateLogGroup"} | {"secretsmanager:GetSecretValue"}
+    assert stopped_role == {"secretsmanager:GetSecretValue", "logs:CreateLogStream", "logs:PutLogEvents"}
+    assert reconciler_role == {"ecs:ListTasks", "ecs:StopTask", "sqs:SendMessage", "secretsmanager:GetSecretValue",
+                               "logs:CreateLogStream", "logs:PutLogEvents"}   # S3·RunTask·PassRole 없음
+    assert t.count('Resource: "*"') == 3                                 # TagResource·ListTasks×2 만(모두 조건 있음)
+    assert t.count("ecs:cluster") == 3                                   # RunTask·ListTasks×2 는 클러스터 조건
+    assert "task/${ClusterName}/*" in t                                  # StopTask 는 리소스 ARN 으로 이 클러스터만
+
+
+def test_api_stack_has_no_plaintext_supabase_keys():
+    t = API_TPL.read_text(encoding="utf-8")
+    assert not re.search(r"SUPABASE_(URL|SERVICE_ROLE_KEY|ANON_KEY)\s*:", t)
+    assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 4

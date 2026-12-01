@@ -1,0 +1,111 @@
+# ai(비공개) 읽기 인증만 확인한다: GitHub App 설치 토큰 발급 → 범위 확인 → ai-engine.ref 커밋 checkout.
+# 이미지 빌드·AWS 접근·푸시 없음. App 이 설정되지 않았으면(변수 LAVCCA_AI_APP_CLIENT_ID 없음) 잡을 건너뛴다.
+name: ai-auth-check
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ai-auth-check.yml
+      - .github/workflows/worker-image.yml
+      - .github/actions/build-worker/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ai-checkout:
+    # App 미설정이면 건너뛴다. 포크 PR 은 시크릿을 못 받으므로 실행하지 않는다(헷갈리는 실패 방지)
+    if: >-
+      vars.LAVCCA_AI_APP_CLIENT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # 개인키 형식 점검 — 키 내용은 출력하지 않는다(표준 PEM 머리줄·줄 수·공개키 지문만)
+      - name: Private key format
+        env:
+          KEY: ${{ secrets.LAVCCA_AI_APP_PRIVATE_KEY }}
+        run: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          printf '%s' "$KEY" > "$f"
+          pem() { tr -d '\r' | grep -xE -- '-----(BEGIN|END) [A-Z ]+-----' || echo '(not a PEM boundary line)'; }
+          echo "first line = $(head -1 "$f" | pem)"
+          echo "last line  = $(tail -1 "$f" | pem)"
+          lines=$(wc -l < "$f"); cr=$(tr -cd '\r' < "$f" | wc -c); bsn=$(grep -c '\\n' "$f" || true)
+          echo "lines = $lines, CR = $cr, lines with literal backslash-n = $bsn"
+          if openssl pkey -in "$f" -noout 2>/dev/null; then
+            echo "parse = ok, public key SHA256 = $(openssl pkey -in "$f" -pubout -outform DER | openssl dgst -sha256 -binary | base64)"
+          else
+            echo "::error::LAVCCA_AI_APP_PRIVATE_KEY 를 개인키로 읽을 수 없음 — App 에서 받은 .pem 파일 내용 전체(BEGIN/END 줄 포함)를 그대로 붙여 넣을 것"
+            exit 1
+          fi
+
+      # 설치 범위 확인용: 저장소를 지정하지 않으면 설치된 저장소 전부에 대한 토큰이 나온다 → ai 하나여야 한다
+      - id: install-scope
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
+        with:
+          client-id: ${{ vars.LAVCCA_AI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.LAVCCA_AI_APP_PRIVATE_KEY }}
+          owner: LAVCCA-COMPANY
+          permission-contents: read
+      - name: Installation scope
+        env:
+          GH_TOKEN: ${{ steps.install-scope.outputs.token }}
+        run: |
+          repos=$(gh api /installation/repositories --jq '[.repositories[].full_name] | sort | join(",")')
+          echo "app installed on = $repos"
+          [ "$repos" = "LAVCCA-COMPANY/ai" ] || { echo "::error::App 설치 범위가 ai 하나가 아님 — Only select repositories → ai 로 고칠 것"; exit 1; }
+
+      # 빌드가 쓰는 것과 같은 토큰(ai 하나, Contents 읽기)
+      - id: ai-app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
+        with:
+          client-id: ${{ vars.LAVCCA_AI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.LAVCCA_AI_APP_PRIVATE_KEY }}
+          owner: LAVCCA-COMPANY
+          repositories: ai
+          permission-contents: read
+
+      # 빌드 토큰이 닿는 저장소가 ai 하나뿐인지 — 토큰 값은 출력하지 않는다
+      - name: Token scope
+        env:
+          GH_TOKEN: ${{ steps.ai-app.outputs.token }}
+        run: |
+          repos=$(gh api /installation/repositories --jq '[.repositories[].full_name] | join(",")')
+          echo "token repositories = $repos"
+          [ "$repos" = "LAVCCA-COMPANY/ai" ] || { echo "::error::토큰 범위가 ai 하나가 아님"; exit 1; }
+
+      # 쓰기 거부 확인: 없는 브랜치 + 가짜 sha 라 권한이 있어도 아무것도 바뀌지 않는다. 읽기 전용 토큰이면 403
+      - name: Write is denied
+        env:
+          GH_TOKEN: ${{ steps.ai-app.outputs.token }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/LAVCCA-COMPANY/ai/contents/.lavcca-ci-write-probe \
+            -d '{"message":"write probe","content":"eA==","branch":"lavcca-ci-no-such-branch","sha":"0000000000000000000000000000000000000000"}')
+          echo "write attempt HTTP = $code (expected 403)"
+          [ "$code" = 403 ] || { echo "::error::쓰기 시도가 403 이 아님 — 토큰이 읽기 전용이 아닐 수 있음"; exit 1; }
+
+      - name: AI engine ref
+        id: ref
+        run: echo "ref=$(tr -d '[:space:]' < apps/worker/ai-engine.ref)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: LAVCCA-COMPANY/ai
+          ref: ${{ steps.ref.outputs.ref }}
+          token: ${{ steps.ai-app.outputs.token }}
+          path: _ai
+          persist-credentials: false
+
+      - name: Checked out the pinned commit
+        run: |
+          got=$(git -C _ai rev-parse HEAD)
+          echo "ai HEAD = $got (expected ${{ steps.ref.outputs.ref }})"
+          [ "$got" = "${{ steps.ref.outputs.ref }}" ] && test -f _ai/mvp_ver_1_9_3.py

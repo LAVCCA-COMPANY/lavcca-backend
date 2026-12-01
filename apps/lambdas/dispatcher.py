@@ -12,6 +12,11 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다
   task_stopped(event)  EventBridge "ECS Task State Change"(STOPPED). 워커가 상태를 못 남기고
                        죽은 경우(OOM·강제 종료) queued/running 인 jobs 를 failed 로 바꾼다.
+  reconcile(event)     EventBridge 일정(10분). 고착 작업 재조정(계약: docs/AWS_BACKEND_CONTRACTS.md §3·§5)
+                       · running 이 CLAIM_GRACE_SEC 넘었는데 이 작업의 태스크(startedBy=job-<id>)가 없음
+                         (잡은 뒤 RunTask 전에 Lambda 가 죽음 등) → 한 번만 queued 로 되돌려 다시 넣고, 또 그러면 failed
+                       · running 이 RUNNING_MAX_SEC 넘었고 태스크가 살아 있음 → StopTask(→ task_stopped 가 failed)
+                       · queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
 
 배포 조건: 동시 실행 판단이 경쟁하지 않도록 dispatch Lambda 예약 동시성 1, SQS 배치 크기 1,
           이벤트 소스 매핑에 ReportBatchItemFailures 켜기.
@@ -23,16 +28,18 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
           MAX_RECEIVES(기본 3 — 큐 RedrivePolicy maxReceiveCount 와 같게),
           CAPACITY_PROVIDER(비우면 Fargate 온디맨드, FARGATE_SPOT 이면 Spot — 클러스터에 Spot 용량 공급자 연결 필요.
             회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
-          SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY
+          SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY,
+          CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 7200 — 워커 제한 3600+유예 300 보다 길게), QUEUED_MAX_SEC(기본 21600)
 """
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import jobmsg
 from jobmsg import JOB_ID_RE
 from supa import Supabase, config as supa_config
 
+REQUEUE_MARK = "재조정: 태스크 없이 running → 1회 재투입"   # jobs.error 에 남겨 두 번째에는 failed
 MAX_RUNNING_CAP = 4   # 비용 상한: 4 vCPU 태스크 × 4 ≈ $1.1/시간(서울 온디맨드). 넘는 설정은 거부
 _clients = {}
 
@@ -102,7 +109,7 @@ def run_worker(msg: dict) -> str:
         taskDefinition=_env("TASK_DEFINITION"),
         **launch,
         count=1,
-        startedBy="lavcca-dispatcher",
+        startedBy=f"job-{job_id}",   # reconcile 이 작업별로 살아 있는 태스크를 찾는다
         tags=[{"key": "job_id", "value": job_id}],
         networkConfiguration={"awsvpcConfiguration": {
             "subnets": _env("SUBNETS").split(","),
@@ -124,8 +131,16 @@ def max_running() -> int:
     return n
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return _utcnow().isoformat(timespec="seconds")
+
+
+def _ago(seconds: int) -> str:
+    return (_utcnow() - timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
 def _jobs(job_id, status_filter, fields) -> bool:
@@ -203,3 +218,51 @@ def task_stopped(event, context=None):
     changed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "in.(queued,running)"},
                                 {"status": "failed", "error": reason})
     return {"job_id": job_id, "marked_failed": bool(changed)}
+
+
+def live_tasks(job_id: str) -> list:
+    """이 작업으로 떠 있는(PENDING 포함) 태스크 ARN."""
+    return _client("ecs").list_tasks(cluster=_env("CLUSTER"), startedBy=f"job-{job_id}",
+                                      desiredStatus="RUNNING").get("taskArns", [])
+
+
+def reconcile(event=None, context=None):
+    """고착 작업 정리. 모든 갱신은 조건부(상태 + started_at)라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다."""
+    grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "7200"))
+    out = {"requeued": [], "failed": [], "stopped": []}
+    rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}",
+                                      "select": "id,input_key,include_copyright,error,started_at",
+                                      "order": "started_at.asc", "limit": "50"})
+    for job in rows:
+        jid = job["id"]
+        if not JOB_ID_RE.match(jid):
+            continue
+        same = {"id": f"eq.{jid}", "status": "eq.running", "started_at": f"eq.{job['started_at']}"}
+        tasks = live_tasks(jid)
+        if tasks:
+            if datetime.fromisoformat(job["started_at"]) < _utcnow() - timedelta(seconds=hard):
+                for arn in tasks:
+                    _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca reconcile: 실행 시간 초과")
+                out["stopped"].append(jid)
+            continue
+        if (job.get("error") or "").startswith(REQUEUE_MARK):
+            if supabase().update("jobs", same, {"status": "failed", "error": "디스패치 중단 2회(태스크 없음)"}):
+                out["failed"].append(jid)
+            continue
+        if not supabase().update("jobs", same, {"status": "queued", "error": REQUEUE_MARK}):
+            continue   # 그 사이 워커·다른 처리가 바꿨다
+        try:
+            _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+                jid, job["input_key"], bool(job.get("include_copyright", True))))
+            out["requeued"].append(jid)
+        except Exception as e:
+            supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued"},
+                              {"status": "failed", "error": f"재투입 실패: {type(e).__name__}"})
+            out["failed"].append(jid)
+    for job in supabase().select("jobs", {"status": "eq.queued", "created_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
+                                          "select": "id", "limit": "50"}):
+        if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued"},
+                             {"status": "failed", "error": "대기열에서 처리되지 않음(시간 초과)"}):
+            out["failed"].append(job["id"])
+    print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")
+    return out
