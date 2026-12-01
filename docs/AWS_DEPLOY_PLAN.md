@@ -9,11 +9,13 @@
 | # | 조건 | 상태 | 비고 |
 |---|---|---|---|
 | P1 | Lambda 동시 실행 할당량 10 → 1000(Service Quotas `L-B99A9384`, 무료) | **완료** | 요청 `f45c3ce8…KzU`(1건, PM 승인 2026-12-01) → 지원 케이스 처리 `CASE_CLOSED`, 적용값 **1000**(Service Quotas·Lambda 계정 설정 모두, 비예약 1000) |
-| P2 | PR #45(이 계획·템플릿·재조정) 병합 | 대기 | #42 의 템플릿이 main 에 못 들어간 것도 함께 반영 |
-| P3 | PR #43(staging 파이프라인 이식, `.github/`) 병합 | 대기 | main 에서 만든 이미지가 staging 으로 가게 |
+| P2 | PR #45(계획·템플릿·재조정) 병합 | **완료** | `b0c2f37` |
+| P3 | PR #43(staging 파이프라인 이식) 병합 | **완료** | `4c3317d`. 병합으로 생긴 main publish 실행 2건(승인 없음)은 2026-12-01 취소 — ECR 푸시 없음 확인 |
 | P4 | 노출된 Google 키 교체(`docs/AWS_P0_AUDIT.md` §1) | 대기 | 워커 첫 실행 전 |
 | P5 | `lavcca/dev/lambda` 값 입력(스택 생성 직후, 콘솔) | — | Supabase URL·secret 키·publishable 키 JSON |
-| P6 | **저장소 시크릿 `LAVCCA_AI_READ_TOKEN` 재발급**(§6) | 필요 | 원인 §6. 없으면 단계 F(이미지 빌드) 불가 |
+| P6 | ai 읽기 인증 | **완료(대체)** | PAT 대신 GitHub App `lavcca-ci-ai-reader`(PR #46, ai 만·Contents 읽기). PR #43 빌드 `github-app` 으로 성공 |
+| P7 | `lavcca/dev/worker` 에 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY` 값 추가(콘솔) | 필요 | CS-1b(#44)가 두 키를 태스크에 주입 — 없으면 태스크 시작 실패, 비면 워커가 jobs 기록을 건너뛴다. 확인 §8 G-1 |
+| P8 | Supabase 테스트 사용자 1명(비고객, 이메일·비밀번호) | 필요 | 단계 H 로그인용. 대시보드 Authentication → Add user |
 
 ## 1. 순서와 예상 Change Set
 
@@ -118,3 +120,59 @@ Supabase 데이터는 어느 단계도 쓰지 않는다(재조정은 queued/runn
 - **CS-1b**(#44, `ImageDigest`): 리소스 추가·삭제 0, 변경 2 — `WorkerCluster.CapacityProviders`(중단 없음), `WorkerTaskDefinition.ContainerDefinitions`(교체 → 새 revision).
   `ImageDigest`/`UseDigest` 는 태스크 정의만 참조. 태스크 정의 ARN 을 쓰는 곳은 스택 출력뿐이고 API 스택은 family(`lavcca-worker`)로 부른다 → 교체 영향 없음.
 - 두 변경은 서로 다른 리소스만 건드리므로 순서대로 각각 적용·롤백할 수 있다(1a 롤백 = `GitHubBranch` 원래 값, 1b 롤백 = 표준 템플릿).
+
+## 8. 실행 런북 (각 단계 PM 승인 뒤, 명령은 `--profile lavcca-admin --region ap-northeast-2`)
+
+공통: change set 은 만든 뒤 `describe-change-set --query 'Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]'` 결과가
+표와 **정확히 같을 때만** `execute-change-set`. 다르면 `delete-change-set`. 실행 뒤 `describe-stacks` 가 `*_COMPLETE` 인지 확인.
+
+**E. CS-1a — 빌드 신뢰 브랜치를 main 으로(템플릿 그대로)**
+```bash
+P=$(aws cloudformation describe-stacks --stack-name lavcca-worker-dev --query 'Stacks[0].Parameters[].ParameterKey' --output text \
+    | tr '\t' '\n' | grep -vx GitHubBranch | sed 's/.*/ParameterKey=&,UsePreviousValue=true/' | tr '\n' ' ')
+aws cloudformation create-change-set --stack-name lavcca-worker-dev --change-set-name cs-1a-branch-main \
+  --use-previous-template --capabilities CAPABILITY_NAMED_IAM \
+  --parameters ParameterKey=GitHubBranch,ParameterValue=main $P
+```
+- 사전: 파라미터 15개 중 GitHubBranch 만 바뀌는지(`$P` 에 14개). 기대 change set: `[Modify, GitHubEcrPushRole, False]` 하나.
+- 사후: `aws iam get-role --role-name LavccaGithubEcrPushRole --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition'` 의 sub 끝이 `ref:refs/heads/main`.
+  `worker-image` 를 `auth_check_only=true` 로 수동 실행(main) → OIDC → AWS 인증만 성공(빌드·푸시 없음).
+- 되돌리기: 같은 명령에 `ParameterValue=chore/lavcca-worker-deploy`.
+
+**F. 이미지 빌드(main) → staging → 승격**
+1. Actions → `worker-image` → Run workflow(main, `auth_check_only=false`) → `lavcca-dev` 환경 승인 → 빌드·Trivy(fixable CRITICAL 이면 중단)·staging 푸시.
+2. 잡 출력·요약의 digest(`sha256:…`)와 ECR 스캔 결과 기록. 사후: `aws ecr describe-images --repository-name lavcca-worker-staging --image-ids imageDigest=<digest>` 의
+   `imageManifestMediaType` 이 단일 매니페스트(`…manifest.v2+json` 또는 `oci.image.manifest`)이고 스캔 상태 COMPLETE.
+3. 승격: `proposals/backend-ecr-separation-20261118/PROCEDURE.md` 2단계(PromoterRole 위임 → staging@digest 를 운영 `lavcca-worker:<git sha>` 로 복사) →
+   운영 `describe-images` digest == staging digest 아니면 중단.
+
+**G. CS-1b — digest 고정 + 미배포 3개 + Supabase 키(PR #44 템플릿)**
+- G-1 사전: `python infra/aws/tools/check_worker_secret.py <#44 브랜치의 템플릿>` → `GEMINI_API_KEY`·`SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY: set` 와 `OK`(값 미출력).
+- `create-change-set --template-body file://<#44 템플릿>` + `ImageDigest=<승격 digest>` + 나머지 `UsePreviousValue=true`.
+  기대: `[Modify, WorkerTaskDefinition, True]`, `[Modify, WorkerCluster, False]` 둘뿐.
+- 사후: `describe-task-definition --task-definition lavcca-worker` 의 image 가 `…@sha256:<digest>`, stopTimeout 120, secrets 5개(이름만).
+- 되돌리기: 표준 템플릿(main)으로 change set.
+
+**A·B·C·D — 아티팩트·API 스택** (§1 표, 순서 A → B → C → D)
+- B: `cd apps/lambdas && zip -X ../../lambdas-$(git rev-parse --short HEAD).zip supa.py jobmsg.py api.py dispatcher.py` →
+  `aws s3 cp … s3://lavcca-dev-artifacts/lambdas/<sha>.zip --sse AES256`.
+- C 파라미터: `CodeKey=lambdas/<sha>.zip`, `SubnetIds=<기본 VPC 퍼블릭 서브넷>`, `WorkerSecurityGroupId=<워커 스택 출력 SecurityGroupId>`. 기대 Add ×28.
+- D 사후(무료): `curl -s -o /dev/null -w '%{http_code}' -X POST <ApiEndpoint>/jobs` = 401, reconciler 로그 `reconcile: {"requeued": 0, ...}`, 큐·DLQ 0.
+
+**H. E2E(유료 ≈ $0.2/건)** — 선행: A~G, P4·P7·P8.
+`python infra/aws/tools/e2e_smoke.py <비고객 테스트 영상>` → 401·201·업로드·202·409·상태 `queued→running→ok|partial`·리포트 2개를 PASS/FAIL 로 출력(토큰·서명 URL 미출력),
+종료 코드 0 이어야 통과. 이어서 `docs/AWS_BACKEND_CONTRACTS.md` 완료 판정 표의 실환경 칸(중복 메시지·DLQ·동시 실행 등)을 하나씩.
+
+## 9. 비용 상한 검증 (월 $30 예산)
+
+| 상한 | 장치 | 최악 비용 |
+|---|---|---|
+| 작업 1건 | 워커 `WORKER_TIMEOUT_SEC` 3600 + 유예 300, reconciler 2시간에 StopTask | 4 vCPU/16 GB × 2시간 ≈ **$0.55** |
+| 동시 실행 | `MaxRunning` 2(코드 상한 4), dispatcher 예약 동시성 1 | 시간당 ≈ $0.55 |
+| 하루 | 사용자당 `DAILY_JOB_LIMIT` 5, 재투입은 1회만 | 테스트 사용자 1명: 5건 × $0.55 ≈ **$2.8/일** |
+| 고정비 | 시크릿·로그·SQS 등 | ≈ $0.5~0.8/월 |
+| 알림 | AWS Budgets $30 — 85%·100%·예측 100% 메일(기존) | 차단은 아님 |
+
+판단: 테스트 사용자 1명·dev 기준 월 최악 ≈ $85 는 예산을 넘을 수 있다(매일 5건 × 2시간 상한까지 갈 때). 실제 영상(5분 내외)은 10~20분 → 건당 ≈ $0.05~0.09.
+권장: E2E 기간 `MaxRunning=1`, 테스트 계정 `DAILY_JOB_LIMIT` 2. 예산 초과 시 자동 차단(Budgets action)은 IAM 정책 부여가 필요해 별도 결정.
+현재 사용 $0.83, 예측 $0.85(2026-12-01).

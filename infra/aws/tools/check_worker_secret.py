@@ -2,6 +2,7 @@
 check_worker_secret.py — 시크릿 lavcca/dev/worker 에 태스크 정의가 요구하는 키가 다 있는지 값 없이 확인한다.
 
   python infra/aws/tools/check_worker_secret.py            # 기본: --profile lavcca-admin, ap-northeast-2
+  python infra/aws/tools/check_worker_secret.py <템플릿>   # 적용 전 템플릿(예: CS-1b)이 요구하는 키로 확인
 
 출력은 키별 set / EMPTY / MISSING 뿐이다. 값은 aws CLI 의 stdout 을 이 프로세스가 받아 바로 버리고,
 화면·파이프·셸 변수·파일 어디에도 남기지 않는다. 필요한 키 목록은 CloudFormation 템플릿의 Secrets 에서 읽는다
@@ -29,8 +30,11 @@ def check(secret_string: str, keys: list[str]) -> dict[str, str]:
     return {k: ("MISSING" if k not in data else "set" if str(data[k]).strip() else "EMPTY") for k in keys}
 
 
-def main(run=subprocess.run) -> int:
-    keys = required_keys(TEMPLATE.read_text(encoding="utf-8"))
+MUST_BE_SET = ("GEMINI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY")   # 비면 분석 실패 / 상태 기록 꺼짐
+
+
+def main(run=subprocess.run, template: Path = TEMPLATE) -> int:
+    keys = required_keys(template.read_text(encoding="utf-8"))
     r = run(AWS + ["secretsmanager", "get-secret-value", "--secret-id", SECRET_ID,
                    "--query", "SecretString", "--output", "text"], capture_output=True, text=True)
     if r.returncode != 0:
@@ -44,10 +48,11 @@ def main(run=subprocess.run) -> int:
         return 2
     for k, state in result.items():
         print(f"{k}: {state}")
-    required_ok = result.get("GEMINI_API_KEY") == "set" and "MISSING" not in result.values()
-    print("OK" if required_ok else "NOT READY (GEMINI_API_KEY 는 set, 나머지 키는 최소한 존재해야 함)")
+    required_ok = ("MISSING" not in result.values()
+                   and all(result[k] == "set" for k in MUST_BE_SET if k in result))
+    print("OK" if required_ok else f"NOT READY ({'·'.join(k for k in MUST_BE_SET if k in result)} 는 set, 나머지 키는 최소한 존재해야 함)")
     return 0 if required_ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(template=Path(sys.argv[1]) if len(sys.argv) > 1 else TEMPLATE))
