@@ -26,6 +26,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # 개인키 형식 점검 — 키 내용은 출력하지 않는다(표준 PEM 머리줄·줄 수·공개키 지문만)
+      - name: Private key format
+        env:
+          KEY: ${{ secrets.LAVCCA_AI_APP_PRIVATE_KEY }}
+        run: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          printf '%s' "$KEY" > "$f"
+          pem() { tr -d '\r' | grep -xE -- '-----(BEGIN|END) [A-Z ]+-----' || echo '(not a PEM boundary line)'; }
+          echo "first line = $(head -1 "$f" | pem)"
+          echo "last line  = $(tail -1 "$f" | pem)"
+          lines=$(wc -l < "$f"); cr=$(tr -cd '\r' < "$f" | wc -c); bsn=$(grep -c '\\n' "$f" || true)
+          echo "lines = $lines, CR = $cr, lines with literal backslash-n = $bsn"
+          if openssl pkey -in "$f" -noout 2>/dev/null; then
+            echo "parse = ok, public key SHA256 = $(openssl pkey -in "$f" -pubout -outform DER | openssl dgst -sha256 -binary | base64)"
+          else
+            echo "::error::LAVCCA_AI_APP_PRIVATE_KEY 를 개인키로 읽을 수 없음 — App 에서 받은 .pem 파일 내용 전체(BEGIN/END 줄 포함)를 그대로 붙여 넣을 것"
+            exit 1
+          fi
+
       # 설치 범위 확인용: 저장소를 지정하지 않으면 설치된 저장소 전부에 대한 토큰이 나온다 → ai 하나여야 한다
       - id: install-scope
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
