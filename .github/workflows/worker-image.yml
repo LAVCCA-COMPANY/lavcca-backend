@@ -185,14 +185,28 @@ jobs:
         env:
           TAG: ${{ github.sha }}
           DIGEST: ${{ steps.push.outputs.digest }}
+          SCAN_WAIT_SEC: "600"
+          SCAN_POLL_SEC: "15"
         run: |
-          aws ecr wait image-scan-complete --repository-name "$ECR_REPOSITORY" --image-id imageDigest="$DIGEST"
-          counts=$(aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id imageDigest="$DIGEST" \
-                     --query 'imageScanFindings.findingSeverityCounts' --output json)
+          # scan-on-push 는 푸시 직후 몇십 초 동안 ScanNotFoundException 을 낸다(aws ecr wait 는 이걸 재시도하지 않음).
+          # 그 오류와 진행 중 상태만 재시도한다. 인증·권한 등 다른 오류는 그대로 보여 주고 실패한다.
+          scan() { aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id imageDigest="$DIGEST" "$@"; }
+          deadline=$((SECONDS + SCAN_WAIT_SEC)) status=TIMEOUT counts="-"
+          while :; do
+            if s=$(scan --query 'imageScanStatus.status' --output text 2>scan.err); then
+              case "$s" in COMPLETE|FAILED|UNSUPPORTED_IMAGE) status=$s; break ;; esac
+            elif ! grep -q ScanNotFoundException scan.err; then
+              cat scan.err; exit 1
+            fi
+            (( SECONDS >= deadline )) && break
+            sleep "$SCAN_POLL_SEC"
+          done
+          [ "$status" = COMPLETE ] && counts=$(scan --query 'imageScanFindings.findingSeverityCounts' --output json)
+          [ "$status" = COMPLETE ] || echo "::warning::ECR scan $status ($DIGEST) — 이미지는 이미 푸시됨, 승격 전 확인 필요"
           {
             echo "### $ECR_REPOSITORY:$TAG"
             echo "- digest: \`$DIGEST\`"
             echo "- commit: \`$GITHUB_SHA\` (ref \`$GITHUB_REF\`, run $GITHUB_RUN_ID)"
-            echo "- ECR basic scan: \`$counts\`"
+            echo "- ECR basic scan: **$status** \`$counts\`"
             echo "다음 단계(PM): 이 digest 를 확인·승인한 뒤 운영 lavcca-worker 로 승격(태그 $TAG)"
           } >> "$GITHUB_STEP_SUMMARY"
