@@ -139,3 +139,47 @@ def test_check_worker_secret_live_template_unchanged_rule():
     value = {k: ("g" if k == "GEMINI_API_KEY" else "") for k in keys}
     run = lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")   # noqa: E731
     assert check_worker_secret.main(run=run) == 0
+
+
+def test_e2e_smoke_flags_requeue_even_if_it_ends_ok(tmp_path):
+    """running→queued(재조정 재투입)는 결과가 ok 여도 실패 — 워커 상태 기록 누락·중복 실행의 신호."""
+    code, out = _run(tmp_path, FakeBackend(statuses=("queued", "running", "queued", "running", "ok")))
+    assert code == 1 and "FAIL  state path forward-only" in out and "running→queued" in out
+
+
+class ExpiringToken(FakeBackend):
+    """첫 상태 조회에서 토큰 만료(401) → 다시 로그인해야 이어진다."""
+    def __init__(self):
+        super().__init__()
+        self.logins, self.polls = 0, 0
+
+    def __call__(self, req, timeout=None):
+        if req.full_url.endswith("grant_type=password"):
+            self.logins += 1
+        if "/rest/v1/jobs?" in req.full_url:
+            self.polls += 1
+            if self.polls == 1:
+                return self._r(401, {"message": "JWT expired"})
+        return super().__call__(req, timeout)
+
+
+def test_e2e_smoke_relogs_in_when_token_expires(tmp_path):
+    backend = ExpiringToken()
+    code, out = _run(tmp_path, backend)
+    assert code == 0, out
+    assert backend.logins == 2 and "re-login HTTP 200" in out and TOKEN not in out
+
+
+def test_e2e_smoke_network_error_is_reported_without_traceback(tmp_path):
+    def down(req, timeout=None):
+        if req.full_url.endswith("grant_type=password"):
+            return FakeBackend()(req, timeout)
+        raise urllib.error.URLError("connection refused to https://api.example/jobs?SECRET-SIG")
+    code, out = _run(tmp_path, down)
+    assert code == 1 and "HTTP 0" in out and "SECRET-SIG" not in out and "Traceback" not in out
+
+
+def test_check_worker_secret_whitespace_is_empty():
+    assert check_worker_secret.check(json.dumps({"SUPABASE_URL": "   ", "GEMINI_API_KEY": "g"}),
+                                     ["SUPABASE_URL", "GEMINI_API_KEY", "X"]) == {
+        "SUPABASE_URL": "EMPTY", "GEMINI_API_KEY": "set", "X": "MISSING"}
