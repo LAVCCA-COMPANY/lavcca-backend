@@ -1,0 +1,282 @@
+"""
+장애 주입 테스트: SQS(가시성·수신 횟수·DLQ 재구동)·ECS(작업별 startedBy, 중지)·Supabase jobs 를 메모리에서 흉내 내고
+중복 전달, 잡은 뒤 RunTask 전 Lambda 중단, RunTask 지속 실패, 워커 비정상 종료, 실행 시간 초과, 동시 실행 상한을 주입한다.
+dispatch·reconcile·task_stopped 는 실제 코드를 그대로 부른다. AWS·Supabase 호출 없음.
+
+실행:  cd apps/lambdas && python -m pytest tests -q
+"""
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import dispatcher   # noqa: E402
+import jobmsg       # noqa: E402
+
+VT, MAX_RECEIVES = 180, 3   # 템플릿 JobsQueue VisibilityTimeout / MaxReceives
+
+
+class Clock:
+    def __init__(self):
+        self.t = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    def advance(self, sec):
+        self.t += timedelta(seconds=sec)
+
+
+class SimSQS:
+    """표준 큐: 받으면 VT 동안 안 보이고, 수신 횟수가 maxReceiveCount 를 넘는 순간 DLQ 로 옮겨진다."""
+    def __init__(self, clock):
+        self.clock, self.msgs, self.dlq, self.n = clock, [], [], 0
+
+    def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
+        self.n += 1
+        self.msgs.append({"id": f"m{self.n}", "body": MessageBody, "visible": self.clock.t + timedelta(seconds=DelaySeconds),
+                          "receives": 0})
+
+    def receive(self):
+        for m in list(self.msgs):
+            if m["visible"] > self.clock.t:
+                continue
+            if m["receives"] >= MAX_RECEIVES:
+                self.msgs.remove(m)
+                self.dlq.append(m)
+                continue
+            m["receives"] += 1
+            m["visible"] = self.clock.t + timedelta(seconds=VT)
+            return m
+        return None
+
+    def delete(self, mid):
+        self.msgs = [m for m in self.msgs if m["id"] != mid]
+
+
+class SimECS:
+    def __init__(self, fail=False):
+        self.tasks, self.fail, self.started, self.peak = {}, fail, 0, 0
+
+    def live(self):
+        return [t for t in self.tasks.values() if t["status"] == "RUNNING"]
+
+    def run_task(self, **kw):
+        if self.fail:
+            return {"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}]}
+        self.started += 1
+        arn = f"arn:task/{self.started}"
+        cmd = kw["overrides"]["containerOverrides"][0]["command"]
+        self.tasks[arn] = {"startedBy": kw["startedBy"], "status": "RUNNING", "job_id": cmd[1], "command": cmd}
+        self.peak = max(self.peak, len(self.live()))
+        return {"tasks": [{"taskArn": arn}], "failures": []}
+
+    def list_tasks(self, cluster, desiredStatus, family=None, startedBy=None, nextToken=None):
+        return {"taskArns": [a for a, t in self.tasks.items() if t["status"] == "RUNNING"
+                             and (startedBy is None or t["startedBy"] == startedBy)]}
+
+    def stop_task(self, cluster, task, reason):
+        self.tasks[task]["status"] = "STOPPING"
+        self.tasks[task]["reason"] = reason
+
+    def stopped_event(self, arn, exit_code):
+        """태스크가 끝났을 때 EventBridge 가 task_stopped 에 주는 이벤트."""
+        t = self.tasks[arn]
+        t["status"] = "STOPPED"
+        return {"detail": {"lastStatus": "STOPPED", "stoppedReason": t.get("reason", ""),
+                           "overrides": {"containerOverrides": [{"name": "worker", "command": t["command"]}]},
+                           "containers": [{"name": "worker", "exitCode": exit_code}]}}
+
+
+def _match(row, key, cond):
+    v = row.get(key)
+    op, _, arg = cond.partition(".")
+    if op == "eq":
+        return str(v) == arg
+    if op == "in":
+        return str(v) in arg.strip("()").split(",")
+    if op == "lt":
+        return v is not None and datetime.fromisoformat(v) < datetime.fromisoformat(arg)
+    raise AssertionError(cond)
+
+
+class SimSupa:
+    def __init__(self):
+        self.jobs = {}
+
+    def _rows(self, filters):
+        return [j for j in self.jobs.values()
+                if all(_match(j, k, c) for k, c in filters.items() if k not in ("select", "order", "limit"))]
+
+    def select(self, table, params):
+        return [dict(j) for j in self._rows(params)]
+
+    def update(self, table, filters, fields):
+        rows = self._rows(filters)
+        for j in rows:
+            j.update(fields)
+        return rows
+
+
+@pytest.fixture
+def world(monkeypatch):
+    for k, v in {"UPLOAD_BUCKET": "up", "OUTPUT_BUCKET": "lake", "QUEUE_URL": "q", "CLUSTER": "c",
+                 "TASK_DEFINITION": "lavcca-worker", "SUBNETS": "s1", "SECURITY_GROUPS": "g1", "MAX_RUNNING": "2",
+                 "MAX_RECEIVES": str(MAX_RECEIVES), "DEFER_SECONDS": "120"}.items():
+        monkeypatch.setenv(k, v)
+    clock = Clock()
+    monkeypatch.setattr(dispatcher, "_utcnow", lambda: clock.t)
+    w = type("World", (), {})()
+    w.clock, w.sqs, w.ecs, w.db = clock, SimSQS(clock), SimECS(), SimSupa()
+    dispatcher._clients = {"sqs": w.sqs, "ecs": w.ecs, "supa": w.db}
+
+    def submit(job_id):
+        """api.submit 과 같은 결과: jobs=queued + v1 메시지."""
+        key = f"uploads/{job_id}/a.mp4"
+        w.db.jobs[job_id] = {"id": job_id, "status": "queued", "input_key": key, "include_copyright": True,
+                             "error": None, "started_at": None, "created_at": clock.t.isoformat()}
+        w.sqs.send_message("q", jobmsg.build(job_id, key, True))
+
+    def poll():
+        """dispatcher 이벤트 소스 매핑 1회(배치 1, 예약 동시성 1). 성공 항목만 지운다. 예외 = Lambda 실패(지우지 않음)."""
+        m = w.sqs.receive()
+        if m is None:
+            return None
+        ev = {"Records": [{"messageId": m["id"], "body": m["body"],
+                           "attributes": {"ApproximateReceiveCount": str(m["receives"])}}]}
+        r = dispatcher.dispatch(ev)
+        if not r["batchItemFailures"]:
+            w.sqs.delete(m["id"])
+        return r
+
+    w.submit, w.poll = submit, poll
+    return w
+
+
+def _drain(w, rounds=40, step=60):
+    for _ in range(rounds):
+        w.poll()
+        w.clock.advance(step)
+
+
+# ── 중복 전달 ──────────────────────────────────────────────────────────
+def test_duplicate_delivery_runs_one_task(world):
+    world.submit("j1")
+    world.sqs.send_message("q", jobmsg.build("j1", "uploads/j1/a.mp4", True))   # SQS 최소 1회 전달의 중복
+    _drain(world)
+    assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "running"
+    assert world.sqs.msgs == [] and world.sqs.dlq == []
+
+
+# ── 잡은 뒤 RunTask 전에 Lambda 가 죽음 → 고착 → 재조정 ──────────────────────
+def test_crash_after_claim_is_reconciled(world, monkeypatch):
+    world.submit("j1")
+    real = dispatcher.run_worker
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    with pytest.raises(SystemExit):
+        world.poll()
+    assert world.db.jobs["j1"]["status"] == "running" and world.ecs.started == 0   # 잡혔지만 태스크 없음
+    monkeypatch.setattr(dispatcher, "run_worker", real)
+    world.clock.advance(VT)
+    world.poll()                                       # 재전달: queued 가 아니라 건너뜀 → 아직 고착
+    assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "running"
+
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}   # 유예(10분) 전에는 손대지 않음
+    world.clock.advance(600)
+    assert dispatcher.reconcile()["requeued"] == ["j1"]
+    assert world.db.jobs["j1"]["status"] == "queued" and world.db.jobs["j1"]["error"].startswith(dispatcher.REQUEUE_MARK)
+    _drain(world, rounds=3)
+    assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "running"
+
+
+def test_second_stall_fails_instead_of_looping(world, monkeypatch):
+    world.submit("j1")
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg: (_ for _ in ()).throw(SystemExit("죽음")))
+    for _ in range(2):   # 두 번 연속 잡은 뒤 죽음
+        with pytest.raises(SystemExit):
+            _drain(world, rounds=1)
+        world.sqs.msgs.clear()
+        world.clock.advance(601)
+        dispatcher.reconcile()
+    assert world.db.jobs["j1"]["status"] == "failed" and "2회" in world.db.jobs["j1"]["error"]
+    assert world.ecs.started == 0
+
+
+# ── RunTask 지속 실패 → 재시도 후 DLQ + failed ──────────────────────────────
+def test_runtask_failure_ends_in_dlq_and_failed(world):
+    world.ecs.fail = True
+    world.submit("j1")
+    _drain(world, rounds=20, step=VT)
+    assert world.db.jobs["j1"]["status"] == "failed" and "워커 시작 실패" in world.db.jobs["j1"]["error"]
+    assert len(world.sqs.dlq) == 1 and world.sqs.msgs == []
+
+
+def test_poison_message_goes_to_dlq_without_task(world):
+    world.sqs.send_message("q", json.dumps({"v": 99, "job_id": "j1"}))
+    _drain(world, rounds=20, step=VT)
+    assert len(world.sqs.dlq) == 1 and world.ecs.started == 0
+
+
+# ── 부분 실패: 워커가 상태를 못 남기고 죽음 / 정상 종료 ──────────────────────────
+def test_worker_crash_marks_failed_but_success_untouched(world):
+    world.submit("j1")
+    world.submit("j2")
+    _drain(world, rounds=3)
+    a1, a2 = list(world.ecs.tasks)
+    world.db.jobs["j2"]["status"] = "ok"                                    # 워커 j2 는 정상 종료하며 ok 기록
+    dispatcher.task_stopped(world.ecs.stopped_event(a1, 137))               # j1 은 OOM 으로 죽음
+    dispatcher.task_stopped(world.ecs.stopped_event(a2, 0))
+    assert world.db.jobs["j1"]["status"] == "failed" and "137" in world.db.jobs["j1"]["error"]
+    assert world.db.jobs["j2"]["status"] == "ok"
+
+
+# ── 실행 시간 초과 ─────────────────────────────────────────────────────
+def test_hung_task_is_stopped_after_running_max(world):
+    world.submit("j1")
+    _drain(world, rounds=2)
+    world.clock.advance(3600)
+    assert dispatcher.reconcile()["stopped"] == []          # 워커 제한(3600+300) 안쪽이면 그대로
+    world.clock.advance(7200)
+    assert dispatcher.reconcile()["stopped"] == ["j1"]
+    arn = next(iter(world.ecs.tasks))
+    assert world.ecs.tasks[arn]["status"] == "STOPPING"
+    dispatcher.task_stopped(world.ecs.stopped_event(arn, 137))   # SIGTERM 도 처리 못 하고 SIGKILL
+    assert world.db.jobs["j1"]["status"] == "failed"
+
+
+def test_queued_without_message_eventually_fails(world):
+    world.submit("j1")
+    world.sqs.msgs.clear()          # 메시지 유실(보관 기간 초과 등)
+    world.clock.advance(6 * 3600 + 1)
+    assert dispatcher.reconcile()["failed"] == ["j1"]
+    assert "대기열" in world.db.jobs["j1"]["error"]
+
+
+def test_reconcile_never_touches_finished_or_fresh_jobs(world):
+    for jid, status in (("a", "ok"), ("b", "partial"), ("c", "failed"), ("d", "retry_later"), ("e", "uploading")):
+        world.db.jobs[jid] = {"id": jid, "status": status, "started_at": "2026-11-01T00:00:00+00:00",
+                              "created_at": "2026-11-01T00:00:00+00:00", "error": None}
+    before = json.dumps(world.db.jobs, sort_keys=True)
+    world.clock.advance(30 * 24 * 3600)
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}
+    assert json.dumps(world.db.jobs, sort_keys=True) == before and world.ecs.tasks == {}
+
+
+# ── 예약 동시성 1 + ECS 실행 수 상한이 함께 ───────────────────────────────────
+def test_concurrency_cap_holds_under_load(world):
+    for i in range(6):
+        world.submit(f"j{i}")
+    finished = 0
+    for _ in range(200):
+        world.poll()
+        world.clock.advance(60)
+        if len(world.ecs.live()) == 2 and world.clock.t.minute % 7 == 0:   # 가끔 하나씩 끝난다
+            arn = world.ecs.live()[0]["startedBy"]
+            a = next(k for k, t in world.ecs.tasks.items() if t["startedBy"] == arn and t["status"] == "RUNNING")
+            world.db.jobs[world.ecs.tasks[a]["job_id"]]["status"] = "ok"
+            dispatcher.task_stopped(world.ecs.stopped_event(a, 0))
+            finished += 1
+    assert world.ecs.peak == 2                       # 어느 순간에도 MAX_RUNNING 초과 없음
+    assert world.ecs.started == 6 and world.sqs.dlq == []
+    assert all(j["status"] in ("ok", "running") for j in world.db.jobs.values())
