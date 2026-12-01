@@ -58,7 +58,7 @@ SQS 매핑 1 · SQS 2(본 큐 180초·DLQ 14일, SSE) · IAM 역할 4(기능별 
 | 대상 | 방법 | 남는 것 |
 |---|---|---|
 | A | `delete-stack lavcca-artifacts-dev` | 버킷 보존(Retain) — 필요하면 비우고 수동 삭제 |
-| C | `delete-stack lavcca-api-dev`(큐가 비었는지 먼저 확인). 생성 중 실패는 CloudFormation 자동 롤백 → `ROLLBACK_COMPLETE` 스택 삭제 후 재시도 | 시크릿 보존 |
+| C | 먼저 진행 중 작업 0 확인: Supabase `select count(*) from jobs where status in ('queued','running')` = 0(아니면 끝날 때까지 기다리거나 PM 판단으로 `failed` 처리 — 스택을 지우면 reconciler·task-stopped 도 사라져 그 작업은 영영 고착) + 큐·DLQ 비었는지. 그 뒤 `delete-stack lavcca-api-dev`. 생성 중 실패는 CloudFormation 자동 롤백 → `ROLLBACK_COMPLETE` 스택 삭제 후 재시도 | 시크릿 보존 |
 | E | 같은 방법으로 `GitHubBranch=chore/lavcca-worker-deploy` | — |
 | G | 표준 템플릿(현재 배포본, `main`)으로 change set → 태스크 정의가 다시 새 revision | ECR 이미지(IMMUTABLE, 삭제 권한 없음) |
 | 공통 | `UPDATE_ROLLBACK_FAILED` 면 즉시 중단·보고(원인 확인 전 continue-update-rollback 금지) | — |

@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 
 TERMINAL = {"ok", "partial", "failed", "retry_later"}
+RANK = {"uploading": 0, "queued": 1, "running": 2, **{t: 3 for t in TERMINAL}}   # 정상 흐름은 앞으로만 간다
 
 
 def call(opener, method, url, headers=None, body=None, raw=None):
@@ -37,6 +38,8 @@ def call(opener, method, url, headers=None, body=None, raw=None):
             status = r.status
     except urllib.error.HTTPError as e:
         text, status = e.read() or b"", e.code
+    except OSError as e:   # 연결 실패·시간 초과: 예외 종류만(URL·본문은 출력하지 않는다)
+        return 0, {"code": type(e).__name__}
     try:
         return status, json.loads(text) if text else None
     except ValueError:
@@ -70,12 +73,15 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
           include_copyright=False, timeout_min=60, poll_sec=30, out=print) -> int:
     run = Run(opener, out)
     api, sb, pub = cfg["api"].rstrip("/"), cfg["supabase"].rstrip("/"), cfg["publishable"]
-    st, body = call(opener, "POST", f"{sb}/auth/v1/token?grant_type=password", {"apikey": pub},
-                    {"email": cfg["email"], "password": cfg["password"]})
-    token = (body or {}).get("access_token")
-    if not run.expect("login", st == 200 and bool(token), f"HTTP {st}"):
+    def login():
+        st, body = call(opener, "POST", f"{sb}/auth/v1/token?grant_type=password", {"apikey": pub},
+                        {"email": cfg["email"], "password": cfg["password"]})
+        token = (body or {}).get("access_token")
+        return st, ({"Authorization": f"Bearer {token}"} if st == 200 and token else None)
+
+    st, auth = login()
+    if not run.expect("login", auth is not None, f"HTTP {st}"):
         return 1
-    auth = {"Authorization": f"Bearer {token}"}
 
     st, body = call(opener, "POST", f"{api}/jobs", {}, {})
     run.expect("no token → 401", st == 401 and (body or {}).get("code") == "UNAUTHENTICATED", f"HTTP {st} {(body or {}).get('code')}")
@@ -101,6 +107,11 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
     while now() < deadline:
         st, rows = call(opener, "GET", f"{sb}/rest/v1/jobs?id=eq.{job_id}&select=status,error",
                         dict(auth, apikey=pub))
+        if st == 401:   # 사용자 토큰 수명(기본 1시간)이 폴링보다 짧을 수 있다 → 다시 로그인
+            st2, new = login()
+            auth = new or auth
+            out(f"      re-login HTTP {st2}")
+            continue
         status = (rows or [{}])[0].get("status") if st == 200 else None
         if status and (not seen or seen[-1] != status):
             seen.append(status)
@@ -108,6 +119,9 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
         if status in TERMINAL:
             break
         sleep(poll_sec)
+    forward = all(RANK.get(a, 9) < RANK.get(b, -1) for a, b in zip(seen, seen[1:]))
+    # 뒤로 가는 전이(running→queued = reconciler 재투입 등)는 성공해도 FAIL — 중복 실행·상태 기록 누락의 신호
+    run.expect("state path forward-only", forward, f"path={'→'.join(seen) or '-'}")
     if not run.expect("finished ok/partial", status in ("ok", "partial"), f"path={'→'.join(seen) or '-'}"):
         return 1
 
