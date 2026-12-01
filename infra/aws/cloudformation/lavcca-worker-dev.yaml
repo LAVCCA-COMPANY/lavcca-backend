@@ -361,6 +361,9 @@ Resources:
             - { Name: GEMINI_API_KEY, ValueFrom: !Sub "${WorkerSecret}:GEMINI_API_KEY::" }
             - { Name: GOOGLE_API_KEY, ValueFrom: !Sub "${WorkerSecret}:GOOGLE_API_KEY::" }
             - { Name: YOUTUBE_API_KEY, ValueFrom: !Sub "${WorkerSecret}:YOUTUBE_API_KEY::" }
+            # jobs 상태 기록(worker.JobStatus). 없으면 워커가 기록을 건너뛰어 jobs 가 running 에 남는다
+            - { Name: SUPABASE_URL, ValueFrom: !Sub "${WorkerSecret}:SUPABASE_URL::" }
+            - { Name: SUPABASE_SERVICE_ROLE_KEY, ValueFrom: !Sub "${WorkerSecret}:SUPABASE_SERVICE_ROLE_KEY::" }
           LogConfiguration:
             LogDriver: awslogs
             Options:
