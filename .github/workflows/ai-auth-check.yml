@@ -80,6 +80,18 @@ jobs:
           echo "token repositories = $repos"
           [ "$repos" = "LAVCCA-COMPANY/ai" ] || { echo "::error::토큰 범위가 ai 하나가 아님"; exit 1; }
 
+      # 쓰기 거부 확인: 없는 브랜치 + 가짜 sha 라 권한이 있어도 아무것도 바뀌지 않는다. 읽기 전용 토큰이면 403
+      - name: Write is denied
+        env:
+          GH_TOKEN: ${{ steps.ai-app.outputs.token }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/LAVCCA-COMPANY/ai/contents/.lavcca-ci-write-probe \
+            -d '{"message":"write probe","content":"eA==","branch":"lavcca-ci-no-such-branch","sha":"0000000000000000000000000000000000000000"}')
+          echo "write attempt HTTP = $code (expected 403)"
+          [ "$code" = 403 ] || { echo "::error::쓰기 시도가 403 이 아님 — 토큰이 읽기 전용이 아닐 수 있음"; exit 1; }
+
       - name: AI engine ref
         id: ref
         run: echo "ref=$(tr -d '[:space:]' < apps/worker/ai-engine.ref)" >> "$GITHUB_OUTPUT"
