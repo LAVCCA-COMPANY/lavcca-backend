@@ -70,7 +70,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|
 | api | uploading→queued, queued→uploading(큐 실패) |
 | dispatcher | queued→running(잡기), running→queued(RunTask 실패), running→failed(마지막 수신 실패), queued→retry_later(지연 한도) |
-| task_stopped | queued,running→failed(워커가 상태를 못 남기고 죽음) |
+| task_stopped | **현재 실행의** running→failed(종료 이벤트의 세대 토큰이 jobs.started_at과 같을 때만) |
 | reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | running→ok·partial·failed·retry_later(무조건 갱신, 끝난 뒤 task_stopped 는 바꾸지 않음) |
 
