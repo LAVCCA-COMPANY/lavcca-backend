@@ -470,3 +470,20 @@ def test_worker_stale_attempt_fails_closed(capsys):
     assert st.update("j1", claim_started_at="2026-12-02T05:38:10+00:00", status="ok") is False
     assert st.error_count() == 1
     assert "실행 세대 불일치" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("claim,has_status", [
+    (None, True), ("2026-12-02T05:50:00+00:00", False),
+])
+def test_cloud_worker_requires_claim_and_supabase(monkeypatch, tmp_path, claim, has_status):
+    # 분석 엔진을 import하기 전에 fail-closed.
+    video = "s3://uploads/jobs/j1/a.mp4"
+    out = tmp_path / "out"
+    monkeypatch.setattr(worker.JobStatus, "from_env", classmethod(
+        lambda cls: cls("https://x.supabase.co" if has_status else "",
+                        "sb_secret_TEST" if has_status else "", session=FakeSession())))
+    args = ["--job-id", "j1", "--input", video, "--output-dir", str(out)]
+    if claim:
+        args.extend(["--claim-started-at", claim])
+    assert worker.main(args) == 1
+    assert not (out / "job_result.json").exists()
