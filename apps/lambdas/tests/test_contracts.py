@@ -30,7 +30,7 @@ ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALI
 
 # 문서 §5 상태 전이 — 람다가 하는 조건부 갱신(이전 상태 필터 → 새 상태)
 ALLOWED = {("uploading", "queued"), ("queued", "uploading"), ("queued", "running"), ("running", "queued"),
-           ("running", "failed"), ("queued", "retry_later"), ("queued,running", "failed")}
+           ("running", "failed"), ("queued", "retry_later")}
 
 
 def _body(r):
