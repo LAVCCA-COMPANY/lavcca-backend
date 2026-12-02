@@ -180,6 +180,10 @@ def dispatch(event, context=None):
             failures.append({"itemIdentifier": rec["messageId"]})
             continue
         try:
+            # 앞선 RunTask 가 예외(응답 시간 초과 등)를 냈어도 태스크는 떴을 수 있다 — 재시도에서 두 번 띄우지 않는다
+            if live_tasks(job_id):
+                print(f"건너뜀(이 작업의 태스크가 이미 있음): {job_id}")
+                continue
             arn = run_worker(msg)
             print(f"시작: {job_id} → {arn}")
         except Exception as e:

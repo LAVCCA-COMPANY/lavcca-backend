@@ -11,7 +11,7 @@ import json
 import re
 
 VERSION = 1
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")   # \Z: $ 는 끝 줄바꿈("id\n")을 통과시킨다
 _FIELDS = {"v", "job_id", "input_key", "include_copyright", "defers"}
 
 
@@ -34,7 +34,7 @@ def parse(body: str, upload_prefix: str) -> dict:
         raise InvalidMessage("JSON 아님") from None
     if not isinstance(msg, dict):
         raise InvalidMessage("객체 아님")
-    if msg.get("v") != VERSION:
+    if type(msg.get("v")) is not int or msg["v"] != VERSION:   # True·1.0 도 == 1 이라 형까지 본다
         raise InvalidMessage(f"버전 {msg.get('v')!r} (지원: {VERSION})")
     extra = set(msg) - _FIELDS
     if extra:

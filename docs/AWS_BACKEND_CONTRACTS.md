@@ -10,7 +10,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 | 요청 | 성공 | 본문 |
 |---|---|---|
-| `POST /jobs` `{"file_name": str, "size_bytes": int, "include_copyright"?: bool}` | 201 | `{"job_id", "upload": {"url", "fields"}, "expires_in": 900}` |
+| `POST /jobs` `{"file_name": str, "size_bytes": int, "include_copyright"?: bool(기본 true)}` | 201 | `{"job_id", "upload": {"url", "fields"}, "expires_in": 900}` |
 | `POST /jobs/{id}/submit` | 202 | `{"job_id", "status": "queued"}` |
 | `GET /jobs/{id}/files` | 200 | `{"job_id", "status", "files": [{"name", "bytes", "url"}], "expires_in": 600}` |
 
@@ -18,7 +18,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 | HTTP | code | 언제 | 재시도 |
 |---|---|---|---|
-| 400 | `INVALID_JSON` · `UNSUPPORTED_FILE` · `INVALID_SIZE` | 요청 형식 | 고쳐서 |
+| 400 | `INVALID_JSON` · `UNSUPPORTED_FILE` · `INVALID_SIZE` · `INVALID_OPTION` | 요청 형식(`INVALID_OPTION`: `include_copyright` 가 bool 아님 — `"false"`·`0`·`null` 도 거부) | 고쳐서 |
 | 400 | `UPLOAD_MISSING` · `UPLOAD_MISMATCH` | 업로드 없음 / 크기·Content-Type 이 요청과 다름 | 다시 업로드 |
 | 401 | `UNAUTHENTICATED` | 토큰 없음·만료·위조 | 재로그인 |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업 **또는 남의 작업**(존재를 알리지 않음) / 없는 경로 | 아니오 |
@@ -31,6 +31,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 `{"v": 1, "job_id", "input_key": "<UPLOAD_PREFIX><job_id>/<파일명>", "include_copyright": bool, "defers"?: int≥0}`
 - 만드는 곳: api `submit`, dispatcher 지연 재전송. 읽는 곳: dispatcher. 비밀·토큰·사용자 ID 없음.
+- `v` 는 **정수** 1 만(`true`·`1.0`·`"1"` 거부), `job_id` 는 `[A-Za-z0-9_-]{1,64}` 전체 일치(끝 줄바꿈 거부). `defers` 없는 v1 메시지도 읽는다.
 - 다른 버전·모르는 필드·형식 오류 → 거부 → `batchItemFailures` → 재시도 후 **DLQ**(예전 코드는 JSON 아니면 조용히 버렸다).
 - 버전 올리기: dispatcher 가 v1·v2 를 함께 읽게 먼저 배포 → api 를 v2 로 → v1 이 큐에서 사라진 뒤 v1 읽기 제거.
 
@@ -43,6 +44,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | SQS 중복 전달·지연 재전송과 원본이 함께 | dispatcher 가 RunTask **전에** `queued→running`(started_at) 조건부 갱신으로 잡는다. 못 잡으면 태스크 없이 메시지만 지움 |
 | 이미 실행·끝난 작업의 메시지 | 같은 규칙으로 무시(상태 그대로) |
 | RunTask 실패 | `running→queued` 되돌림 후 재시도 |
+| RunTask 가 예외(응답 시간 초과 등)를 냈지만 태스크는 떴음 | 재시도가 RunTask **전에** 이 작업의 태스크(`startedBy=job-<id>`)를 확인 — 있으면 띄우지 않음(워커 1개) |
 
 고착 재조정(`dispatcher.reconcile`, 10분 일정, 장애 주입 테스트 `tests/test_fault_injection.py`):
 - 잡은 뒤 RunTask 전에 Lambda 가 죽어 `running` 인데 **이 작업의 태스크(`startedBy=job-<id>`)가 없고** 10분이 지났으면 → 한 번 `queued` 로 되돌려 메시지를 다시 넣는다(`jobs.error` 에 표시). 또 그러면 `failed`(무한 반복 없음).
@@ -91,6 +93,29 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 웹 | 없음 | publishable 키 + RLS(자기 jobs 만) |
 
 secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS 메시지·로그에 넣지 않는다(테스트).
+
+## 검증 기록 — API·SQS 실행 계약 안정화 (2026-12-02)
+
+감사 범위: `api.py`·`dispatcher.py`·`jobmsg.py`(main `15d86fc`)와 기존 테스트. 기존 구현이 맞는 부분은 바꾸지 않았다.
+테스트: `apps/lambdas/tests/test_api_sqs_stability.py`(신규) — 수정 전 12건 실패로 결함 재현, 수정 후 전부 통과.
+
+| # | 결함(재현) | 영향 | 수정 |
+|---|---|---|---|
+| D1 | `JOB_ID_RE`·`JOB_PATH_RE` 가 `$` 라 끝 줄바꿈 통과(`"j1\n"`) | 형식이 틀린 job_id 가 메시지·`task_stopped`·경로 검증을 통과 | `\Z` 로 전체 일치 |
+| D2 | 메시지 `v` 가 `true`·`1.0` 이어도 통과(`True == 1`) | 스키마 버전 판정이 형을 안 봄 | 정수 1 만 |
+| D3 | `include_copyright: "false"` → `bool("false")` = **true** | 사용자가 끈 저작권 검사가 켜진 채 실행(비용·시간) | bool 아니면 400 `INVALID_OPTION`(새 코드) |
+| D4 | RunTask 가 예외를 냈지만 ECS 는 태스크를 띄운 경우, 재시도가 **두 번째 워커**를 띄움(장애 주입으로 재현: started=2) | 같은 작업 이중 실행·이중 비용 | RunTask 전에 `startedBy=job-<id>` 태스크 확인(권한은 기존 ListTasks, IAM 변경 없음) |
+
+추가로 기계 검증한 것(수정 없음 — 원래 맞음):
+- 오류 코드 표 = `api.py` 의 `_err(...)` = 이 문서 §1 (서로 어긋나면 테스트 실패).
+- 비정상 상태 거부: `uploading` 아닌 6개 상태에서 submit → 409(큐·상태 변경 없음), `ok·partial` 아닌 5개 상태에서 files → 409,
+  `task_stopped` 는 `uploading`·끝난 상태 4개를 바꾸지 않음, 형식이 틀린 job_id 는 무시.
+- v1 호환: `defers` 없는 메시지 읽기, 다른 버전·모르는 필드 거부(기존).
+
+남은 위험(코드 밖·이번 범위 아님):
+- 일일 한도는 count 후 insert 라 동시 요청 시 1건 초과 가능(DB 제약·RPC 필요 → Supabase 스키마 변경 금지라 보류).
+- `queued` 6시간 초과 판정이 `created_at` 기준 — 만든 뒤 6시간 넘어 제출하면 곧바로 failed 될 수 있음(`queued_at` 열 필요 → 스키마 변경 보류).
+- D4 의 확인은 ListTasks 의 최종 일관성에 기대므로, RunTask 직후 같은 메시지가 즉시 재전달되면(가시성 제한 180초 안) 이론상 남는다.
 
 ## 완료 판정
 
