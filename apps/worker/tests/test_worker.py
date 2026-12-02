@@ -38,7 +38,7 @@ class FakeResp:
 
 
 class FakeSession:
-    def __init__(self, content_range=None):
+    def __init__(self, content_range="0-0/1"):
         self.calls = []
         self.content_range = content_range   # PATCH 응답 Content-Range(None 이면 헤더 없음)
 
@@ -193,7 +193,7 @@ def test_affected_rows(cr, n):
 @pytest.mark.parametrize("cr, errors, warn", [
     ("0-0/1", 0, None),                     # 정상 갱신
     ("*/0", 1, "0행 갱신"),                  # jobs 행 없음 → 실패로 센다
-    (None, 0, "Content-Range 없음"),         # 헤더 누락 → 확인 불가 경고만
+    (None, 1, "갱신 행 수 확인 불가"),         # 헤더 누락 → 확인 불가 경고만
 ])
 def test_job_status_patch_rows(cr, errors, warn, capsys):
     sess = FakeSession(content_range=cr)
