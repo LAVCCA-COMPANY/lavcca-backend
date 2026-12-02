@@ -192,7 +192,7 @@ def test_affected_rows(cr, n):
 
 @pytest.mark.parametrize("cr, errors, warn", [
     ("0-0/1", 0, None),                     # 정상 갱신
-    ("*/0", 1, "0행 갱신"),                  # jobs 행 없음 → 실패로 센다
+    ("*/0", 1, "실행 세대 불일치"),                  # jobs 행 없음 → 실패로 센다
     (None, 1, "갱신 행 수 확인 불가"),         # 헤더 누락 → 확인 불가 경고만
 ])
 def test_job_status_patch_rows(cr, errors, warn, capsys):
@@ -469,4 +469,4 @@ def test_worker_stale_attempt_fails_closed(capsys):
     st = worker.JobStatus("https://x.supabase.co", "sb_secret_TEST", session=sess)
     assert st.update("j1", claim_started_at="2026-12-02T05:38:10+00:00", status="ok") is False
     assert st.error_count() == 1
-    assert "0행 갱신" in capsys.readouterr().out
+    assert "실행 세대 불일치" in capsys.readouterr().out
