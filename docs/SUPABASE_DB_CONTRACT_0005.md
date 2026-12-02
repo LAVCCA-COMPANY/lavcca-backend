@@ -7,7 +7,7 @@
 
 | 항목 | 결과 |
 |---|---|
-| main 마이그레이션 = 기록된 dev 상태 | 0001~0004 + `rls_auto_enable` 정의(md5 `846ec2fb…`)를 격리 컨테이너에 재현 → 기존 검증 전부 통과(§4). dev 실측 비교는 §1.1 |
+| main 마이그레이션 = dev 실측 | 같음(service_role 기본 권한 8줄 차이만, 영향 없음) — §1.1 |
 | `jobs`·버전·에이전트 FK | `jobs.model_version_id`·`dataset_version_id` → RESTRICT, `model_versions.training_dataset_version_id` → RESTRICT, `model_status_history`·`agent_runs`·`agent_artifacts` RESTRICT. 0005 는 이 테이블들을 건드리지 않음 — 회귀(0003_0004_verify, RLS 테스트) 통과 |
 | Auth·RLS·service_role | 웹(authenticated)은 `jobs` SELECT(자기 것)만. 쓰기는 service_role(API·dispatcher·워커). 0005 의 새 함수도 service_role 만 실행(§4 권한 테스트) |
 | **결함 A — 일일 한도 경쟁** | `api.py` 가 `count` → `insert` 를 HTTP 두 번으로 부른다. 같은 사용자 동시 20건 → **20건 생성(한도 5)** 재현(격리 DB, 3회 반복 동일) |
@@ -17,7 +17,13 @@
 ### 1.1 dev 실측(읽기 전용)
 
 `infra/supabase/tests/dev_schema_audit.sh`(PM 이 비밀번호 입력, 모든 질의 `begin read only`, 카탈로그와 집계 숫자만)로
-`schema_fingerprint.sql` 출력을 받아 격리 컨테이너의 main 기대 지문(266줄)과 diff 한다. 결과는 PR 본문·보고에 붙인다.
+`schema_fingerprint.sql` 출력을 받아 격리 컨테이너의 main 기대 지문(266줄)과 diff 했다(2026-12-02 14:16 KST, dev 262줄).
+
+- **같음**: 테이블·컬럼(형식·null·기본값)·PK/FK/UNIQUE/CHECK·인덱스·트리거·함수 정의 md5(`rls_auto_enable` 포함)·RLS·정책 4개·
+  anon/authenticated 테이블·컬럼 권한·이벤트 트리거. → **main 0001~0004 = dev 스키마.**
+- **다름(service_role 기본 권한만, 8줄)**: 격리 이미지는 service_role 에 트리거 함수 4개 EXECUTE 와 IDENTITY 시퀀스 4개 USAGE 를 주지만 dev 는 주지 않는다.
+  둘 다 쓰는 경로가 없다(트리거 실행은 EXECUTE 를 보지 않음, IDENTITY INSERT 는 시퀀스 권한을 보지 않음 — 0002 주석). 0005 는 `lavcca_create_job` 실행을 service_role 에 **명시적으로** 주므로 dev 에서도 동작한다. 격리 픽스처(`dev_state_fixture.sql`)의 기본 권한 재현이 이 부분만 덜 맞다.
+- 집계(읽기 전용): 서버 17.11, `transaction_read_only=on`, 마이그레이션 이력 2행(0003·0004), `jobs` 0행 → 한도 초과·늦은 제출의 실제 피해 없음, 0005 백필 대상 0행, `has_0005=false`.
 
 ## 2. 설계
 
@@ -89,4 +95,4 @@ pytest(Windows 로컬): `python -m pytest apps/lambdas/tests apps/worker/tests .
 - 업로드만 하고 제출하지 않은 `uploading` 행도 한도를 쓴다(기존 동작 그대로 — 정책 결정 필요 시 PM).
 - 웹이 API 응답을 못 받고 다시 POST 하면 새 job 이 하나 더 생긴다(요청 멱등 키 없음 — 기존 동작, 계약 변경 필요).
 - 워커 시작 PATCH(`status=running`)는 조건 없이 덮어쓴다(기존 동작, 이번 범위 밖 — reconcile 의 `started_at` 조건과 함께 별도 검토).
-- dev 실측 지문이 없으면 "main = dev" 는 2026-11-30 적용 기록(외부 증거)에 기댄다.
+- 격리 픽스처가 dev 의 service_role 기본 권한(함수·시퀀스)을 덜 재현한다(§1.1) — 테스트 환경만의 차이, 0005 는 명시적 GRANT 로 무관.
