@@ -75,13 +75,15 @@ def supabase():
     return _clients["supa"]
 
 
-def worker_command(job_id: str, input_key: str, include_copyright: bool) -> list:
+def worker_command(job_id: str, input_key: str, include_copyright: bool, claim_started_at: str | None = None) -> list:
     """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/."""
     output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/"
     cmd = ["--job-id", job_id,
            "--input", f"s3://{_env('UPLOAD_BUCKET')}/{input_key}",
            "--output-dir", f"/tmp/out/{job_id}",
            "--output-s3", output]
+    if claim_started_at:
+        cmd.extend(["--claim-started-at", claim_started_at])
     if not include_copyright:
         cmd.append("--no-copyright")
     return cmd
@@ -103,7 +105,7 @@ def running_count() -> int:
             return max(n, supabase().count("jobs", {"status": "eq.running"}))
 
 
-def run_worker(msg: dict) -> str:
+def run_worker(msg: dict, claim_started_at: str | None = None) -> str:
     job_id, key = msg["job_id"], msg["input_key"]
     if not JOB_ID_RE.match(job_id) or not key.startswith(f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/"):
         raise ValueError(f"잘못된 메시지: {msg}")
@@ -127,7 +129,7 @@ def run_worker(msg: dict) -> str:
                 "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
             overrides={"containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
-                "command": worker_command(job_id, key, msg.get("include_copyright", True))}]},
+                "command": worker_command(job_id, key, msg.get("include_copyright", True), claim_started_at)}]},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -151,7 +153,7 @@ def _utcnow() -> datetime:
 
 
 def _now() -> str:
-    return _utcnow().isoformat(timespec="seconds")
+    return _utcnow().isoformat(timespec="microseconds")
 
 
 def _ago(seconds: int) -> str:
@@ -187,7 +189,8 @@ def dispatch(event, context=None):
                     DelaySeconds=min(int(_env("DEFER_SECONDS", "120")), 900))
                 print(f"미룸({defers}회): {job_id}")
                 continue
-            if not _jobs(job_id, "eq.queued", {"status": "running", "started_at": _now()}):
+            claim_started_at = _now()
+            if not _jobs(job_id, "eq.queued", {"status": "running", "started_at": claim_started_at}):
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
         except Exception as e:
@@ -199,7 +202,7 @@ def dispatch(event, context=None):
             if live_tasks(job_id):
                 print(f"건너뜀(이 작업의 태스크가 이미 있음): {job_id}")
                 continue
-            arn = run_worker(msg)
+            arn = run_worker(msg, claim_started_at)
             print(f"시작: {job_id} → {arn}")
         except LaunchUnknown as e:
             print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
@@ -221,6 +224,13 @@ def _job_id_from_command(cmd: list) -> str | None:
     return None
 
 
+def _command_arg(cmd: list, name: str) -> str | None:
+    for i, arg in enumerate(cmd[:-1]):
+        if arg == name:
+            return cmd[i + 1]
+    return None
+
+
 def task_stopped(event, context=None):
     d = event.get("detail") or {}
     if d.get("lastStatus") != "STOPPED":
@@ -231,12 +241,16 @@ def task_stopped(event, context=None):
     job_id = _job_id_from_command(cmd)
     if not job_id or not JOB_ID_RE.match(job_id):
         return {"skipped": "no job_id"}
+    claim_started_at = _command_arg(cmd, "--claim-started-at")
+    if not claim_started_at:
+        return {"skipped": "missing attempt"}
     exit_code = next((c.get("exitCode") for c in d.get("containers", []) if c.get("name") == name), None)
     if exit_code == 0:
         return {"job_id": job_id, "ok": True}
     # 워커가 이미 failed 를 남겼으면 바뀌는 행이 없다(조건부 갱신)
     reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
-    changed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "in.(queued,running)"},
+    changed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.running",
+                                          "started_at": f"eq.{claim_started_at}"},
                                 {"status": "failed", "error": reason})
     return {"job_id": job_id, "marked_failed": bool(changed)}
 
