@@ -85,6 +85,8 @@ class FakeECS:
         self.running, self.fail, self.runs = running, fail, []
 
     def list_tasks(self, **kw):
+        if kw.get("startedBy"):   # 작업별 조회(live_tasks): 이 가짜에는 작업별 태스크가 없다
+            return {"taskArns": []}
         return {"taskArns": ["arn"] * self.running}
 
     def run_task(self, **kw):

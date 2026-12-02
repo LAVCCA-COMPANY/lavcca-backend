@@ -31,7 +31,7 @@ MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo
         ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 VIDEO_EXTS = set(MIME)
 CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 ai-output/{id}/ 바로 아래에 두는 고객용 파일
-JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)$")
+JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)\Z")
 UPLOAD_TTL = 15 * 60
 DOWNLOAD_TTL = 10 * 60
 KST = timezone(timedelta(hours=9))
@@ -111,6 +111,9 @@ def create_job(user, body):
     size = body.get("size_bytes")
     if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= max_bytes:
         return _err(400, "INVALID_SIZE", f"size_bytes 는 1 ~ {max_bytes} 사이 정수")
+    copyright_flag = body.get("include_copyright", True)
+    if not isinstance(copyright_flag, bool):   # bool("false") 는 True — 문자열·숫자를 조용히 바꾸지 않는다
+        return _err(400, "INVALID_OPTION", "include_copyright 는 true 또는 false")
 
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     used = supabase().count("jobs", {"user_id": f"eq.{user['id']}",
@@ -122,7 +125,7 @@ def create_job(user, body):
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
     supabase().insert("jobs", {"id": job_id, "user_id": user["id"], "status": "uploading",
                                "input_key": key, "input_name": name,
-                               "include_copyright": bool(body.get("include_copyright", True))})
+                               "include_copyright": copyright_flag})
     # 키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다
     mime = MIME[os.path.splitext(name)[1]]
     post = s3().generate_presigned_post(
