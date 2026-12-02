@@ -517,7 +517,7 @@ def _main(args, deadline: Deadline) -> int:
     if status.enabled and isinstance(args.input, str) and args.input.startswith("s3://") and not args.claim_started_at:
         print("⚠️ ECS 작업 실행 세대 토큰 없음 — 상태 변경 금지")
         return 1
-    if not status.update(args.job_id, claim_started_at=args.claim_started_at, status="running") and status.enabled:
+    if not status.update(args.job_id, claim_started_at=args.claim_started_at, status="running") and status.enabled and args.claim_started_at:
         print("⚠️ 시작 실행 세대가 일치하지 않아 분석을 중단함")
         return 1
 
