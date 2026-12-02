@@ -5,7 +5,7 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · 계약에 안 맞는 메시지 → batchItemFailures → 재시도 후 DLQ(조용히 버리지 않는다)
                        · 돌고 있는 워커가 MAX_RUNNING 이상이면 같은 메시지를 DEFER_SECONDS 뒤로 다시 넣는다
                          (실패로 돌려보내면 수신 횟수가 늘어 DLQ 로 가므로 '재전송'으로 미룬다)
-                       · RunTask 전에 jobs 를 queued→running 으로 조건부 갱신해 작업을 잡는다 — 못 잡으면
+                       · RunTask 전에 jobs 를 queued→running 으로 조건부 갱신해 작업을 잡는다(새 attempt_id, 0006) — 못 잡으면
                          (중복 메시지·이미 실행·끝난 작업) 태스크를 띄우지 않고 메시지만 지운다
                        · RunTask 가 확실히 실패(failures 응답·4xx 거부) → running→queued 로 되돌리고 batchItemFailures → SQS 재시도.
                          마지막 수신(ApproximateReceiveCount ≥ MAX_RECEIVES)이면 jobs=failed 로 남기고 DLQ 로 보낸다
@@ -14,7 +14,8 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                          안 떴으면 reconcile 이 CLAIM_GRACE_SEC 뒤 태스크 없음을 확인하고 한 번 다시 넣는다
                        · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다
   task_stopped(event)  EventBridge "ECS Task State Change"(STOPPED). 워커가 상태를 못 남기고
-                       죽은 경우(OOM·강제 종료) queued/running 인 jobs 를 failed 로 바꾼다.
+                       죽은 경우(OOM·강제 종료) 그 태스크의 시도(커맨드의 --attempt-id)가 아직 현재 시도인 running 만 failed 로.
+                       늦게 온 이전 시도의 이벤트는 새 시도를 건드리지 못한다. 시도 식별자 없는 이벤트는 무시(fail-closed).
   reconcile(event)     EventBridge 일정(10분). 고착 작업 재조정(계약: docs/AWS_BACKEND_CONTRACTS.md §3·§5)
                        · running 이 CLAIM_GRACE_SEC 넘었는데 이 작업의 태스크(startedBy=job-<id>)가 없음
                          (잡은 뒤 RunTask 전에 Lambda 가 죽음 등) → 한 번만 queued 로 되돌려 다시 넣고, 또 그러면 failed
@@ -37,10 +38,11 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
 """
 import json
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import jobmsg
-from jobmsg import JOB_ID_RE
+from jobmsg import ATTEMPT_ID_RE, JOB_ID_RE
 from supa import Supabase, config as supa_config
 
 class LaunchUnknown(RuntimeError):
@@ -75,15 +77,14 @@ def supabase():
     return _clients["supa"]
 
 
-def worker_command(job_id: str, input_key: str, include_copyright: bool, claim_started_at: str | None = None) -> list:
-    """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/."""
-    output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/"
+def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str) -> list:
+    """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/attempts/{attempt_id}/(시도마다 따로 — 늦은 업로드가 서로 덮지 않는다)."""
+    output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/attempts/{attempt_id}/"
     cmd = ["--job-id", job_id,
            "--input", f"s3://{_env('UPLOAD_BUCKET')}/{input_key}",
            "--output-dir", f"/tmp/out/{job_id}",
-           "--output-s3", output]
-    if claim_started_at:
-        cmd.extend(["--claim-started-at", claim_started_at])
+           "--output-s3", output,
+           "--attempt-id", attempt_id]
     if not include_copyright:
         cmd.append("--no-copyright")
     return cmd
@@ -105,9 +106,10 @@ def running_count() -> int:
             return max(n, supabase().count("jobs", {"status": "eq.running"}))
 
 
-def run_worker(msg: dict, claim_started_at: str | None = None) -> str:
+def run_worker(msg: dict, attempt_id: str) -> str:
     job_id, key = msg["job_id"], msg["input_key"]
-    if not JOB_ID_RE.match(job_id) or not key.startswith(f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/"):
+    if (not JOB_ID_RE.match(job_id) or not ATTEMPT_ID_RE.match(attempt_id)
+            or not key.startswith(f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/")):
         raise ValueError(f"잘못된 메시지: {msg}")
     provider = _env("CAPACITY_PROVIDER", "")
     if provider not in ("", "FARGATE", "FARGATE_SPOT"):
@@ -129,7 +131,7 @@ def run_worker(msg: dict, claim_started_at: str | None = None) -> str:
                 "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
             overrides={"containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
-                "command": worker_command(job_id, key, msg.get("include_copyright", True), claim_started_at)}]},
+                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id)}]},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -153,15 +155,18 @@ def _utcnow() -> datetime:
 
 
 def _now() -> str:
-    return _utcnow().isoformat(timespec="microseconds")
+    return _utcnow().isoformat(timespec="seconds")
 
 
 def _ago(seconds: int) -> str:
     return (_utcnow() - timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
-def _jobs(job_id, status_filter, fields) -> bool:
-    return bool(supabase().update("jobs", {"id": f"eq.{job_id}", "status": status_filter}, fields))
+def _jobs(job_id, status_filter, fields, attempt_id=None) -> bool:
+    filters = {"id": f"eq.{job_id}", "status": status_filter}
+    if attempt_id:
+        filters["attempt_id"] = f"eq.{attempt_id}"   # 그 시도가 아직 현재 시도일 때만
+    return bool(supabase().update("jobs", filters, fields))
 
 
 def dispatch(event, context=None):
@@ -189,8 +194,8 @@ def dispatch(event, context=None):
                     DelaySeconds=min(int(_env("DEFER_SECONDS", "120")), 900))
                 print(f"미룸({defers}회): {job_id}")
                 continue
-            claim_started_at = _now()
-            if not _jobs(job_id, "eq.queued", {"status": "running", "started_at": claim_started_at}):
+            attempt_id = str(uuid.uuid4())
+            if not _jobs(job_id, "eq.queued", {"status": "running", "started_at": _now(), "attempt_id": attempt_id}):
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
         except Exception as e:
@@ -202,16 +207,16 @@ def dispatch(event, context=None):
             if live_tasks(job_id):
                 print(f"건너뜀(이 작업의 태스크가 이미 있음): {job_id}")
                 continue
-            arn = run_worker(msg, claim_started_at)
+            arn = run_worker(msg, attempt_id)
             print(f"시작: {job_id} → {arn}")
         except LaunchUnknown as e:
             print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
         except Exception as e:
             last = int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
-                _jobs(job_id, "eq.running", {"status": "failed", "error": f"워커 시작 실패: {type(e).__name__}"[:500]})
+                _jobs(job_id, "eq.running", {"status": "failed", "error": f"워커 시작 실패: {type(e).__name__}"[:500]}, attempt_id)
             else:
-                _jobs(job_id, "eq.running", {"status": "queued"})   # 다음 재시도가 다시 잡을 수 있게
+                _jobs(job_id, "eq.running", {"status": "queued"}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
             print(f"RunTask 실패({'마지막, failed' if last else '재시도'}): {job_id} {type(e).__name__}: {e}")
             failures.append({"itemIdentifier": rec["messageId"]})
     return {"batchItemFailures": failures}
@@ -241,18 +246,16 @@ def task_stopped(event, context=None):
     job_id = _job_id_from_command(cmd)
     if not job_id or not JOB_ID_RE.match(job_id):
         return {"skipped": "no job_id"}
-    claim_started_at = _command_arg(cmd, "--claim-started-at")
-    if not claim_started_at:
+    attempt_id = _command_arg(cmd, "--attempt-id")
+    if not attempt_id or not ATTEMPT_ID_RE.match(attempt_id):
         return {"skipped": "missing attempt"}
     exit_code = next((c.get("exitCode") for c in d.get("containers", []) if c.get("name") == name), None)
     if exit_code == 0:
         return {"job_id": job_id, "ok": True}
-    # 워커가 이미 failed 를 남겼으면 바뀌는 행이 없다(조건부 갱신)
+    # 이 태스크의 시도가 아직 현재 running 일 때만. 워커가 이미 끝냈거나 새 시도가 잡았으면 바뀌는 행이 없다
     reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
-    changed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.running",
-                                          "started_at": f"eq.{claim_started_at}"},
-                                {"status": "failed", "error": reason})
-    return {"job_id": job_id, "marked_failed": bool(changed)}
+    changed = _jobs(job_id, "eq.running", {"status": "failed", "error": reason}, attempt_id)
+    return {"job_id": job_id, "marked_failed": changed}
 
 
 def live_tasks(job_id: str) -> list:

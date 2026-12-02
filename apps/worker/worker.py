@@ -4,7 +4,8 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
   python worker.py --job-id JOB123 --input /data/in/video.mp4 --output-dir /data/out/JOB123
   python worker.py ... --no-copyright        # 위기 분석만
   python worker.py --job-id JOB123 --input s3://lavcca-dev-customer-uploads/uploads/JOB123/video.mp4 \
-                   --output-dir /tmp/out --output-s3 s3://lavcca-dev-datalake/ai-output/JOB123/
+                   --output-dir /tmp/out --output-s3 s3://lavcca-dev-datalake/ai-output/JOB123/attempts/<uuid>/ \
+                   --attempt-id <uuid>      # ECS(dispatcher 가 부여): 이 시도가 jobs.attempt_id 일 때만 상태를 쓰고 결과를 공개
 
 입력은 로컬 영상 파일 또는 s3:// (URL 다운로드는 워커 밖에서). 결과는 --output-dir 에 쓴다.
   report_*.json, FINAL_REPORT_*.md/.pdf   통합 리포트 3종(이름은 원본 영상 파일명에서 나온다)
@@ -25,6 +26,10 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
       멈춘 작업이 계속 과금되는 걸 막는다. Linux 는 SIGALRM 으로 분석을 끊고 failed 를 남긴 뒤 올린다.
       그래도 끝나지 않으면(또는 Windows) 제한+300초에 강제 종료(124) — 상태는 task-stopped Lambda 가 failed 로.
 SIGTERM(ECS 중지·Fargate Spot 회수): 분석을 끊고 retry_later(75) 를 남긴다. 업로드 중 SIGTERM 은 무시한다.
+실행 시도(--attempt-id, jobs.attempt_id 0006): 상태 PATCH 는 전부 id + status=running + attempt_id 조건. 0행이면 소유권을 잃은 것 —
+      시작 전이면 분석 안 함, 업로드 전이면 업로드 안 함, 최종 기록이면 공개하지 않고 1 로 끝낸다. 결과는 시도별 폴더라 늦은 업로드가
+      현재 결과를 덮지 못하고, 고객에게는 jobs.report_prefix(현재 시도가 최종 기록에서만 쓴다)가 가리키는 폴더만 보인다.
+      최종 기록이 일시 오류면 3번까지 다시 시도하고, 끝내 못 쓰면 0 이 아니게 끝낸다(task-stopped 가 같은 시도를 failed 로).
 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY(새 sb_secret_ 키 권장, 레거시 service_role JWT 도 가능)가 있으면 jobs/job_steps 에 상태를 기록한다
 (스키마: 저장소 루트 infra/supabase/migrations/0001_jobs.sql, 배포 순서: infra/README.md). 없으면 기록 생략.
 비밀값은 환경변수로 받는다. 저작권 감지기는 자기 폴더의 .env 와 환경변수를 쓴다.
@@ -57,6 +62,8 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
+FINAL_WRITE_TRIES = 3
 EXIT_RETRY_LATER = 75   # sysexits EX_TEMPFAIL
 EXIT_HARD_TIMEOUT = 124  # timeout(1) 관례
 HARD_GRACE_SEC = 300     # 제한 시간 뒤 정리·업로드에 주는 여유
@@ -217,16 +224,15 @@ class JobStatus:
             return None
         return r
 
-    def update(self, job_id: str, claim_started_at: str | None = None, **fields):
-        # ECS 실행은 dispatcher가 설정한 started_at 세대에만 쓰기 권한이 있다.
-        # PostgREST timestamptz 값의 '+'가 쿼리의 공백으로 해석되지 않게 인코딩한다.
+    def update(self, job_id: str, attempt_id: str | None = None, **fields):
+        """True = 1행 갱신, False = 0행(소유권 잃음)·행 수 확인 불가, None = 호출 실패(꺼짐·HTTP 오류·예외 — 다시 시도할 만함).
+        attempt_id 가 있으면 그 시도가 아직 현재 running 일 때만 쓴다."""
         path = f"jobs?id=eq.{job_id}"
-        if claim_started_at:
-            from urllib.parse import quote
-            path += "&status=eq.running&started_at=eq." + quote(claim_started_at, safe="")
+        if attempt_id:
+            path += f"&status=eq.running&attempt_id=eq.{attempt_id}"
         r = self._call("PATCH", path, fields, prefer="return=minimal, count=exact")
         if r is None:
-            return False
+            return None
         n = affected_rows(r.headers.get("Content-Range"))
         if n == 0:
             self._fail("PATCH", path, "실행 세대 불일치 또는 갱신 대상 0행")
@@ -387,7 +393,7 @@ def parse_args(argv=None):
     p.add_argument("--output-dir", required=True, help="결과를 쓸 폴더(없으면 만든다)")
     p.add_argument("--output-s3", help="끝난 뒤 결과 폴더를 올릴 s3://버킷/접두사/")
     p.add_argument("--no-copyright", action="store_true", help="저작권 분석 생략")
-    p.add_argument("--claim-started-at", help="Dispatcher가 부여한 실행 세대 시각(UTC ISO8601)")
+    p.add_argument("--attempt-id", help="dispatcher 가 부여한 실행 시도 uuid(jobs.attempt_id) — ECS 실행에 필수")
     p.add_argument("--timeout-sec", type=int, default=int(os.getenv("WORKER_TIMEOUT_SEC", "3600")),
                    help="작업 전체 제한 시간(초, 0=끔). 기본 env WORKER_TIMEOUT_SEC 또는 3600")
     a = p.parse_args(argv)
@@ -395,6 +401,12 @@ def parse_args(argv=None):
         p.error("--timeout-sec 는 0 이상")
     if not JOB_ID_RE.match(a.job_id):
         p.error("--job-id 는 영문·숫자·_- 1~64자")
+    if a.attempt_id is not None:
+        if not ATTEMPT_ID_RE.match(a.attempt_id):
+            p.error("--attempt-id 는 소문자 uuid")
+        # 결과는 이 작업·이 시도의 폴더에만 — 다른 시도의 결과를 덮거나 섞지 않게
+        if a.output_s3 and not a.output_s3.rstrip("/").endswith(f"/{a.job_id}/attempts/{a.attempt_id}"):
+            p.error("--output-s3 는 .../{job_id}/attempts/{attempt_id}/ 이어야 함")
     try:
         if a.input.startswith("s3://"):
             split_s3(a.input)
@@ -515,11 +527,13 @@ def _main(args, deadline: Deadline) -> int:
     if not status.enabled:
         print("ℹ️ Supabase 상태 기록 꺼짐 → job_result.json status_write_errors=null")
     if isinstance(args.input, str) and args.input.startswith("s3://"):
-        if not status.enabled or not args.claim_started_at:
-            print("⚠️ ECS 실행에 Supabase 상태 기록과 실행 세대 토큰이 필요함 — 실행 거부")
+        if not status.enabled or not args.attempt_id:
+            print("⚠️ ECS 실행에 Supabase 상태 기록과 --attempt-id 가 필요함 — 실행 거부")
             return 1
-    if not status.update(args.job_id, claim_started_at=args.claim_started_at, status="running") and status.enabled and args.claim_started_at:
-        print("⚠️ 시작 실행 세대가 일치하지 않아 분석을 중단함")
+    if not args.attempt_id:
+        status.update(args.job_id, status="running")   # 로컬 수동 실행(시도 없음): 예전처럼 조건 없이
+    elif not status.update(args.job_id, attempt_id=args.attempt_id, status="running"):
+        print("⚠️ 이 시도가 현재 시도가 아님(또는 기록 실패) — 분석하지 않음")
         return 1
 
     secrets_dir = Path(tempfile.mkdtemp(prefix="natam_sec_"))   # 결과 폴더(S3 업로드 대상) 밖
@@ -537,10 +551,9 @@ def _main(args, deadline: Deadline) -> int:
     def _write():
         path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # 오랜 실행이 재투입된 최신 작업의 S3 결과를 덮어쓰지 못하게 업로드 직전 확인한다.
-    if status.enabled and args.claim_started_at and not status.update(
-            args.job_id, claim_started_at=args.claim_started_at, status="running"):
-        print("⚠️ 결과 업로드 전 실행 세대 불일치 — 업로드 생략")
+    # 밀려난 시도는 올리지 않는다(비용). 이 확인과 업로드 사이에 밀려나도 시도별 폴더라 현재 결과는 그대로다
+    if args.attempt_id and not status.update(args.job_id, attempt_id=args.attempt_id, status="running"):
+        print("⚠️ 업로드 전: 이 시도가 현재 시도가 아님(또는 기록 실패) — 업로드 생략")
         return 1
     status.add_steps(args.job_id, result["steps"])
     result["status_write_errors"] = status.error_count()
@@ -556,13 +569,20 @@ def _main(args, deadline: Deadline) -> int:
             result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"
             _write()
 
-    # 최종 상태는 업로드 뒤에 쓴다(웹은 ok 를 보고 파일을 받는다). 여기서 실패하면 job_result.json 만 다시 올린다
+    # 최종 상태는 업로드 뒤에 쓴다(웹은 ok 를 보고 report_prefix 의 파일을 받는다) — 이 기록이 곧 결과 공개.
+    # 일시 오류(None)만 다시 시도한다. 0행(소유권 잃음)은 다시 시도해도 같다. 실패하면 job_result.json 만 다시 올린다
     before = status.errors
-    status.update(args.job_id, claim_started_at=args.claim_started_at,
-                  status=result["status"], finished_at=result["finished_at"],
-                  error=result.get("error"),
-                  report_prefix=result["outputs"].get("s3_prefix"),
-                  llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))
+    committed = None
+    for i in range(FINAL_WRITE_TRIES if status.enabled else 0):
+        if i:
+            time.sleep(2 ** i)
+        committed = status.update(args.job_id, attempt_id=args.attempt_id,
+                                  status=result["status"], finished_at=result["finished_at"],
+                                  error=result.get("error"),
+                                  report_prefix=result["outputs"].get("s3_prefix"),
+                                  llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))
+        if committed is not None:
+            break
     if status.errors != before:
         result["status_write_errors"] = status.error_count()
         _write()
@@ -572,6 +592,9 @@ def _main(args, deadline: Deadline) -> int:
             except Exception as e:
                 print(f"⚠️ job_result.json 재업로드 실패: {type(e).__name__}")
     print(f"🧾 job {args.job_id} → {result['status']}  ({path})")
+    if args.attempt_id and committed is not True:
+        print("⛔ 최종 상태를 이 시도로 기록하지 못함 — 결과 미공개, 성공으로 끝내지 않는다")
+        return 1
     if result["status"] == "retry_later":
         return EXIT_RETRY_LATER
     return 0 if result["status"] in ("ok", "partial") else 1

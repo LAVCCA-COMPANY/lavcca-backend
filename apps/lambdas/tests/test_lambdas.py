@@ -51,8 +51,8 @@ class FakeSupa:
         self.updates.append((table, filters, fields))
         j = self.jobs.get(filters["id"][3:])
         want = filters.get("status", "")
-        attempt = filters.get("started_at")
-        if j and (attempt is None or attempt == f"eq.{j.get('started_at')}") and (want == f"eq.{j['status']}" or (want.startswith("in.(") and j["status"] in want[4:-1].split(","))):
+        others = all(v == f"eq.{j.get(k)}" for k, v in filters.items() if k not in ("id", "status")) if j else False   # attempt_id 등
+        if j and others and (want == f"eq.{j['status']}" or (want.startswith("in.(") and j["status"] in want[4:-1].split(","))):
             j.update(fields)
             return [j]
         return []
@@ -223,14 +223,15 @@ def test_dispatch_runs_task(env):
     ecs, sb = FakeECS(running=1), _queued("j1")
     dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
     assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": []}
-    run = ecs.runs[0]
+    run, attempt = ecs.runs[0], sb.jobs["j1"]["attempt_id"]
     assert run["taskDefinition"] == "lavcca-worker:3"
     assert run["networkConfiguration"]["awsvpcConfiguration"]["subnets"] == ["s1", "s2"]
     assert run["overrides"]["containerOverrides"][0]["command"] == [
         "--job-id", "j1", "--input", "s3://up/uploads/j1/a b.mp4", "--output-dir", "/tmp/out/j1",
-        "--output-s3", "s3://lake/ai-output/j1/", "--claim-started-at", sb.jobs["j1"]["started_at"],
+        "--output-s3", f"s3://lake/ai-output/j1/attempts/{attempt}/", "--attempt-id", attempt,
         "--no-copyright"]
     assert sb.jobs["j1"]["status"] == "running" and sb.jobs["j1"]["started_at"]   # RunTask 전에 잡았다
+    assert dispatcher.ATTEMPT_ID_RE.match(attempt)                                 # 새 uuid 시도
 
 
 def test_dispatch_capacity_provider(env, monkeypatch):
@@ -259,7 +260,7 @@ def test_dispatch_prefix_env(env, monkeypatch):
     msg = dict(MSG, input_key="j1/a.mp4")
     assert dispatcher.dispatch(_sqs_event(msg)) == {"batchItemFailures": []}
     cmd = ecs.runs[0]["overrides"]["containerOverrides"][0]["command"]
-    assert cmd[3] == "s3://up/j1/a.mp4" and cmd[7] == "s3://lake/out/j1/"
+    assert cmd[3] == "s3://up/j1/a.mp4" and cmd[7] == f"s3://lake/out/j1/attempts/{cmd[9]}/"
 
 
 def test_dispatch_defers_when_busy(env):
@@ -287,21 +288,21 @@ def test_dispatch_reports_failures(env):
     assert sb.jobs["j1"]["status"] == "queued"
 
 
-def _stopped(exit_code, job_id="j1", attempt="2026-12-02T05:00:00+00:00"):
+def _stopped(exit_code, job_id="j1", attempt="0b7f2a3e-1111-4c1a-9d2e-00000000000a"):
     return {"detail": {"lastStatus": "STOPPED", "stoppedReason": "OutOfMemoryError",
-                       "overrides": {"containerOverrides": [{"name": "worker", "command": ["--job-id", job_id, "--claim-started-at", attempt]}]},
+                       "overrides": {"containerOverrides": [{"name": "worker", "command": ["--job-id", job_id, "--attempt-id", attempt]}]},
                        "containers": [{"name": "worker", "exitCode": exit_code}]}}
 
 
 def test_task_stopped_marks_failed(env):
-    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "started_at": "2026-12-02T05:00:00+00:00"}})
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
     dispatcher._clients = {"supa": sb}
     assert dispatcher.task_stopped(_stopped(137)) == {"job_id": "j1", "marked_failed": True}
     assert sb.jobs["j1"]["status"] == "failed" and "137" in sb.jobs["j1"]["error"]
 
 
 def test_task_stopped_keeps_worker_status(env):
-    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "partial", "started_at": "2026-12-02T05:00:00+00:00"}})
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "partial", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
     dispatcher._clients = {"supa": sb}
     assert dispatcher.task_stopped(_stopped(1))["marked_failed"] is False      # 워커가 남긴 상태 유지
     assert dispatcher.task_stopped(_stopped(0)) == {"job_id": "j1", "ok": True}

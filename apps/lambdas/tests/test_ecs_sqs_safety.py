@@ -159,7 +159,7 @@ def test_defer_send_failure_goes_to_dlq_and_job_fails_later(world, monkeypatch):
 def test_requeue_plus_original_redelivery_runs_once(world, monkeypatch):
     world.submit("j1")
     real = dispatcher.run_worker
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, claim_started_at=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
     with pytest.raises(SystemExit):
         world.poll()                     # 잡은 뒤 죽음: 원래 메시지는 지워지지 않음
     monkeypatch.setattr(dispatcher, "run_worker", real)
@@ -200,7 +200,6 @@ def test_template_env_is_enough_for_each_handler(world, monkeypatch, function, h
         world.ecs.run_task(startedBy="job-r2", overrides={"containerOverrides": [{"command": ["--job-id", "r2"]}]})
         assert dispatcher.reconcile() == {"requeued": ["r1"], "failed": ["j1"], "stopped": ["r2"]}
     else:
-        world.db.jobs["j1"]["started_at"] = world.clock.t.isoformat()
-        world.db.jobs["j1"]["status"] = "running"
+        world.db.jobs["j1"].update(status="running", attempt_id="0b7f2a3e-1111-4c1a-9d2e-00000000000a")
         assert dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
-            {"name": "worker", "command": ["--job-id", "j1", "--claim-started-at", world.db.jobs["j1"]["started_at"]]}]}, "containers": [{"name": "worker", "exitCode": 1}]}})["marked_failed"]
+            {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", "0b7f2a3e-1111-4c1a-9d2e-00000000000a"]}]}, "containers": [{"name": "worker", "exitCode": 1}]}})["marked_failed"]

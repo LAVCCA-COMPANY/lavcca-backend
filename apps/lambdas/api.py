@@ -6,7 +6,8 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
        → 일일 한도 확인과 jobs 행(uploading) 생성을 DB 함수 하나로(lavcca_create_job, 0005), S3 presigned POST(크기 제한 포함) 발급
   POST /jobs/{id}/submit    업로드 끝난 뒤 호출 → 객체 확인, jobs=queued, SQS 에 넣음
   GET  /jobs/{id}/files     ok/partial 작업의 고객용 리포트(report.pdf·report.md) presigned GET 링크
-                            (같은 폴더의 _internal/ 은 내부용이라 주지 않는다)
+                            폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
+                            예전 작업은 ai-output/{id}/ 또는 null). 같은 폴더의 _internal/ 은 내부용이라 주지 않는다
 
 상태 조회는 웹이 Supabase 에서 직접 jobs 를 읽는다(RLS: 자기 것만).
 
@@ -23,13 +24,14 @@ import re
 import uuid
 
 import jobmsg
+from jobmsg import ATTEMPT_ID_RE
 from supa import Supabase, SupabaseError, config as supa_config
 
 # 확장자 → 업로드 Content-Type(presigned POST 조건과 제출 시 확인). 확장자 목록은 mvp_ver_1_9_3 CLI 와 같음
 MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
         ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 VIDEO_EXTS = set(MIME)
-CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 ai-output/{id}/ 바로 아래에 두는 고객용 파일
+CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 결과 폴더 바로 아래에 두는 고객용 파일
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)\Z")
 UPLOAD_TTL = 15 * 60
 DOWNLOAD_TTL = 10 * 60
@@ -91,7 +93,7 @@ def _max_bytes() -> int:
 
 def _owned_job(user_id, job_id):
     rows = supabase().select("jobs", {"id": f"eq.{job_id}", "user_id": f"eq.{user_id}",
-                                      "select": "id,status,input_key,include_copyright"})
+                                      "select": "id,status,input_key,include_copyright,report_prefix"})
     return rows[0] if rows else None
 
 
@@ -158,13 +160,28 @@ def submit_job(user, job_id):
     return _resp(202, {"job_id": job_id, "status": "queued"})
 
 
+def _result_prefix(job) -> str:
+    """공개된 결과 폴더(버킷 안 키 접두사). 이 작업의 폴더 또는 그 아래 시도 폴더만 — 아니면 링크를 만들지 않는다(500)."""
+    base = f"{_env('OUTPUT_PREFIX', 'ai-output/')}{job['id']}/"
+    rp = job.get("report_prefix")
+    if not rp:
+        return base   # 0006 전 작업·로컬 실행
+    scheme = f"s3://{_env('OUTPUT_BUCKET')}/"
+    key = rp[len(scheme):] if rp.startswith(scheme) else None
+    rest = key[len(base):] if key and key.startswith(base) else None
+    if rest == "" or (rest and rest.startswith("attempts/") and rest.endswith("/")
+                      and ATTEMPT_ID_RE.match(rest[len("attempts/"):-1])):
+        return key
+    raise RuntimeError("report_prefix 가 이 작업의 결과 폴더가 아님")
+
+
 def job_files(user, job_id):
     job = _owned_job(user["id"], job_id)
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] not in ("ok", "partial"):
         return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={job['status']})")
-    bucket, prefix = _env("OUTPUT_BUCKET"), f"{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/"
+    bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
     listed = s3().list_objects_v2(Bucket=bucket, Prefix=prefix, Delimiter="/")
     files = []
     for obj in listed.get("Contents", []):
