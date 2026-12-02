@@ -227,7 +227,8 @@ def test_dispatch_runs_task(env):
     assert run["networkConfiguration"]["awsvpcConfiguration"]["subnets"] == ["s1", "s2"]
     assert run["overrides"]["containerOverrides"][0]["command"] == [
         "--job-id", "j1", "--input", "s3://up/uploads/j1/a b.mp4", "--output-dir", "/tmp/out/j1",
-        "--output-s3", "s3://lake/ai-output/j1/", "--no-copyright"]
+        "--output-s3", "s3://lake/ai-output/j1/", "--claim-started-at", sb.jobs["j1"]["started_at"],
+        "--no-copyright"]
     assert sb.jobs["j1"]["status"] == "running" and sb.jobs["j1"]["started_at"]   # RunTask 전에 잡았다
 
 
@@ -285,21 +286,21 @@ def test_dispatch_reports_failures(env):
     assert sb.jobs["j1"]["status"] == "queued"
 
 
-def _stopped(exit_code, job_id="j1"):
+def _stopped(exit_code, job_id="j1", attempt="2026-12-02T05:00:00+00:00"):
     return {"detail": {"lastStatus": "STOPPED", "stoppedReason": "OutOfMemoryError",
-                       "overrides": {"containerOverrides": [{"name": "worker", "command": ["--job-id", job_id]}]},
+                       "overrides": {"containerOverrides": [{"name": "worker", "command": ["--job-id", job_id, "--claim-started-at", attempt]}]},
                        "containers": [{"name": "worker", "exitCode": exit_code}]}}
 
 
 def test_task_stopped_marks_failed(env):
-    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running"}})
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "started_at": "2026-12-02T05:00:00+00:00"}})
     dispatcher._clients = {"supa": sb}
     assert dispatcher.task_stopped(_stopped(137)) == {"job_id": "j1", "marked_failed": True}
     assert sb.jobs["j1"]["status"] == "failed" and "137" in sb.jobs["j1"]["error"]
 
 
 def test_task_stopped_keeps_worker_status(env):
-    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "partial"}})
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "partial", "started_at": "2026-12-02T05:00:00+00:00"}})
     dispatcher._clients = {"supa": sb}
     assert dispatcher.task_stopped(_stopped(1))["marked_failed"] is False      # 워커가 남긴 상태 유지
     assert dispatcher.task_stopped(_stopped(0)) == {"job_id": "j1", "ok": True}
