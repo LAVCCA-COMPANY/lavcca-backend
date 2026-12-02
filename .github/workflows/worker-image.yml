@@ -187,22 +187,34 @@ jobs:
           DIGEST: ${{ steps.push.outputs.digest }}
           SCAN_WAIT_SEC: "600"
           SCAN_POLL_SEC: "15"
+          SCAN_MAX_TRANSIENT: "5"
         run: |
-          # scan-on-push 는 푸시 직후 몇십 초 동안 ScanNotFoundException 을 낸다(aws ecr wait 는 이걸 재시도하지 않음).
-          # 그 오류와 진행 중 상태만 재시도한다. 인증·권한 등 다른 오류는 그대로 보여 주고 실패한다.
-          scan() { aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" --image-id imageDigest="$DIGEST" "$@"; }
-          deadline=$((SECONDS + SCAN_WAIT_SEC)) status=TIMEOUT counts="-"
+          # --no-paginate: 진행 중 응답에는 imageScanFindings 가 없어서 CLI v2 자동 페이지 병합이
+          # "'NoneType' object does not support item assignment"(exit 255)로 죽는다(run 46828231621). 상태·개수는 첫 페이지에 있다.
+          # 재시도: 푸시 직후 ScanNotFoundException·IN_PROGRESS(제한 시간까지), 스로틀·5xx·연결 오류(연속 SCAN_MAX_TRANSIENT 회).
+          # 그 밖의 오류(인증·권한·알 수 없는 오류)는 즉시 실패. COMPLETE 가 아니면(시간 초과 포함) Summary 를 남기고 실패.
+          scan() { aws ecr describe-image-scan-findings --no-paginate --repository-name "$ECR_REPOSITORY" --image-id imageDigest="$DIGEST" "$@"; }
+          deadline=$((SECONDS + SCAN_WAIT_SEC)) status=TIMEOUT counts="-" transient=0
           while :; do
             if s=$(scan --query 'imageScanStatus.status' --output text 2>scan.err); then
+              transient=0
               case "$s" in COMPLETE|FAILED|UNSUPPORTED_IMAGE) status=$s; break ;; esac
-            elif ! grep -q ScanNotFoundException scan.err; then
+            elif grep -q ScanNotFoundException scan.err; then
+              transient=0
+            elif grep -qE 'ThrottlingException|ServerException|ServiceUnavailable|InternalFailure|RequestTimeout|Could not connect to the endpoint|Read timeout|Connection was closed' scan.err \
+                 && (( ++transient < SCAN_MAX_TRANSIENT )); then
+              echo "일시 오류 재시도 $transient/$SCAN_MAX_TRANSIENT: $(tail -n1 scan.err)"
+            else
               cat scan.err; exit 1
             fi
             (( SECONDS >= deadline )) && break
             sleep "$SCAN_POLL_SEC"
           done
-          [ "$status" = COMPLETE ] && counts=$(scan --query 'imageScanFindings.findingSeverityCounts' --output json)
-          [ "$status" = COMPLETE ] || echo "::warning::ECR scan $status ($DIGEST) — 이미지는 이미 푸시됨, 승격 전 확인 필요"
+          if [ "$status" = COMPLETE ]; then
+            counts=$(scan --query 'imageScanFindings.findingSeverityCounts' --output json)
+            echo "ECR basic scan COMPLETE: $counts"
+            grep -q '"CRITICAL"' <<< "$counts" && echo "::warning::ECR scan CRITICAL 있음($DIGEST) — Trivy 는 수정 가능한 CRITICAL 만 막는다. 승격 전 판정 필요"
+          fi
           {
             echo "### $ECR_REPOSITORY:$TAG"
             echo "- digest: \`$DIGEST\`"
@@ -210,3 +222,4 @@ jobs:
             echo "- ECR basic scan: **$status** \`$counts\`"
             echo "다음 단계(PM): 이 digest 를 확인·승인한 뒤 운영 lavcca-worker 로 승격(태그 $TAG)"
           } >> "$GITHUB_STEP_SUMMARY"
+          [ "$status" = COMPLETE ] || { echo "::error::ECR scan $status ($DIGEST) — 이미지는 이미 푸시됨, 스캔 결과 없이 승격 금지"; exit 1; }
