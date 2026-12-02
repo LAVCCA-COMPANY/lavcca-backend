@@ -200,5 +200,7 @@ def test_template_env_is_enough_for_each_handler(world, monkeypatch, function, h
         world.ecs.run_task(startedBy="job-r2", overrides={"containerOverrides": [{"command": ["--job-id", "r2"]}]})
         assert dispatcher.reconcile() == {"requeued": ["r1"], "failed": ["j1"], "stopped": ["r2"]}
     else:
+        world.db.jobs["j1"]["started_at"] = world.clock.t.isoformat()
+        world.db.jobs["j1"]["status"] = "running"
         assert dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
-            {"name": "worker", "command": ["--job-id", "j1"]}]}, "containers": [{"name": "worker", "exitCode": 1}]}})["marked_failed"]
+            {"name": "worker", "command": ["--job-id", "j1", "--claim-started-at", world.db.jobs["j1"]["started_at"]]}]}, "containers": [{"name": "worker", "exitCode": 1}]}})["marked_failed"]
