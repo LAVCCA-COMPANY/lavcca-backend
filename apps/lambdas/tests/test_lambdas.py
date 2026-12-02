@@ -34,6 +34,15 @@ class FakeSupa:
     def insert(self, table, row):
         self.inserted.append((table, row))
 
+    def rpc(self, fn, args):   # lavcca_create_job(0005): 한도 안이면 넣고 True
+        assert fn == "lavcca_create_job"
+        if self.used >= args["p_daily_limit"]:
+            return False
+        self.insert("jobs", {"id": args["p_id"], "user_id": args["p_user_id"], "status": "uploading",
+                             "input_key": args["p_input_key"], "input_name": args["p_input_name"],
+                             "include_copyright": args["p_include_copyright"]})
+        return True
+
     def select(self, table, params):
         j = self.jobs.get(params["id"][3:])
         return [j] if j and params["user_id"] == f"eq.{j['user_id']}" else []

@@ -50,3 +50,9 @@
 - `jobs.model_version` 문자열은 남긴다. 버전 FK 가 있으면 그 버전 문자열과 같아야 한다. FK 가 없으면 예전처럼 자유 문자열.
 - `jobs_cache_idx(video_sha256, pipeline_version, model_version)` 는 그대로 동작.
 - 웹 쿼리 `select=*` 는 새 uuid 컬럼 2개를 더 받는다(추가 필드 — 깨지는 변경 아님).
+
+## 5. 0005 초안(미적용) — `docs/SUPABASE_DB_CONTRACT_0005.md`
+
+- `jobs.submitted_at timestamptz`(null 허용): `uploading → queued` 때 트리거가 채움. 대기열 시간 초과 기준. 웹은 읽기만.
+- `lavcca_create_job(p_id, p_user_id, p_input_key, p_input_name, p_include_copyright, p_daily_limit) → boolean`: 사용자별 잠금 아래 KST 일일 한도 확인 + INSERT. 실행은 service_role 만(PUBLIC·anon·authenticated 없음), SECURITY INVOKER.
+- 검증: `tests/0005_verify.sql`, `tests/0005_test.sql`. 오류 코드 추가: 22023(한도 인자 잘못됨).

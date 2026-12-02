@@ -16,7 +16,7 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · running 이 CLAIM_GRACE_SEC 넘었는데 이 작업의 태스크(startedBy=job-<id>)가 없음
                          (잡은 뒤 RunTask 전에 Lambda 가 죽음 등) → 한 번만 queued 로 되돌려 다시 넣고, 또 그러면 failed
                        · running 이 RUNNING_MAX_SEC 넘었고 태스크가 살아 있음 → StopTask(→ task_stopped 가 failed)
-                       · queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
+                       · 제출(submitted_at, 0005) 뒤 queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
 
 배포 조건: 동시 실행 판단이 경쟁하지 않도록 dispatch Lambda 예약 동시성 1, SQS 배치 크기 1,
           이벤트 소스 매핑에 ReportBatchItemFailures 켜기.
@@ -263,7 +263,7 @@ def reconcile(event=None, context=None):
             supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued"},
                               {"status": "failed", "error": f"재투입 실패: {type(e).__name__}"})
             out["failed"].append(jid)
-    for job in supabase().select("jobs", {"status": "eq.queued", "created_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
+    for job in supabase().select("jobs", {"status": "eq.queued", "submitted_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
                                           "select": "id", "limit": "50"}):
         if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued"},
                              {"status": "failed", "error": "대기열에서 처리되지 않음(시간 초과)"}):

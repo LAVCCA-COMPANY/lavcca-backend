@@ -36,6 +36,7 @@
 | `infra/supabase/tests/`, `rollback/` | 카탈로그 검증(읽기 전용)·RLS 동작 테스트(ROLLBACK)·PostgREST 점검(`api_smoke.py`)·되돌리기 | dev 실행: 검증 8/8, RLS PASS, API 17/17 |
 | `infra/supabase/migrations/0003_rls_auto_enable_revoke.sql` | `public.rls_auto_enable()`(저장소 밖에서 생긴 이벤트 트리거 함수) 의 PUBLIC·anon·authenticated EXECUTE 철회 | **dev 적용됨**(2026-11-30) |
 | `infra/supabase/migrations/0004_versions_agent_runs.sql` | model_versions·dataset_versions·model_status_history·agent_runs·agent_artifacts + jobs 버전 FK 2개 | **dev 적용됨**(2026-11-30). 설계·절차: `docs/SUPABASE_*.md` |
+| `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **초안, 미적용**(PM 승인 필요). `docs/SUPABASE_DB_CONTRACT_0005.md` |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |

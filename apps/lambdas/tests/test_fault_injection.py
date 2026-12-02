@@ -135,7 +135,8 @@ def world(monkeypatch):
         """api.submit 과 같은 결과: jobs=queued + v1 메시지."""
         key = f"uploads/{job_id}/a.mp4"
         w.db.jobs[job_id] = {"id": job_id, "status": "queued", "input_key": key, "include_copyright": True,
-                             "error": None, "started_at": None, "created_at": clock.t.isoformat()}
+                             "error": None, "started_at": None, "created_at": clock.t.isoformat(),
+                             "submitted_at": clock.t.isoformat()}   # 0005 트리거가 uploading→queued 에 채운다
         w.sqs.send_message("q", jobmsg.build(job_id, key, True))
 
     def poll():
