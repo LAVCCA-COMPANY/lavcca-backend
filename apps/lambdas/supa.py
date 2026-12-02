@@ -4,6 +4,7 @@ supa.py — Lambda 에서 쓰는 최소 Supabase REST 클라이언트 (표준 �
   · get_user(token)        사용자 access token 검증 (GET /auth/v1/user)
   · insert/update/select   PostgREST, service_role 키로 호출(RLS 우회 — 서버 전용)
   · count                  Prefer: count=exact 로 행 수만
+  · rpc                    DB 함수 호출(POST /rest/v1/rpc/<fn>) — 여러 쿼리를 한 트랜잭션으로 해야 할 때
 
 키: 서버 키는 새 secret 키(sb_secret_…) 기본, 레거시 service_role JWT 도 받는다. anon 자리는 publishable(sb_publishable_…).
 새 sb_ 키는 apikey 헤더로만 보낸다 — Authorization: Bearer 에 넣으면 플랫폼이 JWT 로 파싱해 거부한다.
@@ -77,6 +78,12 @@ class Supabase:
         if status >= 300:
             raise SupabaseError(f"select {table}: HTTP {status}")
         return data or []
+
+    def rpc(self, fn: str, args: dict):
+        status, _, data = self._req("POST", f"/rest/v1/rpc/{fn}", args)
+        if status >= 300:
+            raise SupabaseError(f"rpc {fn}: HTTP {status}")
+        return data
 
     def count(self, table: str, params: dict) -> int:
         q = dict(params, select="id")

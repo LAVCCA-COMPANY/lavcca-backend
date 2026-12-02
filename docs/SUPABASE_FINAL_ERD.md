@@ -95,6 +95,7 @@ erDiagram
 - 1 사용자 : N jobs. 1 model_version : N jobs. 1 dataset_version : N jobs.
 - 트리거 `jobs_version_guard`: `model_version_id` 가 있으면 `model_version` 문자열을 채우고(비었을 때) 다르면 거부(23514). 끝난 작업(ok/partial/failed)에 한 번 기록된 버전 참조 변경 거부(55000), 비어 있던 것의 백필은 허용.
 - 인덱스 추가: 두 FK 각각 부분 인덱스(`is not null`).
+- 0005 초안(미적용): `submitted_at`(제출 시각, 트리거) + 작업 생성 함수 `lavcca_create_job`(원자적 일일 한도) — `docs/SUPABASE_DB_CONTRACT_0005.md`.
 - 소유권·RLS: 기존 그대로(`jobs_select_own`). 웹은 새 uuid 컬럼도 읽지만 버전 테이블은 못 읽는다.
 - 보존: 기존 정책(사용자 삭제 시 CASCADE). 버전 FK 는 RESTRICT 라 작업이 남아 있는 버전은 지워지지 않는다.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_isolated.sh — 마이그레이션 0001~0004 를 일회용 Supabase Postgres 컨테이너에서 검증한다(원격 DB 접속 없음).
+# run_isolated.sh — 마이그레이션 0001~0005 를 일회용 Supabase Postgres 컨테이너에서 검증한다(원격 DB 접속 없음).
 #
 #   bash infra/supabase/tests/run_isolated.sh            # Docker 필요. 이미지: supabase/postgres (Supabase 와 같은 역할·auth 스키마)
 #   PG_IMAGE=supabase/postgres:<tag> bash ...           # 다른 버전으로
@@ -120,6 +120,63 @@ check "0004 재적용 스키마 = 첫 적용" same_schema "$(schema "$A")" "$D2"
 check "0003 되돌리기 → 경고 상태 복귀" rollback_0003_restores_warning
 check "0003 재적용" mig "$A" migrations/0003_rls_auto_enable_revoke.sql
 check "재적용 뒤 0003_0004_verify 전부 ok" all_ok "$A" tests/0003_0004_verify.sql
+# main(0001~0004) 상태의 기대 지문 — dev_schema_audit.sh 결과와 diff 한다
+check "schema_fingerprint.sql 실행(읽기 전용)" bash -c "sql() { docker exec -i $A psql -U postgres -h localhost -d postgres -X -q -At -v ON_ERROR_STOP=1; }; sql < '$HERE/schema_fingerprint.sql' > '$WORK/fingerprint.txt'"
+[ -n "${FINGERPRINT_OUT:-}" ] && cp "$WORK/fingerprint.txt" "$FINGERPRINT_OUT"
+
+# ── 5b. 0005: 일일 한도 원자화 + 제출 시각 ─────────────────────────────────
+# 경쟁 재현: 같은 사용자의 작업 생성 20건을 동시에. 옛 API = count → (HTTP 왕복) → insert, 새 API = lavcca_create_job 한 번
+RACE_USER=00000000-0000-4000-8000-0000000007a0
+race() {   # race <old|new> → 만들어진 행 수 출력
+  local i pids=()
+  for i in $(seq 1 20); do
+    if [ "$1" = old ]; then
+      sql "$A" postgres -c "set role service_role" -c "do \$\$ begin
+        if (select count(*) from public.jobs where user_id = '$RACE_USER' and input_key like 'uploads/race_old%'
+            and created_at >= date_trunc('day', now() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul') < 5 then
+          perform pg_sleep(0.3);   -- api.py 의 count 응답 → insert 요청 사이
+          insert into public.jobs (id, user_id, status, input_key) values ('race_old_$i', '$RACE_USER', 'uploading', 'uploads/race_old_$i/a.mp4');
+        end if; end \$\$" >/dev/null &
+    else
+      sql "$A" postgres -c "set role service_role" -c "select public.lavcca_create_job('race_new_$i', '$RACE_USER', 'uploads/race_new_$i/a.mp4', 'a.mp4', true, 5)" >/dev/null &
+    fi
+    pids+=($!)
+  done
+  for i in "${pids[@]}"; do wait "$i" || return 1; done
+  sql "$A" postgres -c "select count(*) from public.jobs where id like 'race_$1_%'"
+}
+race_old_exceeds() { local n; n="$(race old)" || return 1; echo "$n" > "$WORK/race_old"; [ "$n" -gt 5 ]; }
+race_new_exact()   { local n; n="$(race new)" || return 1; echo "$n" > "$WORK/race_new"; [ "$n" -eq 5 ]; }
+backfilled() { same "$(sql "$A" postgres -c "select count(*) from public.jobs where status <> 'uploading' and submitted_at is null")" 0; }
+test_pass() { sql "$1" postgres < "$SB/$2" | tail -1 | grep -qx 'PASS|0'; }
+
+D3="$(schema "$A")"
+C2="$(checksum "$A")"
+check "0005 적용(기존 데이터 있는 상태)" mig "$A" migrations/0005_jobs_daily_limit_submitted_at.sql
+D4="$(schema "$A")"
+check "0005 재실행 거부" expect_fail mig "$A" migrations/0005_jobs_daily_limit_submitted_at.sql
+check "0005 재실행 실패 뒤 스키마 변화 없음" same_schema "$(schema "$A")" "$D4"
+check "0005 데이터 보존: 기존 checksum 동일" same "$(checksum "$A")" "$C2"
+check "0005 백필: 제출된 기존 행 submitted_at 채움" backfilled
+check "0005_verify 전부 ok" all_ok "$A" tests/0005_verify.sql
+check "0005_test PASS(한도·날짜 경계·재시도·늦은 제출·대기·권한)" test_pass "$A" tests/0005_test.sql
+check "회귀: 0003_0004_verify 전부 ok" all_ok "$A" tests/0003_0004_verify.sql
+check "회귀: 0001_jobs_verify 8/8" all_ok "$A" tests/0001_jobs_verify.sql
+check "회귀: 0001_jobs_rls_test PASS" rls_pass "$A" tests/0001_jobs_rls_test.sql
+check "회귀: 0003_0004_rls_test PASS" rls_pass "$A" tests/0003_0004_rls_test.sql
+sql "$A" postgres -c "insert into auth.users (id, aud, role, email) values ('$RACE_USER', 'authenticated', 'authenticated', 'race@test.invalid')" >/dev/null
+check "경쟁 재현: 옛 count→insert 는 동시 20건에 한도 5 초과" race_old_exceeds
+echo "      옛 방식 생성 $(cat "$WORK/race_old" 2>/dev/null) 건 / 한도 5"
+sql "$A" postgres -c "delete from public.jobs where user_id = '$RACE_USER'" >/dev/null
+check "동시 20건: lavcca_create_job 은 정확히 5건" race_new_exact
+echo "      새 방식 생성 $(cat "$WORK/race_new" 2>/dev/null) 건 / 한도 5"
+sql "$A" postgres -c "delete from public.jobs where user_id = '$RACE_USER'; delete from auth.users where id = '$RACE_USER'" >/dev/null
+check "0005 테스트 뒤 checksum 동일" same "$(checksum "$A")" "$C2"
+check "0005 되돌리기 적용" mig "$A" rollback/0005_jobs_daily_limit_submitted_at_down.sql
+check "0005 되돌리기 뒤 스키마 = 0005 전" same_schema "$(schema "$A")" "$D3"
+check "0005 되돌리기 뒤 checksum 동일" same "$(checksum "$A")" "$C2"
+check "0005 재적용" mig "$A" migrations/0005_jobs_daily_limit_submitted_at.sql
+check "0005 재적용 스키마 = 첫 적용" same_schema "$(schema "$A")" "$D4"
 
 # ── 6. 백업 → 새 DB 복원 ─────────────────────────────────────────────
 sql "$A" postgres < "$HERE/0003_0004_rls_test.sql" >/dev/null   # (ROLLBACK 이라 남는 것 없음)
@@ -145,6 +202,8 @@ check "복원: 0003_0004_verify 전부 ok(이벤트 트리거 포함)" all_ok "$
 check "복원: 0001_jobs_verify 8/8" all_ok "$B" tests/0001_jobs_verify.sql
 check "복원: 0001_jobs_rls_test PASS" rls_pass "$B" tests/0001_jobs_rls_test.sql
 check "복원: 0003_0004_rls_test PASS" rls_pass "$B" tests/0003_0004_rls_test.sql
+check "복원: 0005_verify 전부 ok(함수 실행 권한 포함)" all_ok "$B" tests/0005_verify.sql
+check "복원: 0005_test PASS" test_pass "$B" tests/0005_test.sql
 
 echo "결과: PASS $pass / FAIL $fail / SKIP 0"
 [ "$fail" -eq 0 ]

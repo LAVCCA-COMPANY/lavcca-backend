@@ -113,8 +113,8 @@ secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS �
 - v1 호환: `defers` 없는 메시지 읽기, 다른 버전·모르는 필드 거부(기존).
 
 남은 위험(코드 밖·이번 범위 아님):
-- 일일 한도는 count 후 insert 라 동시 요청 시 1건 초과 가능(DB 제약·RPC 필요 → Supabase 스키마 변경 금지라 보류).
-- `queued` 6시간 초과 판정이 `created_at` 기준 — 만든 뒤 6시간 넘어 제출하면 곧바로 failed 될 수 있음(`queued_at` 열 필요 → 스키마 변경 보류).
+- 일일 한도는 count 후 insert 라 동시 요청이 함께 한도를 넘는다(격리 DB 동시 20건 → 20건 생성). → 0005 초안 `lavcca_create_job`(`docs/SUPABASE_DB_CONTRACT_0005.md`, dev 미적용).
+- `queued` 6시간 초과 판정이 `created_at` 기준 — 만든 뒤 6시간 넘어 제출하면 곧바로 failed 될 수 있음. → 0005 초안 `jobs.submitted_at`(같은 문서).
 - D4 의 확인은 ListTasks 의 최종 일관성에 기대므로, RunTask 직후 같은 메시지가 즉시 재전달되면(가시성 제한 180초 안) 이론상 남는다.
 
 ## 완료 판정

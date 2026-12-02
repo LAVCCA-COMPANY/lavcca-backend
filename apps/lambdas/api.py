@@ -3,7 +3,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 초안이며 배포 전이다. 모든 요청은 Authorization: Bearer <Supabase access token> 필요.
 
   POST /jobs                {"file_name", "size_bytes", "include_copyright"?}
-       → 일일 한도 확인, jobs 행(uploading) 생성, S3 presigned POST(크기 제한 포함) 발급
+       → 일일 한도 확인과 jobs 행(uploading) 생성을 DB 함수 하나로(lavcca_create_job, 0005), S3 presigned POST(크기 제한 포함) 발급
   POST /jobs/{id}/submit    업로드 끝난 뒤 호출 → 객체 확인, jobs=queued, SQS 에 넣음
   GET  /jobs/{id}/files     ok/partial 작업의 고객용 리포트(report.pdf·report.md) presigned GET 링크
                             (같은 폴더의 _internal/ 은 내부용이라 주지 않는다)
@@ -21,7 +21,6 @@ import json
 import os
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
 
 import jobmsg
 from supa import Supabase, SupabaseError, config as supa_config
@@ -34,7 +33,6 @@ CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 ai-output/{id}/ �
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)\Z")
 UPLOAD_TTL = 15 * 60
 DOWNLOAD_TTL = 10 * 60
-KST = timezone(timedelta(hours=9))
 
 _clients = {}
 
@@ -91,12 +89,6 @@ def _max_bytes() -> int:
     return int(_env("MAX_UPLOAD_MB", "500")) * 1024 * 1024
 
 
-def _today_start_kst_utc() -> str:
-    now = datetime.now(KST)
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return start.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
 def _owned_job(user_id, job_id):
     rows = supabase().select("jobs", {"id": f"eq.{job_id}", "user_id": f"eq.{user_id}",
                                       "select": "id,status,input_key,include_copyright"})
@@ -116,16 +108,16 @@ def create_job(user, body):
         return _err(400, "INVALID_OPTION", "include_copyright 는 true 또는 false")
 
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
-    used = supabase().count("jobs", {"user_id": f"eq.{user['id']}",
-                                     "created_at": f"gte.{_today_start_kst_utc()}"})
-    if used >= limit:
-        return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
-
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
-    supabase().insert("jobs", {"id": job_id, "user_id": user["id"], "status": "uploading",
-                               "input_key": key, "input_name": name,
-                               "include_copyright": copyright_flag})
+    # 세기와 넣기를 사용자별 잠금 아래 한 트랜잭션으로 — 따로 부르면 동시 요청이 함께 한도를 넘는다(KST 자정 기준)
+    created = supabase().rpc("lavcca_create_job", {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key,
+                                                   "p_input_name": name, "p_include_copyright": copyright_flag,
+                                                   "p_daily_limit": limit})
+    if created is False:
+        return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
+    if created is not True:
+        raise SupabaseError("lavcca_create_job: 예상 밖 응답")
     # 키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다
     mime = MIME[os.path.splitext(name)[1]]
     post = s3().generate_presigned_post(

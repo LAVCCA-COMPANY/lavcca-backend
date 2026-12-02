@@ -1,0 +1,83 @@
+"""
+Supabase·DB 계약 안정화(2026-12-02) — 0005(lavcca_create_job·jobs.submitted_at)를 쓰는 API·dispatcher 쪽.
+DB 쪽(동시성·날짜 경계·권한·롤백)은 infra/supabase/tests/run_isolated.sh. 가짜 클라이언트만 쓴다.
+"""
+import json
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import api          # noqa: E402
+import dispatcher   # noqa: E402
+from supa import Supabase, SupabaseError   # noqa: E402
+from test_fault_injection import world   # noqa: E402,F401
+from test_lambdas import FakeHTTP, FakeS3, FakeSupa, _ev, env   # noqa: E402,F401
+
+
+def _create(sb, **body):
+    api._clients = {"supa": sb, "s3": FakeS3()}
+    return api.handler(_ev("POST", "/jobs", dict({"file_name": "a.mp4", "size_bytes": 10}, **body)))
+
+
+def test_create_job_counts_and_inserts_in_one_db_call(env, monkeypatch):
+    calls = []
+    sb = FakeSupa()
+    monkeypatch.setattr(sb, "count", lambda *a: pytest.fail("count 따로 부르면 경쟁 조건"))
+    real = sb.rpc
+    monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or real(fn, args))
+    r = _create(sb, include_copyright=False)
+    assert r["statusCode"] == 201
+    job_id = json.loads(r["body"])["job_id"]
+    assert calls == [("lavcca_create_job", {"p_id": job_id, "p_user_id": "u-1", "p_input_key": f"uploads/{job_id}/a.mp4",
+                                            "p_input_name": "a.mp4", "p_include_copyright": False, "p_daily_limit": 5})]
+
+
+def test_daily_limit_comes_from_env(env, monkeypatch):
+    monkeypatch.setenv("DAILY_JOB_LIMIT", "2")
+    assert _create(FakeSupa(used=1))["statusCode"] == 201
+    r = _create(FakeSupa(used=2))
+    assert r["statusCode"] == 429 and json.loads(r["body"])["code"] == "DAILY_LIMIT"
+
+
+@pytest.mark.parametrize("reply", [None, [], {"x": 1}, "true", 1])
+def test_unexpected_rpc_reply_is_503_not_429(env, monkeypatch, reply):
+    """함수가 없거나(마이그레이션 전) 응답이 이상하면 한도 초과로 둘러대지 않는다."""
+    sb = FakeSupa()
+    monkeypatch.setattr(sb, "rpc", lambda fn, args: reply)
+    r = _create(sb)
+    assert r["statusCode"] == 503 and json.loads(r["body"])["code"] == "UPSTREAM_UNAVAILABLE"
+
+
+def test_supa_rpc_posts_args_and_hides_key_on_error():
+    http = FakeHTTP(status=200, body=b"true")
+    assert Supabase("https://x", "sb_secret_TEST", opener=http).rpc("lavcca_create_job", {"p_id": "j1"}) is True
+    req = http.reqs[0]
+    assert req.full_url == "https://x/rest/v1/rpc/lavcca_create_job" and req.get_method() == "POST"
+    assert json.loads(req.data) == {"p_id": "j1"} and req.get_header("Authorization") is None
+    for status in (404, 500):   # 404 = 함수 없음(0005 미적용)
+        with pytest.raises(SupabaseError) as e:
+            Supabase("https://x", "sb_secret_TEST", opener=FakeHTTP(status=status)).rpc("lavcca_create_job", {})
+        assert str(status) in str(e.value) and "sb_secret_TEST" not in str(e.value)
+
+
+# ── 대기열 시간 초과는 제출 시각 기준 ───────────────────────────────────────
+def test_late_submit_after_creation_is_not_timed_out(world):
+    """7시간 전에 만들고 방금 제출한 작업 — created_at 기준이면 곧바로 failed 였다."""
+    world.submit("j1")
+    world.db.jobs["j1"]["created_at"] = (world.clock.t - timedelta(hours=7)).isoformat()
+    world.sqs.msgs.clear()   # dispatcher 가 아직 못 가져간 상태
+    assert dispatcher.reconcile()["failed"] == []
+    assert world.db.jobs["j1"]["status"] == "queued"
+
+
+def test_queue_wait_timeout_counts_from_submit(world):
+    world.submit("j1")
+    world.sqs.msgs.clear()
+    world.clock.advance(6 * 3600 - 60)
+    assert dispatcher.reconcile()["failed"] == []            # 제출 후 6시간 안쪽은 정상 대기
+    world.clock.advance(120)
+    assert dispatcher.reconcile()["failed"] == ["j1"]
