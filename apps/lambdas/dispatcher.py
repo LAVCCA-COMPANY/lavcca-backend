@@ -7,8 +7,11 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                          (실패로 돌려보내면 수신 횟수가 늘어 DLQ 로 가므로 '재전송'으로 미룬다)
                        · RunTask 전에 jobs 를 queued→running 으로 조건부 갱신해 작업을 잡는다 — 못 잡으면
                          (중복 메시지·이미 실행·끝난 작업) 태스크를 띄우지 않고 메시지만 지운다
-                       · RunTask 실패 → running→queued 로 되돌리고 batchItemFailures → SQS 재시도.
+                       · RunTask 가 확실히 실패(failures 응답·4xx 거부) → running→queued 로 되돌리고 batchItemFailures → SQS 재시도.
                          마지막 수신(ApproximateReceiveCount ≥ MAX_RECEIVES)이면 jobs=failed 로 남기고 DLQ 로 보낸다
+                       · RunTask 결과를 모름(응답 시간 초과·5xx·연결 끊김 — 태스크가 떴을 수 있음) → running 그대로 두고 메시지를 지운다.
+                         다시 띄우지 않는다: ECS 조회는 최종 일관성이라 재시도 시점에 방금 뜬 태스크가 안 보일 수 있다(이중 실행).
+                         안 떴으면 reconcile 이 CLAIM_GRACE_SEC 뒤 태스크 없음을 확인하고 한 번 다시 넣는다
                        · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다
   task_stopped(event)  EventBridge "ECS Task State Change"(STOPPED). 워커가 상태를 못 남기고
                        죽은 경우(OOM·강제 종료) queued/running 인 jobs 를 failed 로 바꾼다.
@@ -16,6 +19,7 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · running 이 CLAIM_GRACE_SEC 넘었는데 이 작업의 태스크(startedBy=job-<id>)가 없음
                          (잡은 뒤 RunTask 전에 Lambda 가 죽음 등) → 한 번만 queued 로 되돌려 다시 넣고, 또 그러면 failed
                        · running 이 RUNNING_MAX_SEC 넘었고 태스크가 살아 있음 → StopTask(→ task_stopped 가 failed)
+                         태스크가 없으면(중지 이벤트 유실 등) 다시 넣지 않고 failed — 시간 초과 작업을 또 돌리지 않는다
                        · 제출(submitted_at, 0005) 뒤 queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
 
 배포 조건: 동시 실행 판단이 경쟁하지 않도록 dispatch Lambda 예약 동시성 1, SQS 배치 크기 1,
@@ -38,6 +42,10 @@ from datetime import datetime, timedelta, timezone
 import jobmsg
 from jobmsg import JOB_ID_RE
 from supa import Supabase, config as supa_config
+
+class LaunchUnknown(RuntimeError):
+    """RunTask 호출이 응답 없이 끝남 — 태스크가 떴는지 모른다."""
+
 
 REQUEUE_MARK = "재조정: 태스크 없이 running → 1회 재투입"   # jobs.error 에 남겨 두 번째에는 failed
 MAX_RUNNING_CAP = 4   # 비용 상한: 4 vCPU 태스크 × 4 ≈ $1.1/시간(서울 온디맨드). 넘는 설정은 거부
@@ -80,7 +88,8 @@ def worker_command(job_id: str, input_key: str, include_copyright: bool) -> list
 
 
 def running_count() -> int:
-    """이 태스크 정의(family)로 떠 있는(대기 중 포함) 태스크 수."""
+    """떠 있는 워커 수 = max(이 family 의 ECS 태스크(PENDING 포함), jobs 의 running 행).
+    ECS 조회는 최종 일관성이라 방금 띄운 태스크가 몇 초 안 보인다 — RunTask 전에 running 으로 잡는 DB 수가 그 틈을 막는다."""
     family = _env("TASK_DEFINITION").split(":")[0]
     n, token = 0, None
     while True:
@@ -91,7 +100,7 @@ def running_count() -> int:
         n += len(r.get("taskArns", []))
         token = r.get("nextToken")
         if not token:
-            return n
+            return max(n, supabase().count("jobs", {"status": "eq.running"}))
 
 
 def run_worker(msg: dict) -> str:
@@ -104,21 +113,27 @@ def run_worker(msg: dict) -> str:
     # 둘 중 하나만: 용량 공급자 전략을 주면 launchType 은 빼야 한다(ECS 규칙)
     launch = ({"capacityProviderStrategy": [{"capacityProvider": provider, "weight": 1}]}
               if provider == "FARGATE_SPOT" else {"launchType": "FARGATE"})
-    r = _client("ecs").run_task(
-        cluster=_env("CLUSTER"),
-        taskDefinition=_env("TASK_DEFINITION"),
-        **launch,
-        count=1,
-        startedBy=f"job-{job_id}",   # reconcile 이 작업별로 살아 있는 태스크를 찾는다
-        tags=[{"key": "job_id", "value": job_id}],
-        networkConfiguration={"awsvpcConfiguration": {
-            "subnets": _env("SUBNETS").split(","),
-            "securityGroups": _env("SECURITY_GROUPS").split(","),
-            "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
-        overrides={"containerOverrides": [{
-            "name": _env("CONTAINER_NAME", "worker"),
-            "command": worker_command(job_id, key, msg.get("include_copyright", True))}]},
-    )
+    try:
+        r = _client("ecs").run_task(
+            cluster=_env("CLUSTER"),
+            taskDefinition=_env("TASK_DEFINITION"),
+            **launch,
+            count=1,
+            startedBy=f"job-{job_id}",   # reconcile 이 작업별로 살아 있는 태스크를 찾는다
+            tags=[{"key": "job_id", "value": job_id}],
+            networkConfiguration={"awsvpcConfiguration": {
+                "subnets": _env("SUBNETS").split(","),
+                "securityGroups": _env("SECURITY_GROUPS").split(","),
+                "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
+            overrides={"containerOverrides": [{
+                "name": _env("CONTAINER_NAME", "worker"),
+                "command": worker_command(job_id, key, msg.get("include_copyright", True))}]},
+        )
+    except Exception as e:
+        status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
+        if 400 <= status < 500:
+            raise   # 거부됨(권한·파라미터·스로틀) — 태스크는 안 떴다
+        raise LaunchUnknown(type(e).__name__) from e
     if r.get("failures") or not r.get("tasks"):
         raise RuntimeError(f"RunTask 실패: {r.get('failures')}")
     return r["tasks"][0]["taskArn"]
@@ -186,6 +201,8 @@ def dispatch(event, context=None):
                 continue
             arn = run_worker(msg)
             print(f"시작: {job_id} → {arn}")
+        except LaunchUnknown as e:
+            print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
         except Exception as e:
             last = int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
@@ -225,9 +242,10 @@ def task_stopped(event, context=None):
 
 
 def live_tasks(job_id: str) -> list:
-    """이 작업으로 떠 있는(PENDING 포함) 태스크 ARN."""
-    return _client("ecs").list_tasks(cluster=_env("CLUSTER"), startedBy=f"job-{job_id}",
-                                      desiredStatus="RUNNING").get("taskArns", [])
+    """이 작업으로 떠 있는(PENDING 포함) 태스크 ARN.
+    startedBy 는 ListTasks 의 유일한 필터여야 한다(ECS 문서 — 다른 필터를 더하면 InvalidParameterException).
+    desiredStatus 기본값이 RUNNING 이라 결과는 같다."""
+    return _client("ecs").list_tasks(cluster=_env("CLUSTER"), startedBy=f"job-{job_id}").get("taskArns", [])
 
 
 def reconcile(event=None, context=None):
@@ -242,15 +260,17 @@ def reconcile(event=None, context=None):
         if not JOB_ID_RE.match(jid):
             continue
         same = {"id": f"eq.{jid}", "status": "eq.running", "started_at": f"eq.{job['started_at']}"}
+        overdue = datetime.fromisoformat(job["started_at"]) < _utcnow() - timedelta(seconds=hard)
         tasks = live_tasks(jid)
         if tasks:
-            if datetime.fromisoformat(job["started_at"]) < _utcnow() - timedelta(seconds=hard):
+            if overdue:
                 for arn in tasks:
                     _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca reconcile: 실행 시간 초과")
                 out["stopped"].append(jid)
             continue
-        if (job.get("error") or "").startswith(REQUEUE_MARK):
-            if supabase().update("jobs", same, {"status": "failed", "error": "디스패치 중단 2회(태스크 없음)"}):
+        if overdue or (job.get("error") or "").startswith(REQUEUE_MARK):
+            why = "실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단 2회(태스크 없음)"
+            if supabase().update("jobs", same, {"status": "failed", "error": why}):
                 out["failed"].append(jid)
             continue
         if not supabase().update("jobs", same, {"status": "queued", "error": REQUEUE_MARK}):

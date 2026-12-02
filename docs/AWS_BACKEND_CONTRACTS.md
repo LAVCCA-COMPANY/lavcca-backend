@@ -43,17 +43,20 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 큐 전송 실패 | `queued→uploading` 으로 되돌림(500) — 아무도 안 가져가는 queued 작업이 남지 않음, 다시 제출 가능 |
 | SQS 중복 전달·지연 재전송과 원본이 함께 | dispatcher 가 RunTask **전에** `queued→running`(started_at) 조건부 갱신으로 잡는다. 못 잡으면 태스크 없이 메시지만 지움 |
 | 이미 실행·끝난 작업의 메시지 | 같은 규칙으로 무시(상태 그대로) |
-| RunTask 실패 | `running→queued` 되돌림 후 재시도 |
-| RunTask 가 예외(응답 시간 초과 등)를 냈지만 태스크는 떴음 | 재시도가 RunTask **전에** 이 작업의 태스크(`startedBy=job-<id>`)를 확인 — 있으면 띄우지 않음(워커 1개) |
+| RunTask 가 확실히 실패(`failures` 응답, 4xx 거부) | `running→queued` 되돌림 후 재시도 |
+| RunTask 결과를 모름(응답 시간 초과·5xx·연결 끊김) | **재시도하지 않는다** — `running` 유지, 메시지 삭제. 떴으면 그 워커 1개, 안 떴으면 reconcile 이 10분 뒤 한 번 재투입. (재시도 + RunTask 전 `startedBy` 확인은 ECS 조회 지연에 뚫려 이중 실행 — 2026-12-02 장애 주입으로 재현) |
 
 고착 재조정(`dispatcher.reconcile`, 10분 일정, 장애 주입 테스트 `tests/test_fault_injection.py`):
 - 잡은 뒤 RunTask 전에 Lambda 가 죽어 `running` 인데 **이 작업의 태스크(`startedBy=job-<id>`)가 없고** 10분이 지났으면 → 한 번 `queued` 로 되돌려 메시지를 다시 넣는다(`jobs.error` 에 표시). 또 그러면 `failed`(무한 반복 없음).
 - 태스크가 살아 있는데 `running` 이 2시간을 넘으면(워커 제한 3600초 + 유예 300초보다 길게) → `StopTask` → task_stopped 가 `failed`. 워커가 SIGTERM 을 처리하면 `retry_later` 로 끝난다.
-- `queued` 가 6시간을 넘으면(메시지 유실) → `failed`. 모든 갱신은 상태 + `started_at` 조건부라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.
+- 2시간을 넘었는데 태스크가 없으면(중지 이벤트 유실 등) → 재투입하지 않고 `failed`(시간 초과 작업을 다시 돌리지 않는다).
+- `queued` 가 제출(`submitted_at`) 후 6시간을 넘으면(메시지 유실) → `failed`. 모든 갱신은 상태 + `started_at` 조건부라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.
 
 ## 4. ECS 동시 실행·자원 상한
 
-- dispatcher 예약 동시성 **1** + SQS 배치 1 → 판단이 경쟁하지 않는다. 떠 있는(PENDING 포함) 태스크가 `MAX_RUNNING` 이상이면 `DEFER_SECONDS` 뒤로 미룸.
+- dispatcher 예약 동시성 **1** + SQS 배치 1 → 판단이 경쟁하지 않는다. 떠 있는 워커 수가 `MAX_RUNNING` 이상이면 `DEFER_SECONDS` 뒤로 미룸.
+  떠 있는 수 = max(ECS `ListTasks` family·`desiredStatus=RUNNING`(PROVISIONING·PENDING·RUNNING 포함), `jobs.status=running` 행 수).
+  ECS 조회는 최종 일관성이라 방금 띄운 태스크가 안 보일 수 있다 — RunTask 전에 잡는 DB 수가 그 틈을 막는다.
 - `MAX_RUNNING` 은 **1~4** 만 허용(코드 상한 `MAX_RUNNING_CAP`), 벗어나면 배치 전체를 거부(fail closed, 아무것도 안 띄움).
 - 태스크 자원(배포 템플릿): 4 vCPU / 16 GB / 임시 40 GiB, 워커 제한 시간 3600초(+ 300초 유예 후 강제 종료).
 - 비용 상한(서울 온디맨드 약 $0.276/태스크·시간): 동시 4개 ≈ **$1.10/시간**, 작업 1건 최대 ≈ $0.30. Fargate vCPU 할당량 30(10/22) 안.
@@ -68,7 +71,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | api | uploading→queued, queued→uploading(큐 실패) |
 | dispatcher | queued→running(잡기), running→queued(RunTask 실패), running→failed(마지막 수신 실패), queued→retry_later(지연 한도) |
 | task_stopped | queued,running→failed(워커가 상태를 못 남기고 죽음) |
-| reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째), queued→failed(6시간) — 태스크 시간 초과는 StopTask 로 task_stopped 에 맡김 |
+| reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | running→ok·partial·failed·retry_later(무조건 갱신, 끝난 뒤 task_stopped 는 바꾸지 않음) |
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
@@ -116,6 +119,42 @@ secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS �
 - 일일 한도는 count 후 insert 라 동시 요청이 함께 한도를 넘는다(격리 DB 동시 20건 → 20건 생성). → 0005 초안 `lavcca_create_job`(`docs/SUPABASE_DB_CONTRACT_0005.md`, dev 미적용).
 - `queued` 6시간 초과 판정이 `created_at` 기준 — 만든 뒤 6시간 넘어 제출하면 곧바로 failed 될 수 있음. → 0005 초안 `jobs.submitted_at`(같은 문서).
 - D4 의 확인은 ListTasks 의 최종 일관성에 기대므로, RunTask 직후 같은 메시지가 즉시 재전달되면(가시성 제한 180초 안) 이론상 남는다.
+
+## 검증 기록 — ECS·SQS 실행 안전성 (2026-12-02, 기준 main `10b7c54`)
+
+방법: 장애 주입 시뮬레이터(`tests/test_fault_injection.py` — SQS 가시성·수신 횟수·DLQ, ECS 조회 지연·PENDING, jobs)에
+ECS API 문서의 규칙을 더하고(ListTasks `startedBy` 는 유일한 필터, `desiredStatus` 기본 RUNNING, 최종 일관성) 실제 dispatcher 코드를 돌렸다.
+새 테스트 `tests/test_ecs_sqs_safety.py`. 수정 전 main 코드로 21건 실패(D1 이 대부분을 가림), D1 만 고친 상태에서 D2~D4 4건 실패 → 수정 후 전부 통과.
+
+| # | 결함(재현) | 원인 | 수정 |
+|---|---|---|---|
+| D1 | 작업별 태스크 조회 `ListTasks(startedBy=…, desiredStatus=RUNNING)` — ECS 문서상 `startedBy` 는 **유일한 필터**여야 함 → InvalidParameterException. 문서 규칙을 지키는 가짜로 **기존 테스트 12건이 실패**: 모든 작업이 RunTask 직전에 실패(3회 뒤 failed), reconcile 은 매번 예외(실행 시간 초과 중지·고착 복구 모두 정지) | PR #50 의 RunTask 전 확인과 reconcile 이 같은 함수 사용. 기존 가짜가 필터 규칙을 몰라 통과 | `desiredStatus` 제거(기본값 RUNNING 이라 결과 동일) + 가짜 2종이 규칙 강제 |
+| D2 | RunTask 응답 시간 초과(태스크는 뜸) + ECS 조회 지연 → SQS 재시도가 태스크를 못 보고 **같은 작업 워커 2개** | 결과를 모르는 실패도 `queued` 로 되돌려 재시도 | 결과 불명(HTTP 4xx 아닌 예외)은 `LaunchUnknown` → `running` 유지·재시도 없음, 안 떴으면 reconcile 이 10분 뒤 1회 재투입. 확실한 실패(`failures`, 4xx)는 기존대로 재시도·DLQ |
+| D3 | 새 태스크가 ListTasks 에 30초 늦게 보이고 메시지가 1초 간격으로 오면 **동시 6개(상한 2)** | 상한 판단이 ECS 조회 하나에만 의존 | `running_count = max(ECS 수, jobs running 수)` — DB 는 RunTask 전에 잡으므로 즉시 반영. 권한 추가 없음(같은 Supabase 키) |
+| D4 | 실행 시간 상한(2시간)으로 StopTask 한 작업의 중지 이벤트가 유실되면 다음 reconcile 이 **재투입해 다시 2시간 실행** | "태스크 없음 → 1회 재투입" 이 실행 시간을 안 봄 | 시간 상한을 넘은 `running` 에 태스크가 없으면 `failed`("실행 시간 초과(태스크 없음)") |
+
+RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시도는 원래 응답을 돌려주므로(ECS 문서, TTL 최대 24시간) 용량 부족 같은 일시 실패가 재시도마다 그대로 반복된다.
+
+기존에 맞았고 이번에 테스트로 더 확인한 것: PENDING 태스크도 상한에 듦, `MAX_DEFERS` 초과 → `retry_later`(태스크·DLQ 없음), 미루기 재전송 실패 → 원본 DLQ(유실 아님) + 제출 후 6시간에 failed,
+재투입 메시지와 원래 메시지 재전달이 겹쳐도 태스크 1개, 4xx 거부 → 재시도 후 failed + DLQ, **템플릿 환경변수만으로 dispatcher·reconciler·task_stopped 가 설정 오류 없이 동작**(템플릿 파싱 테스트).
+
+### 검증 수준 구분
+
+| 항목 | 코드·시뮬레이터 | 실제 AWS |
+|---|---|---|
+| ListTasks 필터 규칙(D1) | 문서 규칙을 가짜에 넣어 검증 | **미검증** — 실제로 거부되는지 dev 에서 `ListTasks` 1회(읽기 전용)로 확인 필요 |
+| ECS 조회 지연(D2·D3) | 지연을 주입(30초·240초) | 실제 지연 크기 **미측정** |
+| `desiredStatus=RUNNING` 이 PENDING 포함 | 문서 + 가짜 | **미검증** |
+| SQS 가시성·수신 횟수·DLQ | 시뮬레이터(표준 큐 의미) | 큐 미배포 — **미검증** |
+| IAM(ListTasks·RunTask·StopTask 조건) | 템플릿 텍스트 검사 | 정책 시뮬레이터·실호출 **미검증** |
+| 비용 상한(MAX_RUNNING 1~4, 실행 2시간, 지연 30회) | 테스트 | 실태스크 **미검증** |
+
+남은 위험:
+- 중지 중인 태스크(`desiredStatus=STOPPED`, 최대 StopTimeout 30초)는 ECS 수에서 빠진다. reconcile 이 멈춘 작업은 DB 에서 `running` 이라 세지만, Spot 회수(워커가 `retry_later` 기록 후 종료)는 그 30초 동안 상한 +1 가능.
+- `task_stopped` 가 아주 늦게 도착하면(Lambda 비동기 재시도) 재투입 뒤의 새 실행을 `failed` 로 바꿀 수 있다(태스크 생성 시각 대조 없음).
+- 워커의 시작·종료 PATCH 는 상태 조건 없이 덮어쓴다(끝난 작업을 다시 `running` 으로 만들 수 있음) — 이중 실행이 없으면 생기지 않음, 워커 변경은 범위 밖.
+- 결과 불명 RunTask 가 실제로 안 떴으면 작업이 10~20분 늦어진다(reconcile 주기 + 유예).
+- 태스크 없이 `running` 으로 고착된 행도 상한에 든다(D3 의 DB 수) — 비용 쪽으로 안전하지만 reconcile 이 풀 때까지(최대 약 20분) 자리를 차지한다.
 
 ## 완료 판정
 

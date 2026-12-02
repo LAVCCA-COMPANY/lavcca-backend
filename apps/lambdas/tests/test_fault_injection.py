@@ -55,12 +55,20 @@ class SimSQS:
         self.msgs = [m for m in self.msgs if m["id"] != mid]
 
 
+def check_list_filters(kw):
+    """ECS ListTasks 문서: startedBy 를 쓰면 그것이 유일한 필터여야 한다(cluster 제외) → 어기면 InvalidParameterException."""
+    if kw.get("startedBy") and any(kw.get(k) for k in ("family", "desiredStatus", "serviceName", "containerInstance", "launchType")):
+        raise RuntimeError("InvalidParameterException: startedBy must be the only filter")
+
+
 class SimECS:
-    def __init__(self, fail=False):
+    """lag 초: 새 태스크가 ListTasks 에 늦게 보인다(ECS API 최종 일관성). desiredStatus=RUNNING 은 PENDING 도 포함."""
+    def __init__(self, fail=False, clock=None, lag=0):
         self.tasks, self.fail, self.started, self.peak = {}, fail, 0, 0
+        self.clock, self.lag = clock, lag
 
     def live(self):
-        return [t for t in self.tasks.values() if t["status"] == "RUNNING"]
+        return [t for t in self.tasks.values() if t["status"] in ("PENDING", "RUNNING")]
 
     def run_task(self, **kw):
         if self.fail:
@@ -68,13 +76,18 @@ class SimECS:
         self.started += 1
         arn = f"arn:task/{self.started}"
         cmd = kw["overrides"]["containerOverrides"][0]["command"]
-        self.tasks[arn] = {"startedBy": kw["startedBy"], "status": "RUNNING", "job_id": cmd[1], "command": cmd}
+        self.tasks[arn] = {"startedBy": kw["startedBy"], "status": "RUNNING", "job_id": cmd[1], "command": cmd,
+                           "created": self.clock.t if self.clock else None}
         self.peak = max(self.peak, len(self.live()))
         return {"tasks": [{"taskArn": arn}], "failures": []}
 
-    def list_tasks(self, cluster, desiredStatus, family=None, startedBy=None, nextToken=None):
-        return {"taskArns": [a for a, t in self.tasks.items() if t["status"] == "RUNNING"
-                             and (startedBy is None or t["startedBy"] == startedBy)]}
+    def list_tasks(self, **kw):
+        check_list_filters(kw)
+        assert kw.get("desiredStatus", "RUNNING") == "RUNNING"   # 기본값 RUNNING = PENDING·RUNNING(중지 요청 전)
+        lag = timedelta(seconds=self.lag)
+        return {"taskArns": [a for a, t in self.tasks.items() if t["status"] in ("PENDING", "RUNNING")
+                             and (t["created"] is None or self.clock.t - t["created"] >= lag)
+                             and (not kw.get("startedBy") or t["startedBy"] == kw["startedBy"])]}
 
     def stop_task(self, cluster, task, reason):
         self.tasks[task]["status"] = "STOPPING"
@@ -112,6 +125,9 @@ class SimSupa:
     def select(self, table, params):
         return [dict(j) for j in self._rows(params)]
 
+    def count(self, table, params):
+        return len(self._rows(params))
+
     def update(self, table, filters, fields):
         rows = self._rows(filters)
         for j in rows:
@@ -128,7 +144,7 @@ def world(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(dispatcher, "_utcnow", lambda: clock.t)
     w = type("World", (), {})()
-    w.clock, w.sqs, w.ecs, w.db = clock, SimSQS(clock), SimECS(), SimSupa()
+    w.clock, w.sqs, w.ecs, w.db = clock, SimSQS(clock), SimECS(clock=clock), SimSupa()
     dispatcher._clients = {"sqs": w.sqs, "ecs": w.ecs, "supa": w.db}
 
     def submit(job_id):
