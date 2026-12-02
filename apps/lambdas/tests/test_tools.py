@@ -132,13 +132,19 @@ def test_check_worker_secret_requires_supabase_when_template_injects_it(tmp_path
                                     template=tpl) == 1
 
 
-def test_check_worker_secret_live_template_unchanged_rule():
-    """현재 배포 템플릿(Supabase 키 없음)에는 예전 규칙 그대로: GEMINI 만 set 필수."""
+def test_check_worker_secret_repo_template_requires_supabase():
+    """저장소 템플릿(CS-1b)은 Supabase 두 키를 주입한다 — 워커(#54·#55)는 ECS 에서 상태 기록 없이 시작하지 않으므로 둘 다 set 이어야 OK."""
     keys = check_worker_secret.required_keys(check_worker_secret.TEMPLATE.read_text(encoding="utf-8"))
-    assert "SUPABASE_URL" not in keys and "GEMINI_API_KEY" in keys
-    value = {k: ("g" if k == "GEMINI_API_KEY" else "") for k in keys}
-    run = lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")   # noqa: E731
-    assert check_worker_secret.main(run=run) == 0
+    assert {"GEMINI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"} <= set(keys)
+
+    def run_with(value):
+        return lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")
+    gemini_only = {k: ("g" if k == "GEMINI_API_KEY" else "") for k in keys}
+    assert check_worker_secret.main(run=run_with(gemini_only)) == 1                       # 지금 dev 시크릿 상태(키 없음·빈 값)
+    assert check_worker_secret.main(run=run_with({k: v for k, v in gemini_only.items()
+                                                  if not k.startswith("SUPABASE_")})) == 1   # MISSING
+    ready = dict(gemini_only, SUPABASE_URL="u", SUPABASE_SERVICE_ROLE_KEY="k")
+    assert check_worker_secret.main(run=run_with(ready)) == 0
 
 
 def test_e2e_smoke_flags_requeue_even_if_it_ends_ok(tmp_path):

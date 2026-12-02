@@ -301,7 +301,9 @@ def test_worker_secrets_only_via_secrets_manager():
     t = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
     env_names = re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*Value:", t)
     assert env_names and not [n for n in env_names if re.search(r"KEY|SECRET|TOKEN|PASSWORD", n)]
-    assert {"GEMINI_API_KEY"} <= set(re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*ValueFrom:", t))
+    from_secret = set(re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*ValueFrom:", t))
+    # 워커가 jobs 를 갱신하려면 Supabase 두 값이 필요하다(없으면 상태 기록을 건너뛴다 — worker.JobStatus)
+    assert {"GEMINI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"} <= from_secret
 
 
 def test_server_key_never_in_responses_or_messages(env):
