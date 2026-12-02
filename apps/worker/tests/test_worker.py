@@ -449,3 +449,24 @@ def test_timeout_arg(tmp_path, monkeypatch):
     assert worker.parse_args(base + ["--timeout-sec", "0"]).timeout_sec == 0     # 끔
     with pytest.raises(SystemExit):
         worker.parse_args(base + ["--timeout-sec", "-1"])
+
+
+
+def test_worker_attempt_patch_requires_matching_running_generation():
+    from urllib.parse import quote
+    stamp = "2026-12-02T05:38:10.123456+00:00"
+    sess = FakeSession(content_range="0-0/1")
+    st = worker.JobStatus("https://x.supabase.co", "sb_secret_TEST", session=sess)
+    assert st.update("j1", claim_started_at=stamp, status="ok") is True
+    method, url, body, _ = sess.calls[0]
+    assert method == "PATCH" and "status=eq.running" in url
+    assert "started_at=eq." + quote(stamp, safe="") in url
+    assert body["status"] == "ok"
+
+
+def test_worker_stale_attempt_fails_closed(capsys):
+    sess = FakeSession(content_range="*/0")
+    st = worker.JobStatus("https://x.supabase.co", "sb_secret_TEST", session=sess)
+    assert st.update("j1", claim_started_at="2026-12-02T05:38:10+00:00", status="ok") is False
+    assert st.error_count() == 1
+    assert "0행 갱신" in capsys.readouterr().out
