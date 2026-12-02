@@ -51,7 +51,8 @@ class FakeSupa:
         self.updates.append((table, filters, fields))
         j = self.jobs.get(filters["id"][3:])
         want = filters.get("status", "")
-        if j and (want == f"eq.{j['status']}" or (want.startswith("in.(") and j["status"] in want[4:-1].split(","))):
+        attempt = filters.get("started_at")
+        if j and (attempt is None or attempt == f"eq.{j.get('started_at')}") and (want == f"eq.{j['status']}" or (want.startswith("in.(") and j["status"] in want[4:-1].split(","))):
             j.update(fields)
             return [j]
         return []
