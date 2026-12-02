@@ -56,3 +56,9 @@
 - `jobs.submitted_at timestamptz`(null 허용): `uploading → queued` 때 트리거가 채움. 대기열 시간 초과 기준. 웹은 읽기만.
 - `lavcca_create_job(p_id, p_user_id, p_input_key, p_input_name, p_include_copyright, p_daily_limit) → boolean`: 사용자별 잠금 아래 KST 일일 한도 확인 + INSERT. 실행은 service_role 만(PUBLIC·anon·authenticated 없음), SECURITY INVOKER.
 - 검증: `tests/0005_verify.sql`, `tests/0005_test.sql`. 오류 코드 추가: 22023(한도 인자 잘못됨).
+
+## 6. 0006 초안(미적용) — 실행 시도 식별자
+
+- `jobs.attempt_id uuid`(null 허용): dispatcher 가 잡을 때마다 새 값. 워커·task_stopped 는 `id + status=running + attempt_id` 조건으로만 쓴다.
+- 권한·정책 변화 없음(service_role 테이블 UPDATE, authenticated 테이블 SELECT — 자기 작업의 값을 읽기만, anon 없음).
+- 검증: `tests/0006_verify.sql`, `tests/0006_test.sql`. 설계·순서: `docs/AWS_BACKEND_CONTRACTS.md` "실행 시도 소유권·결과 격리".

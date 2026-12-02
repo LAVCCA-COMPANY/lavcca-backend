@@ -12,6 +12,8 @@ import re
 
 VERSION = 1
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")   # \Z: $ 는 끝 줄바꿈("id\n")을 통과시킨다
+# 실행 시도 식별자(jobs.attempt_id, 0006) — dispatcher 가 잡을 때마다 새 uuid4. 메시지에는 넣지 않는다(재전달이 같은 시도가 되지 않게)
+ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _FIELDS = {"v", "job_id", "input_key", "include_copyright", "defers"}
 
 

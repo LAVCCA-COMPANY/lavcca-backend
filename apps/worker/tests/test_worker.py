@@ -453,27 +453,24 @@ def test_timeout_arg(tmp_path, monkeypatch):
 
 
 def test_worker_attempt_patch_requires_matching_running_generation():
-    from urllib.parse import quote
-    stamp = "2026-12-02T05:38:10.123456+00:00"
     sess = FakeSession(content_range="0-0/1")
     st = worker.JobStatus("https://x.supabase.co", "sb_secret_TEST", session=sess)
-    assert st.update("j1", claim_started_at=stamp, status="ok") is True
+    assert st.update("j1", attempt_id="0b7f2a3e-1111-4c1a-9d2e-00000000000a", status="ok") is True
     method, url, body, _ = sess.calls[0]
-    assert method == "PATCH" and "status=eq.running" in url
-    assert "started_at=eq." + quote(stamp, safe="") in url
-    assert body["status"] == "ok"
+    assert method == "PATCH" and url.endswith("jobs?id=eq.j1&status=eq.running&attempt_id=eq.0b7f2a3e-1111-4c1a-9d2e-00000000000a")
+    assert body == {"status": "ok"}
 
 
 def test_worker_stale_attempt_fails_closed(capsys):
     sess = FakeSession(content_range="*/0")
     st = worker.JobStatus("https://x.supabase.co", "sb_secret_TEST", session=sess)
-    assert st.update("j1", claim_started_at="2026-12-02T05:38:10+00:00", status="ok") is False
+    assert st.update("j1", attempt_id="0b7f2a3e-1111-4c1a-9d2e-00000000000a", status="ok") is False
     assert st.error_count() == 1
     assert "실행 세대 불일치" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("claim,has_status", [
-    (None, True), ("2026-12-02T05:50:00+00:00", False),
+    (None, True), ("0b7f2a3e-1111-4c1a-9d2e-00000000000a", False),
 ])
 def test_cloud_worker_requires_claim_and_supabase(monkeypatch, tmp_path, claim, has_status):
     # 분석 엔진을 import하기 전에 fail-closed.
@@ -484,6 +481,6 @@ def test_cloud_worker_requires_claim_and_supabase(monkeypatch, tmp_path, claim, 
                         "sb_secret_TEST" if has_status else "", session=FakeSession())))
     args = ["--job-id", "j1", "--input", video, "--output-dir", str(out)]
     if claim:
-        args.extend(["--claim-started-at", claim])
+        args.extend(["--attempt-id", claim])
     assert worker.main(args) == 1
     assert not (out / "job_result.json").exists()

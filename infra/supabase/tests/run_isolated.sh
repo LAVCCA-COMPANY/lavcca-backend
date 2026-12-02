@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_isolated.sh — 마이그레이션 0001~0005 를 일회용 Supabase Postgres 컨테이너에서 검증한다(원격 DB 접속 없음).
+# run_isolated.sh — 마이그레이션 0001~0006 을 일회용 Supabase Postgres 컨테이너에서 검증한다(원격 DB 접속 없음).
 #
 #   bash infra/supabase/tests/run_isolated.sh            # Docker 필요. 이미지: supabase/postgres (Supabase 와 같은 역할·auth 스키마)
 #   PG_IMAGE=supabase/postgres:<tag> bash ...           # 다른 버전으로
@@ -178,6 +178,25 @@ check "0005 되돌리기 뒤 checksum 동일" same "$(checksum "$A")" "$C2"
 check "0005 재적용" mig "$A" migrations/0005_jobs_daily_limit_submitted_at.sql
 check "0005 재적용 스키마 = 첫 적용" same_schema "$(schema "$A")" "$D4"
 
+# ── 5c. 0006: 실행 시도 식별자 ────────────────────────────────────────────
+D5="$(schema "$A")"
+C3="$(checksum "$A")"
+check "0006 적용(기존 데이터 있는 상태)" mig "$A" migrations/0006_jobs_attempt_id.sql
+D6="$(schema "$A")"
+check "0006 재실행 거부" expect_fail mig "$A" migrations/0006_jobs_attempt_id.sql
+check "0006 데이터 보존: 기존 checksum 동일" same "$(checksum "$A")" "$C3"
+check "0006_verify 전부 ok" all_ok "$A" tests/0006_verify.sql
+check "0006_test PASS(시도 소유권 조건부 갱신·권한)" test_pass "$A" tests/0006_test.sql
+check "회귀: 0005_verify 전부 ok" all_ok "$A" tests/0005_verify.sql
+check "회귀: 0005_test PASS" test_pass "$A" tests/0005_test.sql
+check "회귀: 0001_jobs_verify 8/8" all_ok "$A" tests/0001_jobs_verify.sql
+check "회귀: 0001_jobs_rls_test PASS" rls_pass "$A" tests/0001_jobs_rls_test.sql
+check "0006 되돌리기 적용" mig "$A" rollback/0006_jobs_attempt_id_down.sql
+check "0006 되돌리기 뒤 스키마 = 0006 전" same_schema "$(schema "$A")" "$D5"
+check "0006 되돌리기 뒤 checksum 동일" same "$(checksum "$A")" "$C3"
+check "0006 재적용" mig "$A" migrations/0006_jobs_attempt_id.sql
+check "0006 재적용 스키마 = 첫 적용" same_schema "$(schema "$A")" "$D6"
+
 # ── 6. 백업 → 새 DB 복원 ─────────────────────────────────────────────
 sql "$A" postgres < "$HERE/0003_0004_rls_test.sql" >/dev/null   # (ROLLBACK 이라 남는 것 없음)
 sql "$A" postgres -c "insert into public.dataset_versions (dataset_family, version, manifest_uri, manifest_sha256) values ('casedb', '2026.11.0', 's3://bkt/m', repeat('a', 64))" >/dev/null
@@ -204,6 +223,8 @@ check "복원: 0001_jobs_rls_test PASS" rls_pass "$B" tests/0001_jobs_rls_test.s
 check "복원: 0003_0004_rls_test PASS" rls_pass "$B" tests/0003_0004_rls_test.sql
 check "복원: 0005_verify 전부 ok(함수 실행 권한 포함)" all_ok "$B" tests/0005_verify.sql
 check "복원: 0005_test PASS" test_pass "$B" tests/0005_test.sql
+check "복원: 0006_verify 전부 ok" all_ok "$B" tests/0006_verify.sql
+check "복원: 0006_test PASS" test_pass "$B" tests/0006_test.sql
 
 echo "결과: PASS $pass / FAIL $fail / SKIP 0"
 [ "$fail" -eq 0 ]

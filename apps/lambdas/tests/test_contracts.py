@@ -229,11 +229,11 @@ def test_all_transitions_are_in_contract(env, monkeypatch):
     dispatcher.dispatch(_sqs_event(MSG))
     seen |= _transitions(sb)
     # task_stopped
-    stamp = "2026-12-02T05:00:00+00:00"
-    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "started_at": stamp}})
+    stamp = "0b7f2a3e-1111-4c1a-9d2e-00000000000a"
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": stamp}})
     dispatcher._clients = {"supa": sb}
     dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
-        {"name": "worker", "command": ["--job-id", "j1", "--claim-started-at", stamp]}]}, "containers": [{"name": "worker", "exitCode": 137}]}})
+        {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", stamp]}]}, "containers": [{"name": "worker", "exitCode": 137}]}})
     seen |= _transitions(sb)
     assert seen <= ALLOWED, seen - ALLOWED
     assert seen == ALLOWED   # 표의 전이는 전부 실제로 일어난다(죽은 규칙 없음)

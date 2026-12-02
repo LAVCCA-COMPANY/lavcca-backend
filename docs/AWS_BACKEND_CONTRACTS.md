@@ -69,10 +69,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 주체 | 이전 → 다음 |
 |---|---|
 | api | uploading→queued, queued→uploading(큐 실패) |
-| dispatcher | queued→running(잡기), running→queued(RunTask 실패), running→failed(마지막 수신 실패), queued→retry_later(지연 한도) |
-| task_stopped | **현재 실행의** running→failed(종료 이벤트의 세대 토큰이 jobs.started_at과 같을 때만) |
+| dispatcher | queued→running(잡기, 새 `attempt_id`), running→queued(RunTask 확실한 실패), running→failed(마지막 수신 실패) — 둘 다 자기가 잡은 시도일 때만, queued→retry_later(지연 한도) |
+| task_stopped | **현재 시도의** running→failed(이벤트 커맨드의 `--attempt-id` = `jobs.attempt_id` 일 때만, 없거나 형식이 틀리면 무시) |
 | reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
-| 워커 | running→ok·partial·failed·retry_later(무조건 갱신, 끝난 뒤 task_stopped 는 바꾸지 않음) |
+| 워커 | **현재 시도의** running→ok·partial·failed·retry_later(`id + status=running + attempt_id` 조건, 0행이면 소유권 잃음 → 공개 안 함·0 아닌 종료). 로컬 수동 실행(시도 없음)만 조건 없이 |
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.
@@ -174,16 +174,48 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 
 `docs/AWS_DEPLOY_PLAN.md`(스택 3개 순서, 예상 Change Set, 비용, rollback, 승인 범위).
 
+## 실행 시도 소유권·결과 격리 (Issue #53, PR #54, 2026-12-02)
 
-## Draft Issue #53 — Worker 실행 세대 상태 변경 가드 (2026-12-02)
+**상태: 코드·테스트 완료 / 0006 미적용 / 실환경 미검증.** 기준 main `e488692`.
 
-**상태: 개발 Draft / 실환경 미검증.** ECS Dispatcher는 `queued→running` 클레임 시 `started_at`을 마이크로초 ISO8601로 기록하며 동일한 값을 Worker 커맨드 `--claim-started-at`으로 전달한다. Worker는 시작·중간·최종 PostgREST PATCH를 `id + status=running + started_at=claim` 조건으로 실행한다. 응답에 수정 행 0건 또는 행 수 확인 불가이면 실패를 기록하고 시작/출력 업로드 전에는 실행을 중단한다.
+### 설계
+- 식별자: `jobs.attempt_id uuid`(마이그레이션 0006 초안). dispatcher 가 `queued→running` 으로 잡을 때마다 새 uuid4.
+  `started_at` 은 시각으로만 쓴다 — 시계에 의존하고 다른 기록자가 바꿀 수 있으며(0006 전 워커 이미지는 시작 때 덮어씀) S3 키로 쓰기 어렵다.
+- 같은 값이 흐르는 곳: dispatcher(DB 잡기) → ECS RunTask 커맨드 `--attempt-id` → 워커(모든 PATCH 조건) → Supabase(`jobs.attempt_id`)
+  → EventBridge STOPPED 이벤트(같은 커맨드) → task_stopped(조건). SQS 메시지에는 넣지 않는다(재전달이 같은 시도가 되면 안 됨).
+- 쓰기 조건: 워커 시작·업로드 전 확인·최종 기록, task_stopped, dispatcher 되돌림 모두 `id + status=eq.running + attempt_id=eq.<시도>`.
+  0행 = 소유권 잃음(또는 끝남). 워커는 시작 전이면 분석 안 함, 업로드 전이면 업로드 안 함, 최종이면 공개 안 함 — 모두 종료 코드 1.
+- S3: `ai-output/{job_id}/attempts/{attempt_id}/`(워커는 `--output-s3` 가 자기 작업·시도 폴더가 아니면 시작하지 않음).
+  결과 공개 = 최종 기록에서 `report_prefix` 를 그 폴더로 쓰는 것(현재 시도만 성공). 늦게 도착한 이전 시도의 파일은 자기 폴더에만 남는다.
+- 다운로드 API: `report_prefix` 폴더의 `report.pdf`·`report.md` 만. 이 작업의 폴더(`ai-output/{id}/`) 또는 그 아래 `attempts/<uuid>/` 가 아니면 500(링크 안 만듦).
+  `report_prefix` 가 없거나 예전 폴더인 작업은 예전처럼 `ai-output/{id}/`. API 권한(`ai-output/*`)·워커 권한(`ai-output/*` PutObject) 변경 없음.
+- 최종 기록 실패: 일시 오류(HTTP 오류·예외)는 3번까지(사이 2·4초) 시도. 끝내 못 쓰면 종료 코드 1 → task_stopped 가 같은 시도를 failed 로.
+  업로드된 파일은 그 시도 폴더에 남지만 공개되지 않는다(`_internal/job_result.json` 의 `status_write_errors` 로 추적).
 
-`task_stopped`도 EventBridge의 커맨드에 포함된 `--claim-started-at`이 현재 `jobs.started_at`과 같고 상태가 `running`일 때만 실패 전이를 허용한다. 세대 토큰 없는 이벤트는 fail-closed. 이전 런의 지연된 종료 이벤트나 완료 작업은 건드리지 않는다.
+### 재현한 결함(PR #54 의 `started_at` 방식, 수정 전 실패 → 수정 후 통과)
+| # | 상황 | 수정 전 결과 |
+|---|---|---|
+| R1 | 이전 시도 A 가 업로드 전 확인을 통과한 뒤 업로드가 늦어지는 사이 새 시도 B 가 잡고 끝내 `ok` 공개 → A 의 업로드가 같은 `ai-output/{id}/` 에 도착 | DB 는 B 의 `ok` 인데 고객이 받는 `report.pdf` 는 **A 의 것** |
+| R2 | 업로드 뒤 최종 PATCH 가 503 한 번 | 다시 시도 없음 → 작업이 `running` 에 고착(reconcile 이 재투입해 다시 분석) |
+| R3 | 최종 PATCH 가 계속 실패 | 워커가 **0(성공)** 으로 끝남 → task_stopped 가 손대지 않아 고착 |
+| — | `--output-s3` 가 다른 작업·다른 시도 폴더 | 검사 없음(이제 시작 거부) |
 
-**미해결 사항과 배포 게이트:**
-- `started_at`은 본래 세대 식별 전용 UUID가 아니므로 엄밀한 단조/유일성 보장은 없다. 마이크로초 기반 충돌 가능성 및 레거시 Worker 호환성을 별도 검토할 것.
-- 실제 DB의 timestamptz 필터·Content-Range와 ECS EventBridge 커맨드 전달 형태를 검증해야 한다.
-- 분석 후 S3 업로드 직전에 재검증하더라도 검사와 S3 업로드 사이에 경쟁이 가능하다. **전용 attempt별 출력 S3 경로 또는 서버 측 업로드 권한 검증이 필요**하다.
-- 배포 전 기존 실행 태스크가 없는지 확인하고, Dispatcher/Worker 이미지·EventBridge 핸들러를 호환되는 순서로 배포해야 한다.
-- 본 변경은 AWS 배포/ECS 실행/Supabase DDL·DML을 수행하지 않는다.
+검증했지만 결함이 아니었던 것: `started_at` 은 실제 흐름에서 같은 작업의 두 시도가 같은 값을 갖지 않는다(잡기 사이에 최소 재전달·재조정 간격).
+마이크로초 ISO 문자열은 PostgREST 에서 값으로 비교돼 정밀도·`+` 인코딩 문제는 없었다. 그래도 S3 경로·시계 독립성 때문에 uuid 로 바꿨다.
+
+### 테스트
+- 워커 `apps/worker/tests/test_attempt_isolation.py`: 가짜 DB 가 PostgREST 필터를 실제로 적용, 가짜 S3 에 두 시도를 엇갈려 실행(늦은 업로드, 새 시도 정상 완료, 업로드 중 재시도, 오래된 시도의 최종 기록, 업로드 후 DB 실패 1회·계속).
+- Lambda `test_worker_attempt_guard.py`(지연된 STOPPED 가 재투입 뒤 새 시도를 못 바꿈, 형식 틀린 시도 무시, 끝난 작업·중복 이벤트, 되돌림은 자기 시도만), `test_result_isolation.py`(다운로드 경로 검증·예전 구조 호환).
+- DB `infra/supabase/tests/0006_verify.sql`·`0006_test.sql` + `run_isolated.sh`(적용·재실행 거부·데이터 보존·되돌리기·재적용·복원).
+
+### 배포 전제·순서(승인 필요)
+1. dev 백업 → 0006 적용 → `0006_verify`·`0006_test` → 회귀(0001·0005).
+2. 새 코드로 띄운 태스크·0006 전 코드로 띄운 태스크가 섞이지 않게: 실행 중 태스크 0 확인 → dispatcher·task_stopped Lambda + 워커 이미지(같은 커밋) 배포.
+   0006 전에 새 dispatcher 를 배포하면 잡기 PATCH 가 실패(없는 컬럼)한다. 이전 워커 이미지로 새 dispatcher 를 쓰면 `--attempt-id` 를 몰라 시작 실패.
+3. 되돌리기: 코드 먼저, 그다음 `rollback/0006_jobs_attempt_id_down.sql`.
+
+### 남은 위험
+- `job_steps` INSERT 는 시도 조건이 없다(업로드 전 확인 뒤라 대부분 현재 시도지만, 그 사이 밀려나면 이전 시도의 단계 기록이 섞일 수 있음 — 사이징용 내부 데이터).
+- 0006 전 워커 이미지·수동 실행은 조건 없이 쓴다 — 배포 순서로만 막는다(DB 트리거로 끝난 상태 변경을 막는 안은 운영 수정까지 막아 넣지 않음).
+- 공개되지 않은 시도 폴더는 지워지지 않는다(수명 주기 규칙 없음 — 비용 작음, 정리 정책은 PM 결정).
+- 실제 ECS 이벤트의 `overrides.containerOverrides[].command` 전달, PostgREST uuid 필터·Content-Range, S3 IAM 은 **실환경 미검증**.
