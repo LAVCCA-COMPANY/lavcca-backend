@@ -159,7 +159,7 @@ def test_defer_send_failure_goes_to_dlq_and_job_fails_later(world, monkeypatch):
 def test_requeue_plus_original_redelivery_runs_once(world, monkeypatch):
     world.submit("j1")
     real = dispatcher.run_worker
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, claim_started_at=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
     with pytest.raises(SystemExit):
         world.poll()                     # 잡은 뒤 죽음: 원래 메시지는 지워지지 않음
     monkeypatch.setattr(dispatcher, "run_worker", real)
