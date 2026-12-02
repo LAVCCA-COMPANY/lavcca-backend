@@ -514,7 +514,7 @@ def _main(args, deadline: Deadline) -> int:
     status = JobStatus.from_env()
     if not status.enabled:
         print("ℹ️ Supabase 상태 기록 꺼짐 → job_result.json status_write_errors=null")
-    if status.enabled and args.input.startswith("s3://") and not args.claim_started_at:
+    if status.enabled and isinstance(args.input, str) and args.input.startswith("s3://") and not args.claim_started_at:
         print("⚠️ ECS 작업 실행 세대 토큰 없음 — 상태 변경 금지")
         return 1
     if not status.update(args.job_id, claim_started_at=args.claim_started_at, status="running") and status.enabled:
