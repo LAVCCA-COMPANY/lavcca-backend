@@ -190,7 +190,7 @@ def test_duplicate_delivery_runs_one_task(world):
 def test_crash_after_claim_is_reconciled(world, monkeypatch):
     world.submit("j1")
     real = dispatcher.run_worker
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, claim_started_at=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
     with pytest.raises(SystemExit):
         world.poll()
     assert world.db.jobs["j1"]["status"] == "running" and world.ecs.started == 0   # 잡혔지만 태스크 없음
@@ -209,7 +209,7 @@ def test_crash_after_claim_is_reconciled(world, monkeypatch):
 
 def test_second_stall_fails_instead_of_looping(world, monkeypatch):
     world.submit("j1")
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg: (_ for _ in ()).throw(SystemExit("죽음")))
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, claim_started_at=None: (_ for _ in ()).throw(SystemExit("죽음")))
     for _ in range(2):   # 두 번 연속 잡은 뒤 죽음
         with pytest.raises(SystemExit):
             _drain(world, rounds=1)

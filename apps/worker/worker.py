@@ -217,16 +217,24 @@ class JobStatus:
             return None
         return r
 
-    def update(self, job_id: str, **fields):
+    def update(self, job_id: str, claim_started_at: str | None = None, **fields):
+        # ECS 실행은 dispatcher가 설정한 started_at 세대에만 쓰기 권한이 있다.
+        # PostgREST timestamptz 값의 '+'가 쿼리의 공백으로 해석되지 않게 인코딩한다.
         path = f"jobs?id=eq.{job_id}"
+        if claim_started_at:
+            from urllib.parse import quote
+            path += "&status=eq.running&started_at=eq." + quote(claim_started_at, safe="")
         r = self._call("PATCH", path, fields, prefer="return=minimal, count=exact")
         if r is None:
-            return
+            return False
         n = affected_rows(r.headers.get("Content-Range"))
         if n == 0:
-            self._fail("PATCH", path, "jobs 행 없음(0행 갱신) — 작업이 API 로 만들어졌는지 확인")
-        elif n is None:
-            print(f"⚠️ PATCH {path}: Content-Range 없음 → 갱신 행 수 확인 불가")
+            self._fail("PATCH", path, "실행 세대 불일치 또는 갱신 대상 0행")
+            return False
+        if n is None:
+            self._fail("PATCH", path, "갱신 행 수 확인 불가")
+            return False
+        return n == 1
 
     def add_steps(self, job_id: str, steps: list):
         if steps:
@@ -379,6 +387,7 @@ def parse_args(argv=None):
     p.add_argument("--output-dir", required=True, help="결과를 쓸 폴더(없으면 만든다)")
     p.add_argument("--output-s3", help="끝난 뒤 결과 폴더를 올릴 s3://버킷/접두사/")
     p.add_argument("--no-copyright", action="store_true", help="저작권 분석 생략")
+    p.add_argument("--claim-started-at", help="Dispatcher가 부여한 실행 세대 시각(UTC ISO8601)")
     p.add_argument("--timeout-sec", type=int, default=int(os.getenv("WORKER_TIMEOUT_SEC", "3600")),
                    help="작업 전체 제한 시간(초, 0=끔). 기본 env WORKER_TIMEOUT_SEC 또는 3600")
     a = p.parse_args(argv)
@@ -505,7 +514,13 @@ def _main(args, deadline: Deadline) -> int:
     status = JobStatus.from_env()
     if not status.enabled:
         print("ℹ️ Supabase 상태 기록 꺼짐 → job_result.json status_write_errors=null")
-    status.update(args.job_id, status="running", started_at=_now())
+    if isinstance(args.input, str) and args.input.startswith("s3://"):
+        if not status.enabled or not args.claim_started_at:
+            print("⚠️ ECS 실행에 Supabase 상태 기록과 실행 세대 토큰이 필요함 — 실행 거부")
+            return 1
+    if not status.update(args.job_id, claim_started_at=args.claim_started_at, status="running") and status.enabled and args.claim_started_at:
+        print("⚠️ 시작 실행 세대가 일치하지 않아 분석을 중단함")
+        return 1
 
     secrets_dir = Path(tempfile.mkdtemp(prefix="natam_sec_"))   # 결과 폴더(S3 업로드 대상) 밖
     try:
@@ -522,6 +537,11 @@ def _main(args, deadline: Deadline) -> int:
     def _write():
         path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    # 오랜 실행이 재투입된 최신 작업의 S3 결과를 덮어쓰지 못하게 업로드 직전 확인한다.
+    if status.enabled and args.claim_started_at and not status.update(
+            args.job_id, claim_started_at=args.claim_started_at, status="running"):
+        print("⚠️ 결과 업로드 전 실행 세대 불일치 — 업로드 생략")
+        return 1
     status.add_steps(args.job_id, result["steps"])
     result["status_write_errors"] = status.error_count()
     _write()
@@ -538,7 +558,8 @@ def _main(args, deadline: Deadline) -> int:
 
     # 최종 상태는 업로드 뒤에 쓴다(웹은 ok 를 보고 파일을 받는다). 여기서 실패하면 job_result.json 만 다시 올린다
     before = status.errors
-    status.update(args.job_id, status=result["status"], finished_at=result["finished_at"],
+    status.update(args.job_id, claim_started_at=args.claim_started_at,
+                  status=result["status"], finished_at=result["finished_at"],
                   error=result.get("error"),
                   report_prefix=result["outputs"].get("s3_prefix"),
                   llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))

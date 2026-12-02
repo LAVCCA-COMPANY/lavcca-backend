@@ -70,7 +70,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|
 | api | uploading→queued, queued→uploading(큐 실패) |
 | dispatcher | queued→running(잡기), running→queued(RunTask 실패), running→failed(마지막 수신 실패), queued→retry_later(지연 한도) |
-| task_stopped | queued,running→failed(워커가 상태를 못 남기고 죽음) |
+| task_stopped | **현재 실행의** running→failed(종료 이벤트의 세대 토큰이 jobs.started_at과 같을 때만) |
 | reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | running→ok·partial·failed·retry_later(무조건 갱신, 끝난 뒤 task_stopped 는 바꾸지 않음) |
 
@@ -173,3 +173,17 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 ## 배포 계획
 
 `docs/AWS_DEPLOY_PLAN.md`(스택 3개 순서, 예상 Change Set, 비용, rollback, 승인 범위).
+
+
+## Draft Issue #53 — Worker 실행 세대 상태 변경 가드 (2026-12-02)
+
+**상태: 개발 Draft / 실환경 미검증.** ECS Dispatcher는 `queued→running` 클레임 시 `started_at`을 마이크로초 ISO8601로 기록하며 동일한 값을 Worker 커맨드 `--claim-started-at`으로 전달한다. Worker는 시작·중간·최종 PostgREST PATCH를 `id + status=running + started_at=claim` 조건으로 실행한다. 응답에 수정 행 0건 또는 행 수 확인 불가이면 실패를 기록하고 시작/출력 업로드 전에는 실행을 중단한다.
+
+`task_stopped`도 EventBridge의 커맨드에 포함된 `--claim-started-at`이 현재 `jobs.started_at`과 같고 상태가 `running`일 때만 실패 전이를 허용한다. 세대 토큰 없는 이벤트는 fail-closed. 이전 런의 지연된 종료 이벤트나 완료 작업은 건드리지 않는다.
+
+**미해결 사항과 배포 게이트:**
+- `started_at`은 본래 세대 식별 전용 UUID가 아니므로 엄밀한 단조/유일성 보장은 없다. 마이크로초 기반 충돌 가능성 및 레거시 Worker 호환성을 별도 검토할 것.
+- 실제 DB의 timestamptz 필터·Content-Range와 ECS EventBridge 커맨드 전달 형태를 검증해야 한다.
+- 분석 후 S3 업로드 직전에 재검증하더라도 검사와 S3 업로드 사이에 경쟁이 가능하다. **전용 attempt별 출력 S3 경로 또는 서버 측 업로드 권한 검증이 필요**하다.
+- 배포 전 기존 실행 태스크가 없는지 확인하고, Dispatcher/Worker 이미지·EventBridge 핸들러를 호환되는 순서로 배포해야 한다.
+- 본 변경은 AWS 배포/ECS 실행/Supabase DDL·DML을 수행하지 않는다.
