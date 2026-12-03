@@ -292,7 +292,7 @@ Fargate 는 이미지를 캐시하지 않아 작업마다 약 5GB 를 ECR 에서
 계획: docs `s3-audit-trail-plan.md`. 이 저장소에는 0단계(템플릿 원본 확보)만 있다. 1~3단계(IMPORT → 버전 관리 → datalake 쓰기 데이터 이벤트)는 **PM 의 단계별 별도 승인** 후 Change Set 으로 실행한다.
 
 - `lavcca-audit-cloudtrail.yaml`: 지금까지 어느 저장소에도 없던 배포 템플릿. 이후 변경은 이 파일의 diff 로 리뷰한다.
-- `lavcca-datalake-dev.yaml`: 라이브 버킷 설정(SSE-S3·퍼블릭 차단 4개·BucketOwnerEnforced·미완료 멀티파트 7일)을 그대로 옮긴 IMPORT 용. `DeletionPolicy: Retain`. 라이브의 SSE-C 차단 설정을 CloudFormation 이 표현하는지 1단계 전에 확인한다(표현 못 하면 `BucketEncryption` 을 바꾸는 업데이트 금지).
+- `lavcca-datalake-dev.yaml`: 라이브 버킷 설정(SSE-S3·퍼블릭 차단 4개·BucketOwnerEnforced·미완료 멀티파트 7일)을 그대로 옮긴 IMPORT 용. `DeletionPolicy: Retain`. 라이브의 SSE-C 차단은 `BlockedEncryptionTypes: [SSE-C]` 로 템플릿에 넣었다(2026-12-04, CloudFormation 레지스트리 스키마·공식 문서 확인). IMPORT 는 템플릿과 실제 설정이 같은지 검사하지 않으므로, 빠뜨리면 이후 업데이트에서 차단이 풀릴 수 있다. `Outputs` 는 IMPORT 문서에 언급이 없어 빼 두고 IMPORT 후 일반 업데이트로 추가한다.
 
 ```
 # 1단계 (승인 후에만) — Change Set 생성 → 검토 → 실행 → drift 확인
