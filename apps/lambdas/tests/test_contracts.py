@@ -366,6 +366,11 @@ def test_api_stack_queue_and_dispatcher_settings():
     assert "ReservedConcurrentExecutions: 1" in disp
     mapping = _block(t, "DispatcherQueueMapping", "TaskStoppedFunction")
     assert "BatchSize: 1" in mapping and "ReportBatchItemFailures" in mapping
+    # 매핑은 꺼진 채 만들어지고, 켜는 것은 파라미터를 바꾸는 별도 change set 뿐
+    assert "Enabled: !If [QueueMappingOn, true, false]" in mapping
+    assert re.search(r'QueueMappingEnabled:\s*\n\s*Type: String\s*\n\s*Default: "false"\s*\n\s*AllowedValues: \["true", "false"\]', t)
+    assert 'QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]' in t
+    assert re.search(r"MaxRunning:\s*\n\s*Type: Number\s*\n\s*Default: 1\n", t)
     allowed = re.search(r"MaxRunning:[\s\S]*?AllowedValues:\s*\[([^\]]*)\]", t).group(1)
     assert [int(x) for x in allowed.split(",")] == list(range(1, dispatcher.MAX_RUNNING_CAP + 1))
     assert "TASK_DEFINITION: !Ref TaskDefinitionFamily" in disp        # revision 이 아니라 family(digest 교체에 안 깨짐)
