@@ -13,7 +13,9 @@ S4·S5 대상 이미지가 `90ea025` 에서 `89f1c3c`(#59, ai 엔진 `645bcb3` �
 | S3 | 완료 | `46787525382`·`46921140478`(`eabe414`, 구 엔진) 취소 |
 | S4 | 완료 12-03 | 실행 `47045624477`(`89f1c3c`), smoke ok, Trivy fixable CRITICAL 0, staging `lavcca-worker-staging:89f1c3ceea4cdc341c9159ff110f1e94a1cebc0a` |
 | S5 | 완료 12-03 08:57Z | PromoterRole + `crane copy`(crane v0.22.1) → 운영 `lavcca-worker:89f1c3ceea4cdc341c9159ff110f1e94a1cebc0a`, digest `sha256:addf0b63de23e9b0cbf882af0489f74e37ba55f643cfd05abf3d65bf76ea010e` == staging. ECR 스캔 COMPLETE: CRITICAL 1(CVE-2026-52490 tiff, 도달 불가) · HIGH 19 · MEDIUM 26 · LOW 3 · UNDEFINED 1(CVE-2026-120666 openssl AES-SIV, 미사용) — `90ea025` 와 CVE 목록 동일 |
-| S6 | change set 생성 12-03 | `cs-1b-digest-addf0b63-20261203`(main 템플릿, `ImageDigest` 만 추가) — 실행은 PM 승인 대기 |
+| S6 | 완료 12-03 14:25:56Z | `cs-1b-digest-addf0b63-20261203`(main 템플릿, `ImageDigest` 만 추가) 실행 → `UPDATE_COMPLETE`. 태스크 정의 `lavcca-worker:2`(`:1` INACTIVE): image `lavcca-worker@sha256:addf0b63de23e9b0cbf882af0489f74e37ba55f643cfd05abf3d65bf76ea010e`, stopTimeout 120, `WORKER_TIMEOUT_SEC` 3600, secrets 5개(이름만), 4096/16384/40 GiB, 역할 변경 없음. 클러스터 `FARGATE,FARGATE_SPOT`. 드리프트 IN_SYNC 11/11, 태스크 0. 사전 백업 `~/lavcca-work/proposals/cs1b-backup-20261203/`(`SHA256SUMS`, 배포본 `7015981f…`) |
+| S8 | 완료 | #57 병합으로 저장소 템플릿 = 배포본(#44 커밋 전부 main 에 포함), S6 후 드리프트 IN_SYNC |
+| S7 | 대기 | 사전 감사 완료(12-03), 배포는 PM 승인 대기 |
 | S1 | 대기 | Google 키 교체 |
 
 ## 0. 지켜야 할 불변식 (모든 단계에서 확인)
@@ -31,7 +33,7 @@ S4·S5 대상 이미지가 `90ea025` 에서 `89f1c3c`(#59, ai 엔진 `645bcb3` �
 S1 Google 키 교체 ─┐
                    ├─► S2 워커 시크릿(한 번의 편집으로 S1·S2) ─────────────┐
 S3 구 실행 취소 ─► S4 main 이미지 빌드·staging ─► S5 운영 승격 ─► S6 CS-1b ─┤
-S7 아티팩트·API 스택 + Lambda 시크릿 (S6 과 독립, 단 S6 전에는 작업 제출 금지) ─┴─► S8 #57 병합 ─► S9 유료 E2E
+S7 아티팩트·API 스택 + Lambda 시크릿 (S6 과 독립, 단 S6 전에는 작업 제출 금지) ─┴─► S8 템플릿 = 배포본 확인 ─► S9 유료 E2E
 ```
 
 ## 2. 단계별 기준
@@ -40,12 +42,12 @@ S7 아티팩트·API 스택 + Lambda 시크릿 (S6 과 독립, 단 S6 전에는 
 |---|---|---|---|---|
 | S1 | 노출된 Google 키 교체(§4) | **키 폐기·시크릿 변경**(PM, Google Cloud·AWS 콘솔) | 새 키 API 제한·할당량 설정, 노출 키 **삭제** 기록(끝 4자리·시각), 워커 시크릿에 새 값 | 새 키 삭제 후 다시 발급(폐기한 키는 복구 안 함) |
 | S2 | `lavcca/dev/worker` 에 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY` 추가(§3) | **시크릿 변경**(PM, 콘솔) | §3 검증 전부 | 콘솔에서 이전 버전(`AWSPREVIOUS`)으로 |
-| S3 | 실행 `46787525382`(`15d86fc`, #54 전 코드) **취소** — 승인 금지 | **워크플로 취소**(PM 또는 지시) | 상태 `completed/cancelled`, ECR 푸시 없음 → `46828231621`(`90ea025`) 이 `waiting` 으로 바뀜 | 해당 없음 |
-| S4 | `46828231621` 빌드 → `lavcca-dev` 승인 → staging 푸시 | **GitHub Environment 승인**(PM) | build·smoke·Trivy(fixable CRITICAL 0) 통과, staging 태그 = `90ea025…`, 단일 매니페스트, ECR 스캔 COMPLETE(스캔 대기 재시도 #49), 취약점 재판정 기록 | 승격 안 함(IMMUTABLE — 태그만 남음) |
+| S3 | 실행 `46787525382`(`15d86fc`, #54 전 코드) **취소** — 승인 금지 | **워크플로 취소**(PM 또는 지시) | 상태 `completed/cancelled`, ECR 푸시 없음(이후 대상 실행은 `47045624477` — 진행 현황) | 해당 없음 |
+| S4 | `47045624477` 빌드 → `lavcca-dev` 승인 → staging 푸시 | **GitHub Environment 승인**(PM) | build·smoke·Trivy(fixable CRITICAL 0) 통과, staging 태그 = `89f1c3c…`, 단일 매니페스트, ECR 스캔 COMPLETE(스캔 대기 재시도 #49), 취약점 재판정 기록 | 승격 안 함(IMMUTABLE — 태그만 남음) |
 | S5 | PromoterRole 로 운영 `lavcca-worker:89f1c3c…` 승격(digest `sha256:addf0b63…`) | **이미지 승격**(PM) | 운영 digest == staging digest | 사용 안 함 |
 | S6 | CS-1b: main 템플릿(#57 병합으로 #44 내용 포함) + `ImageDigest=sha256:addf0b63…` change set 생성 → 확인 → 실행 | **change set 생성·실행**(PM, 각각) | describe = `[Modify, WorkerTaskDefinition, True]`·`[Modify, WorkerCluster, False]` 만. 사후 `describe-task-definition`: image `…@sha256:<digest>`, stopTimeout 120, secrets 이름 5개, `WORKER_TIMEOUT_SEC`=3600, environment 에 `KEY|SECRET|TOKEN` 이름 없음 | 직전 배포 템플릿(CS-1b 전 `get-template`)으로 change set — 새 revision 이 `:bootstrap` 태그로 돌아간다 |
-| S7 | 아티팩트 스택 → `lambdas/89f1c3c….zip`(이미지와 같은 커밋 이상) 업로드 → API 스택(`MaxRunning=1`) → `lavcca/dev/lambda` 값(§3 같은 방식, Lambda 전용 secret 키 + publishable 키) → 무료 스모크 | **스택 배포·Lambda 코드 배포·시크릿 변경**(PM) | change set Add 28·Modify/Remove 0. 토큰 없이 `POST /jobs` 401, 없는 경로 404, reconciler `{"requeued": 0, ...}`, 큐·DLQ 0 | 진행 중 작업 0 확인 → `delete-stack` |
-| S8 | PR #57 병합(저장소 템플릿 = 배포본) → 드리프트 탐지 | **PR 병합**(PM) | CI 통과, 드리프트 IN_SYNC | — |
+| S7 | 아티팩트 스택 → `lambdas/89f1c3ceea4cdc341c9159ff110f1e94a1cebc0a.zip`(이미지와 같은 커밋. `apps/lambdas` 는 `89f1c3c`..main 차이 없음) 업로드 → API 스택(`MaxRunning=1`, `SubnetIds`=기본 VPC 4개, `WorkerSecurityGroupId`=`sg-02f680786a4ccb833`) → `lavcca/dev/lambda` 값(§3 같은 방식, Lambda 전용 secret 키 + publishable 키) → 무료 스모크 | **스택 배포·Lambda 코드 배포·시크릿 변경**(PM) | change set Add 28·Modify/Remove 0. 토큰 없이 `POST /jobs` 401, 없는 경로 404, reconciler `{"requeued": 0, ...}`, 큐·DLQ 0 | 진행 중 작업 0 확인 → `delete-stack` |
+| S8 | 저장소 템플릿 = 배포본 확인(#57 은 이미 병합) → 드리프트 탐지 | 없음(읽기 전용) | 드리프트 IN_SYNC | — |
 | S9 | 유료 E2E 1건(`AWS_PREDEPLOY_P0_AUDIT.md` §7) | **유료 실행**(PM, 비용 상한 $2·3건) | e2e_smoke 전부 PASS, `jobs.attempt_id` = 결과 폴더 = `report_prefix`, STOPPED 이벤트 커맨드에 `--attempt-id` | 큐 매핑 비활성화 + StopTask |
 
 ## 3. 워커 Supabase 시크릿 설정(S2)과 노출 방지 검증
@@ -61,7 +63,7 @@ S7 아티팩트·API 스택 + Lambda 시크릿 (S6 과 독립, 단 S6 전에는 
 **검증(값을 보지 않는 방법만):**
 | # | 확인 | 명령 / 기준 |
 |---|---|---|
-| V1 | 키가 다 있고 비어 있지 않음 | `python infra/aws/tools/check_worker_secret.py <PR #57 의 lavcca-worker-dev.yaml>` → `GEMINI_API_KEY`·`SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY: set`, `OK`(출력은 set/EMPTY/MISSING 만) |
+| V1 | 키가 다 있고 비어 있지 않음 | `python infra/aws/tools/check_worker_secret.py`(main 템플릿 기준) → `GEMINI_API_KEY`·`SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY: set`, `OK`(출력은 set/EMPTY/MISSING 만) |
 | V2 | 새 버전이 생겼고 이전 버전이 남음 | `aws secretsmanager describe-secret --secret-id lavcca/dev/worker --query '[LastChangedDate,VersionIdsToStages]'` → 변경 시각 = 편집 시각, `AWSCURRENT`·`AWSPREVIOUS` |
 | V3 | 누가 바꿨나 | `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=PutSecretValue`(콘솔에 따라 `UpdateSecret`) → PM SSO 역할 1건(요청 본문의 값은 CloudTrail 에 기록되지 않음) |
 | V4 | 태스크 정의에 평문 없음 | S6 뒤 `describe-task-definition --query 'taskDefinition.containerDefinitions[0].[environment[].name,secrets[].name]'` → environment 에 `SUPABASE_*` 없음, secrets 에 이름만. 저장소 테스트 `test_worker_secrets_only_via_secrets_manager` |
@@ -79,15 +81,15 @@ S7 아티팩트·API 스택 + Lambda 시크릿 (S6 과 독립, 단 S6 전에는 
 - 검증(값 없이): V1·V2·V3, Google Cloud 콘솔에서 노출 키가 목록에 없음(삭제 시각 기록), 노출 키의 최근 90일 사용량 기록(남용 여부), Notion 페이지의 키 줄 제거.
 - 영향: 워커는 아직 한 번도 실행되지 않았다 → 교체로 끊기는 서비스 없음. 로컬 분석 실행은 `.env` 교체 전까지 실패.
 
-## 5. 승인 항목 요약(이번 지시로는 하나도 실행하지 않았다)
+## 5. 승인 항목 요약(종류별 — 실행 여부는 진행 현황 표)
 
 | 종류 | 항목 |
 |---|---|
 | 키 폐기 | S1 노출 Google 키 삭제 |
 | 시크릿 변경 | S1·S2 `lavcca/dev/worker`, S7 `lavcca/dev/lambda` |
 | 워크플로 취소 | S3 `46787525382` |
-| GitHub Environment 승인 | S4 `46828231621` 의 `lavcca-dev` |
+| GitHub Environment 승인 | S4 `47045624477` 의 `lavcca-dev` |
 | 이미지 게시·승격 | S4 staging 푸시(승인에 포함), S5 운영 승격 |
 | AWS 배포 | S6 CS-1b change set 생성·실행, S7 아티팩트·API 스택, Lambda zip 업로드 |
-| PR 병합 | S8 #57(또는 #44 갱신 후 #44) |
+| PR 병합 | 없음(S8 의 #57 은 병합됨. #44 는 내용이 main 에 모두 있어 종료 대상) |
 | 유료 실행 | S9 E2E |
