@@ -3,6 +3,19 @@
 근거: `docs/AWS_PREDEPLOY_P0_AUDIT.md`(P0-1~5). 각 단계는 **표시된 승인을 받은 뒤에만** 한다. 이 문서를 만드는 동안 실행한 변경은 없다.
 명령은 `--profile lavcca-admin --region ap-northeast-2`(Git Bash 는 `MSYS_NO_PATHCONV=1`).
 
+## 진행 현황 (2026-12-03)
+
+S4·S5 대상 이미지가 `90ea025` 에서 `89f1c3c`(#59, ai 엔진 `645bcb3` — FFmpeg 입력 제한)로 바뀌었다. `90ea025` 이미지(staging `sha256:498b12d5…`)는 승격하지 않는다.
+
+| # | 상태 | 기록 |
+|---|---|---|
+| S2 | 완료 12-02 | `lavcca/dev/worker` AWSCURRENT `5f66850a…`, 5개 키 |
+| S3 | 완료 | `46787525382`·`46921140478`(`eabe414`, 구 엔진) 취소 |
+| S4 | 완료 12-03 | 실행 `47045624477`(`89f1c3c`), smoke ok, Trivy fixable CRITICAL 0, staging `lavcca-worker-staging:89f1c3ceea4cdc341c9159ff110f1e94a1cebc0a` |
+| S5 | 완료 12-03 08:57Z | PromoterRole + `crane copy`(crane v0.22.1) → 운영 `lavcca-worker:89f1c3ceea4cdc341c9159ff110f1e94a1cebc0a`, digest `sha256:addf0b63de23e9b0cbf882af0489f74e37ba55f643cfd05abf3d65bf76ea010e` == staging. ECR 스캔 COMPLETE: CRITICAL 1(CVE-2026-52490 tiff, 도달 불가) · HIGH 19 · MEDIUM 26 · LOW 3 · UNDEFINED 1(CVE-2026-120666 openssl AES-SIV, 미사용) — `90ea025` 와 CVE 목록 동일 |
+| S6 | change set 생성 12-03 | `cs-1b-digest-addf0b63-20261203`(main 템플릿, `ImageDigest` 만 추가) — 실행은 PM 승인 대기 |
+| S1 | 대기 | Google 키 교체 |
+
 ## 0. 지켜야 할 불변식 (모든 단계에서 확인)
 
 | 불변식 | 확인 방법 | 위반이면 |
@@ -29,9 +42,9 @@ S7 아티팩트·API 스택 + Lambda 시크릿 (S6 과 독립, 단 S6 전에는 
 | S2 | `lavcca/dev/worker` 에 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY` 추가(§3) | **시크릿 변경**(PM, 콘솔) | §3 검증 전부 | 콘솔에서 이전 버전(`AWSPREVIOUS`)으로 |
 | S3 | 실행 `46787525382`(`15d86fc`, #54 전 코드) **취소** — 승인 금지 | **워크플로 취소**(PM 또는 지시) | 상태 `completed/cancelled`, ECR 푸시 없음 → `46828231621`(`90ea025`) 이 `waiting` 으로 바뀜 | 해당 없음 |
 | S4 | `46828231621` 빌드 → `lavcca-dev` 승인 → staging 푸시 | **GitHub Environment 승인**(PM) | build·smoke·Trivy(fixable CRITICAL 0) 통과, staging 태그 = `90ea025…`, 단일 매니페스트, ECR 스캔 COMPLETE(스캔 대기 재시도 #49), 취약점 재판정 기록 | 승격 안 함(IMMUTABLE — 태그만 남음) |
-| S5 | PromoterRole 로 운영 `lavcca-worker:90ea025…` 승격 | **이미지 승격**(PM) | 운영 digest == staging digest | 사용 안 함 |
-| S6 | CS-1b: PR #57 템플릿(= #44 + 테스트 수정) + `ImageDigest=<S5 digest>` change set 생성 → 확인 → 실행 | **change set 생성·실행**(PM, 각각) | describe = `[Modify, WorkerTaskDefinition, True]`·`[Modify, WorkerCluster, False]` 만. 사후 `describe-task-definition`: image `…@sha256:<digest>`, stopTimeout 120, secrets 이름 5개, `WORKER_TIMEOUT_SEC`=3600, environment 에 `KEY|SECRET|TOKEN` 이름 없음 | main 템플릿으로 change set |
-| S7 | 아티팩트 스택 → `lambdas/90ea025….zip` 업로드 → API 스택(`MaxRunning=1`) → `lavcca/dev/lambda` 값(§3 같은 방식, Lambda 전용 secret 키 + publishable 키) → 무료 스모크 | **스택 배포·Lambda 코드 배포·시크릿 변경**(PM) | change set Add 28·Modify/Remove 0. 토큰 없이 `POST /jobs` 401, 없는 경로 404, reconciler `{"requeued": 0, ...}`, 큐·DLQ 0 | 진행 중 작업 0 확인 → `delete-stack` |
+| S5 | PromoterRole 로 운영 `lavcca-worker:89f1c3c…` 승격(digest `sha256:addf0b63…`) | **이미지 승격**(PM) | 운영 digest == staging digest | 사용 안 함 |
+| S6 | CS-1b: main 템플릿(#57 병합으로 #44 내용 포함) + `ImageDigest=sha256:addf0b63…` change set 생성 → 확인 → 실행 | **change set 생성·실행**(PM, 각각) | describe = `[Modify, WorkerTaskDefinition, True]`·`[Modify, WorkerCluster, False]` 만. 사후 `describe-task-definition`: image `…@sha256:<digest>`, stopTimeout 120, secrets 이름 5개, `WORKER_TIMEOUT_SEC`=3600, environment 에 `KEY|SECRET|TOKEN` 이름 없음 | 직전 배포 템플릿(CS-1b 전 `get-template`)으로 change set — 새 revision 이 `:bootstrap` 태그로 돌아간다 |
+| S7 | 아티팩트 스택 → `lambdas/89f1c3c….zip`(이미지와 같은 커밋 이상) 업로드 → API 스택(`MaxRunning=1`) → `lavcca/dev/lambda` 값(§3 같은 방식, Lambda 전용 secret 키 + publishable 키) → 무료 스모크 | **스택 배포·Lambda 코드 배포·시크릿 변경**(PM) | change set Add 28·Modify/Remove 0. 토큰 없이 `POST /jobs` 401, 없는 경로 404, reconciler `{"requeued": 0, ...}`, 큐·DLQ 0 | 진행 중 작업 0 확인 → `delete-stack` |
 | S8 | PR #57 병합(저장소 템플릿 = 배포본) → 드리프트 탐지 | **PR 병합**(PM) | CI 통과, 드리프트 IN_SYNC | — |
 | S9 | 유료 E2E 1건(`AWS_PREDEPLOY_P0_AUDIT.md` §7) | **유료 실행**(PM, 비용 상한 $2·3건) | e2e_smoke 전부 PASS, `jobs.attempt_id` = 결과 폴더 = `report_prefix`, STOPPED 이벤트 커맨드에 `--attempt-id` | 큐 매핑 비활성화 + StopTask |
 
