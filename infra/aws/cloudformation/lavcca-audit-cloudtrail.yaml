@@ -1,0 +1,115 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Lavcca phase-1 audit logging - multi-region management-event trail to a dedicated S3 bucket (SSE-S3).
+
+Parameters:
+  RetentionDays:
+    Type: Number
+    AllowedValues: [90, 180]
+    Default: 180
+  NoncurrentRecoveryDays:
+    Type: Number
+    Description: Days a deleted/expired log version stays recoverable before permanent deletion.
+    Default: 30
+    MinValue: 1
+    MaxValue: 90
+
+Resources:
+  CloudTrailLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain          # audit logs must survive stack deletion
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub lavcca-dev-cloudtrail-logs-${AWS::AccountId}
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      VersioningConfiguration: { Status: Enabled }   # lets accidental/malicious deletes be recovered; CloudTrail never overwrites, so cost ~0
+      LifecycleConfiguration:
+        Rules:
+          # Versioned bucket: this only turns the current version noncurrent (adds a delete marker) at RetentionDays.
+          - Id: expire-current-logs
+            Status: Enabled
+            Prefix: ""
+            ExpirationInDays: !Ref RetentionDays
+          # Permanently removes noncurrent versions, so physical deletion = RetentionDays + NoncurrentRecoveryDays.
+          - Id: purge-noncurrent-versions
+            Status: Enabled
+            Prefix: ""
+            NoncurrentVersionExpiration: { NoncurrentDays: !Ref NoncurrentRecoveryDays }
+          # Cleans delete markers left once all versions are gone (cannot share a rule with ExpirationInDays).
+          - Id: remove-expired-delete-markers
+            Status: Enabled
+            Prefix: ""
+            ExpiredObjectDeleteMarker: true
+          - Id: abort-incomplete-multipart-after-7-days
+            Status: Enabled
+            Prefix: ""
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+      Tags:
+        - { Key: Project, Value: lavcca }
+        - { Key: Purpose, Value: audit-log }
+
+  CloudTrailLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain          # retained bucket keeps HTTPS-only enforcement after stack deletion
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref CloudTrailLogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AWSCloudTrailAclCheck
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt CloudTrailLogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/lavcca-management-trail
+          - Sid: AWSCloudTrailWrite
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${CloudTrailLogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/lavcca-management-trail
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt CloudTrailLogBucket.Arn
+              - !Sub ${CloudTrailLogBucket.Arn}/*
+            Condition:
+              Bool: { aws:SecureTransport: "false" }
+
+  ManagementTrail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: CloudTrailLogBucketPolicy
+    # No Retain: deleting the stack stops logging (rollback path); logs stay in the retained bucket.
+    Properties:
+      TrailName: lavcca-management-trail
+      S3BucketName: !Ref CloudTrailLogBucket
+      IsLogging: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+      EventSelectors:
+        - ReadWriteType: All
+          IncludeManagementEvents: true   # no DataResources: S3 data events excluded in phase 1
+      Tags:
+        - { Key: Project, Value: lavcca }
+
+Outputs:
+  TrailArn: { Value: !GetAtt ManagementTrail.Arn }
+  LogBucket: { Value: !Ref CloudTrailLogBucket }
+
