@@ -1,0 +1,27 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: LAVCCA dev data lake bucket - IMPORT template - mirrors the live bucket configuration (no behaviour change). See docs s3-audit-trail-plan.md.
+Resources:
+  DataLakeBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: lavcca-dev-datalake
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: false
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [ { ObjectOwnership: BucketOwnerEnforced } ]
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-multipart-after-7-days
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+Outputs:
+  BucketArn: { Value: !GetAtt DataLakeBucket.Arn }

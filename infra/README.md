@@ -46,6 +46,8 @@
 | `infra/aws/cloudformation/lavcca-ml-dev.yaml` | SageMaker 학습 실행 역할 `LavccaSageMakerExecutionRole`(학습 컴퓨트는 만들지 않음) | cfn-lint, Access Analyzer |
 | `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책 **제안본**(PM 이 `sso-admin put-inline-policy-to-permission-set` 로 적용) | Access Analyzer |
 | `infra/aws/s3/customer-uploads-lifecycle.json` | 업로드 버킷 수명 주기 전체본(기존 2개 + `transcribe-tmp/` 1일) | — |
+| `infra/aws/cloudformation/lavcca-audit-cloudtrail.yaml` | 감사 트레일 스택 — **배포본 그대로**(2026-12-03 `get-template` 와 바이트 동일). 관리 이벤트만, S3 데이터 이벤트 없음 | validate-template |
+| `infra/aws/cloudformation/lavcca-datalake-dev.yaml` | `lavcca-dev-datalake` 를 스택으로 **가져오기(IMPORT)** 위한 템플릿 — 현재 설정 그대로, 버전 관리 없음. **미적용** | validate-template |
 
 테스트: `cd "apps/worker" && python -m pytest tests -q` · `cd apps/lambdas && python -m pytest tests -q`
 
@@ -284,6 +286,21 @@ Fargate 는 이미지를 캐시하지 않아 작업마다 약 5GB 를 ECR 에서
 - 사례 인덱스(`casedb/`)를 S3 에서 받아오기 — 인덱스 자체가 아직 없다(빌드는 유료 임베딩 ~10만 건, 승인 대기).
 - lazy import 로 이미지 줄이기(T9).
 - Python 3.12 통합(`chore/py312-reproducible-env`, 해시 고정 lock)은 워커 1차 배포 뒤 별도 PR.
+
+## S3 감사 추적 0단계 (준비만, AWS 변경 없음)
+
+계획: docs `s3-audit-trail-plan.md`. 이 저장소에는 0단계(템플릿 원본 확보)만 있다. 1~3단계(IMPORT → 버전 관리 → datalake 쓰기 데이터 이벤트)는 **PM 의 단계별 별도 승인** 후 Change Set 으로 실행한다.
+
+- `lavcca-audit-cloudtrail.yaml`: 지금까지 어느 저장소에도 없던 배포 템플릿. 이후 변경은 이 파일의 diff 로 리뷰한다.
+- `lavcca-datalake-dev.yaml`: 라이브 버킷 설정(SSE-S3·퍼블릭 차단 4개·BucketOwnerEnforced·미완료 멀티파트 7일)을 그대로 옮긴 IMPORT 용. `DeletionPolicy: Retain`. 라이브의 SSE-C 차단 설정을 CloudFormation 이 표현하는지 1단계 전에 확인한다(표현 못 하면 `BucketEncryption` 을 바꾸는 업데이트 금지).
+
+```
+# 1단계 (승인 후에만) — Change Set 생성 → 검토 → 실행 → drift 확인
+aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcca-datalake-dev \
+  --change-set-name import-datalake --template-body file://infra/aws/cloudformation/lavcca-datalake-dev.yaml \
+  --resources-to-import '[{"ResourceType":"AWS::S3::Bucket","LogicalResourceId":"DataLakeBucket","ResourceIdentifier":{"BucketName":"lavcca-dev-datalake"}}]' \
+  --profile lavcca-admin
+```
 
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 
