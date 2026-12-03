@@ -33,7 +33,7 @@ Parameters:
     Default: lavcca-dev-datalake
   MaxRunning:
     Type: Number
-    Default: 2
+    Default: 1
     AllowedValues: [1, 2, 3, 4]
     Description: Concurrent worker tasks (code also refuses values outside 1..4).
   MaxReceives:
@@ -48,6 +48,14 @@ Parameters:
   MaxUploadMb:
     Type: Number
     Default: 500
+  QueueMappingEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: SQS -> dispatcher mapping. Created disabled; turn on only with its own change set after the smoke test.
+
+Conditions:
+  QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
 
 Resources:
   # Supabase keys for the Lambdas. Created empty; the PM sets the JSON value in the console
@@ -297,6 +305,7 @@ Resources:
     Properties:
       EventSourceArn: !GetAtt JobsQueue.Arn
       FunctionName: !Ref DispatcherFunction
+      Enabled: !If [QueueMappingOn, true, false]   # messages wait in the queue (4 days) while disabled
       BatchSize: 1
       FunctionResponseTypes: [ReportBatchItemFailures]
 
