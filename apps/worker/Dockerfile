@@ -56,6 +56,9 @@ USER app
 # 실행 중 내려받던 모델을 빌드 때 받아 둔다(EasyOCR 한/영, 저작권 CLIP)
 RUN python -c "import easyocr; easyocr.Reader(['ko', 'en'], gpu=False, verbose=False)" \
  && python -c "from transformers import CLIPModel, CLIPProcessor; m = 'openai/clip-vit-base-patch32'; CLIPModel.from_pretrained(m); CLIPProcessor.from_pretrained(m)"
+# 위에서 받은 모델만 쓴다: 실행 중 huggingface.co 확인 요청을 끈다(네트워크가 느리거나 막히면 CLIP 로드가 수 분 지연).
+#   이미지에 없는 Hugging Face 모델을 새로 쓰면 실행 시 바로 실패한다 → 위 RUN 에 추가할 것.
+ENV HF_HUB_OFFLINE=1
 
 COPY --chown=app:app . .
 
