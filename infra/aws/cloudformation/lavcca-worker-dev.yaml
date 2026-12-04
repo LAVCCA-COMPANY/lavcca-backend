@@ -93,7 +93,7 @@ Resources:
              "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1},
              "action": {"type": "expire"}},
             {"rulePriority": 2, "description": "keep the 5 newest images (multi-GB each)",
-             "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 5},
+             "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 10},
              "action": {"type": "expire"}}
           ]}
       Tags:
