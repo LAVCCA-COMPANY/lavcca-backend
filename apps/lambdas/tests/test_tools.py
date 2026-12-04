@@ -185,6 +185,41 @@ def test_e2e_smoke_network_error_is_reported_without_traceback(tmp_path):
     assert code == 1 and "HTTP 0" in out and "SECRET-SIG" not in out and "Traceback" not in out
 
 
+class LoginError(FakeBackend):
+    """로그인 400: Supabase Auth 오류 본문(메시지에 이메일이 들어 있어도 내보내지 않는다)."""
+    def __init__(self, error_code):
+        super().__init__()
+        self.error_code = error_code
+
+    def __call__(self, req, timeout=None):
+        if req.full_url.endswith("grant_type=password"):
+            return self._r(400, {"code": 400, "error_code": self.error_code,
+                                 "msg": f"Invalid login credentials for {CFG['email']}"})
+        return super().__call__(req, timeout)
+
+
+@pytest.mark.parametrize("error_code,shown", [
+    ("invalid_credentials", "HTTP 400 invalid_credentials"),
+    ("email_not_confirmed", "HTTP 400 email_not_confirmed"),
+    ("Bad-Code <x>", "HTTP 400"),          # 허용 문자 밖 → 코드 생략
+    ("a" * 65, "HTTP 400"),                # 64자 초과 → 생략
+    (None, "HTTP 400"),
+    (123, "HTTP 400"),
+])
+def test_e2e_smoke_login_failure_shows_only_safe_error_code(tmp_path, error_code, shown):
+    code, out = _run(tmp_path, LoginError(error_code))
+    assert code == 1 and out.splitlines()[-1].rstrip() == f"FAIL  login  {shown}", out
+    for secret in (CFG["email"], PASSWORD, PUB, "Invalid login credentials", "Bad-Code", "a" * 65):
+        assert secret not in out
+
+
+def test_e2e_smoke_login_failure_with_non_json_body(tmp_path):
+    def broken(req, timeout=None):
+        raise urllib.error.HTTPError("u", 502, "e", {}, io.BytesIO(b"<html>gateway</html>"))
+    code, out = _run(tmp_path, broken)
+    assert code == 1 and "FAIL  login  HTTP 502" in out and "gateway" not in out
+
+
 def test_check_worker_secret_whitespace_is_empty():
     assert check_worker_secret.check(json.dumps({"SUPABASE_URL": "   ", "GEMINI_API_KEY": "g"}),
                                      ["SUPABASE_URL", "GEMINI_API_KEY", "X"]) == {
