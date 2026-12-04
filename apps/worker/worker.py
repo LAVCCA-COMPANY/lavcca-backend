@@ -32,9 +32,13 @@ SIGTERM(ECS 중지·Fargate Spot 회수): 분석을 끊고 retry_later(75) 를 �
       최종 기록이 일시 오류면 3번까지 다시 시도하고, 끝내 못 쓰면 0 이 아니게 끝낸다(task-stopped 가 같은 시도를 failed 로).
 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY(새 sb_secret_ 키 권장, 레거시 service_role JWT 도 가능)가 있으면 jobs/job_steps 에 상태를 기록한다
 (스키마: 저장소 루트 infra/supabase/migrations/0001_jobs.sql, 배포 순서: infra/README.md). 없으면 기록 생략.
+CASEDB_S3_URI(s3://버킷/접두사/<버전>/)가 있으면 분석 전에 유사 사례 인덱스(casedb_manifest.json·casedb_embeddings.npy·casedb_meta.jsonl)를
+같은 접두사의 SHA256SUMS 와 대조해 엔진 옆 casedb/ 에 둔다(install_casedb). 없거나 실패하면 유사 사례 없이 분석한다 — 결과는
+job_result.json 의 similar_cases_index(not configured / ok / 실패 사유)에 남는다.
 비밀값은 환경변수로 받는다. 저작권 감지기는 자기 폴더의 .env 와 환경변수를 쓴다.
 """
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
@@ -118,6 +122,46 @@ def download_input(uri: str, dest_dir: Path, s3=None) -> Path:
     path = dest_dir / Path(key).name
     s3.download_file(bucket, key, str(path))
     return path
+
+
+CASEDB_FILES = ("casedb_manifest.json", "casedb_embeddings.npy", "casedb_meta.jsonl")   # 엔진이 읽는 3개(FAISS 는 메모리에서 다시 만든다)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def install_casedb(uri: str, dest: Path, s3=None) -> str:
+    """유사 사례 인덱스를 s3://…/<버전>/ 에서 받아 dest 에 둔다. 반환: "ok" 또는 실패 사유.
+    같은 접두사의 SHA256SUMS(`<hex>  <파일명>`)와 하나라도 다르면 dest 에 아무것도 두지 않는다."""
+    import boto3
+    s3 = s3 or boto3.client("s3")
+    bucket, prefix = split_s3(uri.rstrip("/") + "/")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".casedb_", dir=dest.parent))   # 같은 파일시스템 — 옮기기가 원자적
+    try:
+        s3.download_file(bucket, prefix + "SHA256SUMS", str(tmp / "SHA256SUMS"))
+        sums = {}
+        for line in (tmp / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            digest, _, name = line.strip().partition("  ")
+            if name:
+                sums[name.lstrip("*")] = digest.lower()
+        for name in CASEDB_FILES:
+            if name not in sums:
+                return f"SHA256SUMS 에 {name} 없음"
+            s3.download_file(bucket, prefix + name, str(tmp / name))
+            if _sha256(tmp / name) != sums[name]:
+                return f"{name} 해시 불일치"
+        dest.mkdir(exist_ok=True)
+        for name in CASEDB_FILES:
+            os.replace(tmp / name, dest / name)
+        return "ok"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 CUSTOMER_NAMES = {"pdf": "report.pdf", "md": "report.md", "json": "_internal/report.json"}
@@ -447,6 +491,15 @@ def run_job(args) -> dict:
         import mvp_ver_1_9_3 as v193
         mvp = v193.mvp
         require_env(REQUIRED_ENV)   # .env 로드(엔진 import) 뒤, 다운로드·분석 전
+        result["similar_cases_index"] = "not configured"
+        if os.getenv("CASEDB_S3_URI", "").strip():
+            # 이미지의 /app = 엔진 루트 + worker.py → 엔진(similar_case_engine.DATA_DIR)이 읽는 casedb/ 와 같은 곳
+            try:
+                result["similar_cases_index"] = steps.run(
+                    "casedb", install_casedb, os.environ["CASEDB_S3_URI"].strip(), Path(__file__).resolve().parent / "casedb")
+            except Exception as e:   # 인덱스 없이도 분석은 된다(유사 사례만 빠짐) — 작업을 실패시키지 않는다
+                result["similar_cases_index"] = f"error: {type(e).__name__}"
+            print(f"📚 유사 사례 인덱스: {result['similar_cases_index']}")
 
         if v193.run_logging is not None:
             log_path = v193.run_logging.setup(log_dir=str(out / "logs"), prefix="worker")
