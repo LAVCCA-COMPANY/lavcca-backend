@@ -25,10 +25,17 @@ ENV PYTHONUNBUFFERED=1 \
 # ffmpeg: 오디오·프레임 추출 / fonts-nanum: 보고서 PDF 한글(없으면 PDF 생성 실패). OCR 은 EasyOCR(pip)
 #   trixie 에는 fonts-nanum-coding 이 따로 없다(fonts-nanum 에 합쳐짐). 코드용 폰트가 없으면
 #   pdf_from_md 가 본문 폰트로 대체한다.
+# libssl3t64·openssl: 기반 이미지(3.5.9-1~deb13u1)를 trixie-security 수정판으로 올린다(DSA-6682-1, CVE 12건).
+#   기반 이미지가 수정판을 담게 되면 --only-upgrade 는 아무것도 안 하고, 아래 버전 검사만 남는다.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         fonts-nanum \
         libglib2.0-0 libgomp1 \
+    && apt-get install -y --no-install-recommends --only-upgrade libssl3t64 openssl \
+    && for p in libssl3t64 openssl; do \
+           v="$(dpkg-query -W -f='${Version}' "$p")"; echo "$p $v"; \
+           dpkg --compare-versions "$v" ge 3.5.10-1~deb13u1 || { echo "$p $v < 3.5.10-1~deb13u1 (DSA-6682-1)"; exit 1; }; \
+       done \
     && rm -rf /var/lib/apt/lists/* \
     && ls /usr/share/fonts/truetype/nanum \
     && test -f /usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf \
