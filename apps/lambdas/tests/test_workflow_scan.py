@@ -53,12 +53,12 @@ def step_script(text=None):
 
 
 def run(tmp_path, seq, wait="600", counts='{"CRITICAL": 1, "HIGH": 19}', script=None):
-    bin_ = tmp_path / "bin"
-    bin_.mkdir()
-    (bin_ / "aws").write_text(FAKE_AWS, encoding="utf-8")
-    (bin_ / "aws").chmod(0o755)
+    fake = tmp_path / "fake_aws.sh"
+    fake.write_text(FAKE_AWS, encoding="utf-8")
     summary = tmp_path / "summary.md"
-    env = dict(os.environ, PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", SEQ=seq, STATE=str(tmp_path / "n"), COUNTS=counts,
+    # tmp_path may be on a noexec mount (the orchestrator's isolated test role): `aws` is an exported bash function
+    # that runs the fake through bash, so no exec bit is needed, and it shadows any real aws CLI on PATH
+    env = dict(os.environ, **{"BASH_FUNC_aws%%": f'() {{ bash "{fake}" "$@"; }}'}, SEQ=seq, STATE=str(tmp_path / "n"), COUNTS=counts,
                ECR_REPOSITORY="lavcca-worker-staging", TAG="t", DIGEST=DIGEST, GITHUB_STEP_SUMMARY=str(summary),
                GITHUB_SHA="t", GITHUB_REF="refs/heads/main", GITHUB_RUN_ID="1", SCAN_WAIT_SEC=wait, SCAN_POLL_SEC="0",
                SCAN_MAX_TRANSIENT="3")
