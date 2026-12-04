@@ -15,8 +15,9 @@ S4·S5 대상 이미지가 `90ea025` 에서 `89f1c3c`(#59, ai 엔진 `645bcb3` �
 | S5 | 완료 12-03 08:57Z | PromoterRole + `crane copy`(crane v0.22.1) → 운영 `lavcca-worker:89f1c3ceea4cdc341c9159ff110f1e94a1cebc0a`, digest `sha256:addf0b63de23e9b0cbf882af0489f74e37ba55f643cfd05abf3d65bf76ea010e` == staging. ECR 스캔 COMPLETE: CRITICAL 1(CVE-2026-52490 tiff, 도달 불가) · HIGH 19 · MEDIUM 26 · LOW 3 · UNDEFINED 1(CVE-2026-120666 openssl AES-SIV, 미사용) — `90ea025` 와 CVE 목록 동일 |
 | S6 | 완료 12-03 14:25:56Z | `cs-1b-digest-addf0b63-20261203`(main 템플릿, `ImageDigest` 만 추가) 실행 → `UPDATE_COMPLETE`. 태스크 정의 `lavcca-worker:2`(`:1` INACTIVE): image `lavcca-worker@sha256:addf0b63de23e9b0cbf882af0489f74e37ba55f643cfd05abf3d65bf76ea010e`, stopTimeout 120, `WORKER_TIMEOUT_SEC` 3600, secrets 5개(이름만), 4096/16384/40 GiB, 역할 변경 없음. 클러스터 `FARGATE,FARGATE_SPOT`. 드리프트 IN_SYNC 11/11, 태스크 0. 사전 백업 `~/lavcca-work/proposals/cs1b-backup-20261203/`(`SHA256SUMS`, 배포본 `7015981f…`) |
 | S8 | 완료 | #57 병합으로 저장소 템플릿 = 배포본(#44 커밋 전부 main 에 포함), S6 후 드리프트 IN_SYNC |
-| S7 | 진행 중 | A 완료 14:42Z(`lavcca-artifacts-dev`, 버킷 `lavcca-dev-artifacts` 퍼블릭 차단·SSE-S3·버전 관리, 드리프트 IN_SYNC). B 완료 14:50Z(`lambdas/89f1c3c….zip` 15288 B, SHA256 `dde42b93…9096`, VersionId `K68xGDP.qscmbjEQBqaxoja9RgHjyzt.`). C 이후 PM 승인 대기 |
-| S1 | 대기 | Google 키 교체 |
+| S7 | 완료 12-03 | A 완료 14:42Z(`lavcca-artifacts-dev`, 버킷 `lavcca-dev-artifacts` 퍼블릭 차단·SSE-S3·버전 관리, 드리프트 IN_SYNC). B 완료 14:50Z(`lambdas/89f1c3c….zip` 15288 B, SHA256 `dde42b93…9096`, VersionId `K68xGDP.qscmbjEQBqaxoja9RgHjyzt.`). C 완료 15:07Z(`lavcca-api-dev` 28개, 매핑 Disabled 로 생성, Lambda 4개 CodeSha256 = zip). D 완료 15:29Z(`lavcca/dev/lambda` AWSCURRENT `dd5b8394…`, 키 3개). E 완료 18:13Z(토큰 없이 401, 없는 경로 404, 5xx 0) |
+| S9 | 완료 12-03 19:00Z | 매핑 활성화 18:34Z → E2E 1건 PASS → 매핑 비활성화 12-04 05:33Z. 기록: `docs/S9_E2E_RECORD_20261203.md` |
+| S1 | **미해결 위험(PM 예외 12-03)** | Google·Supabase 키 교체 보류 — 노출 가능성은 남은 보안 위험으로 기록, S9 선행조건에서 제외 |
 
 ## 0. 지켜야 할 불변식 (모든 단계에서 확인)
 
