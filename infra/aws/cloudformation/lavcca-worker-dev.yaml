@@ -92,7 +92,7 @@ Resources:
             {"rulePriority": 1, "description": "untagged layers after 1 day",
              "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1},
              "action": {"type": "expire"}},
-            {"rulePriority": 2, "description": "keep the 5 newest images (multi-GB each)",
+            {"rulePriority": 2, "description": "keep the 10 newest images (multi-GB each)",
              "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 10},
              "action": {"type": "expire"}}
           ]}
