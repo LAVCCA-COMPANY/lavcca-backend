@@ -13,6 +13,7 @@ e2e_smoke.py — 배포된 dev 백엔드로 영상 1건을 끝까지 흘려 본�
 import getpass
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -21,6 +22,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+SAFE_CODE = re.compile(r"[a-z_]{1,64}")
 TERMINAL = {"ok", "partial", "failed", "retry_later"}
 RANK = {"uploading": 0, "queued": 1, "running": 2, **{t: 3 for t in TERMINAL}}   # 정상 흐름은 앞으로만 간다
 
@@ -76,11 +78,14 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
     def login():
         st, body = call(opener, "POST", f"{sb}/auth/v1/token?grant_type=password", {"apikey": pub},
                         {"email": cfg["email"], "password": cfg["password"]})
-        token = (body or {}).get("access_token")
-        return st, ({"Authorization": f"Bearer {token}"} if st == 200 and token else None)
+        body = body if isinstance(body, dict) else {}
+        token, code = body.get("access_token"), body.get("error_code")
+        # Supabase Auth error_code 만(예: invalid_credentials). 본문·메시지는 이메일 등을 담을 수 있어 내지 않는다
+        why = f"HTTP {st}" + (f" {code}" if isinstance(code, str) and SAFE_CODE.fullmatch(code) else "")
+        return why, ({"Authorization": f"Bearer {token}"} if st == 200 and token else None)
 
-    st, auth = login()
-    if not run.expect("login", auth is not None, f"HTTP {st}"):
+    why, auth = login()
+    if not run.expect("login", auth is not None, why):
         return 1
 
     st, body = call(opener, "POST", f"{api}/jobs", {}, {})
@@ -108,9 +113,9 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
         st, rows = call(opener, "GET", f"{sb}/rest/v1/jobs?id=eq.{job_id}&select=status,error",
                         dict(auth, apikey=pub))
         if st == 401:   # 사용자 토큰 수명(기본 1시간)이 폴링보다 짧을 수 있다 → 다시 로그인
-            st2, new = login()
+            why2, new = login()
             auth = new or auth
-            out(f"      re-login HTTP {st2}")
+            out(f"      re-login {why2}")
             continue
         status = (rows or [{}])[0].get("status") if st == 200 else None
         if status and (not seen or seen[-1] != status):
