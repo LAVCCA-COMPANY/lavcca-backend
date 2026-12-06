@@ -4,7 +4,7 @@
 --   덤프의 GRANT/REVOKE 는 그것을 걷지 않으므로 anon/authenticated 가 테이블 전체 권한·특권 함수 EXECUTE 를 다시 얻는다
 --   (격리 테스트 run_isolated.sh 6단계에서 재현: 0001_jobs_verify 의 권한 검사 실패, anon 이 jobs 를 읽음).
 --   또 이벤트 트리거는 클러스터 객체라 `pg_dump -n public` 에 없다 → RLS 자동 활성화가 조용히 사라진다.
--- 내용: 0001·0002·0003·0004·0005·0009 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
+-- 내용: 0001·0002·0003·0004·0005·0009·0010 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
 --   (데이터·테이블 구조 변경 없음). 몇 번 실행해도 결과가 같다. postgres 로 실행(SQL Editor).
 -- 다음: tests/0001_jobs_verify.sql 8/8, tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
 
@@ -71,4 +71,14 @@ begin
   end if;
   revoke all on table public.internal_principals from public, anon, authenticated, service_role;
   grant select, insert, update on table public.internal_principals to service_role;
+end $$;
+
+-- 0010: 내부 작업 생성 함수(있을 때만). 복원 대상 기본 권한이 anon/authenticated 에 EXECUTE 를 다시 준다 → service_role 만
+do $$
+begin
+  if to_regprocedure('public.lavcca_create_internal_job(text,text,text,text,boolean)') is null then
+    return;
+  end if;
+  revoke execute on function public.lavcca_create_internal_job(text, text, text, text, boolean) from public, anon, authenticated;
+  grant execute on function public.lavcca_create_internal_job(text, text, text, text, boolean) to service_role;
 end $$;

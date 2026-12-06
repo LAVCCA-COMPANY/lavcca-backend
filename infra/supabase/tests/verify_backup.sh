@@ -121,6 +121,10 @@ check "0001_jobs_rls_test PASS" rls_pass tests/0001_jobs_rls_test.sql
 check "rls_auto_enable: 이벤트 트리거 있음, anon/authenticated 실행 불가" fn_guarded
 check "public 정책 전체 = 기대 집합(0001 4개${HAS0007:+ + 0007 4개})" policies_exact
 [ -n "$HAS0007" ] && check "0007_test PASS(데이터팀 최소 권한, postgres 로)" test0007_pass
+# 0009·0010 이 담긴 백업이면 그 verify 도 본다(복원 대상 기본 권한이 새 함수·테이블에 anon/authenticated 권한을 다시 주므로)
+has_obj() { [ "$(sql postgres -c "select $1 is not null")" = t ]; }
+has_obj "to_regclass('public.internal_principals')" && check "0009_verify 전부 ok(복원본)" all_ok tests/0009_verify.sql
+has_obj "to_regprocedure('public.lavcca_create_internal_job(text,text,text,text,boolean)')" && check "0010_verify 전부 ok(복원본)" all_ok tests/0010_verify.sql
 echo "행 수: $(sql postgres -c "select string_agg(t || '=' || n, ' ') from (
   select 'jobs' t, count(*) n from public.jobs union all select 'job_steps', count(*) from public.job_steps
   union all select 'feedback', count(*) from public.feedback union all select 'copyright_matches', count(*) from public.copyright_matches
