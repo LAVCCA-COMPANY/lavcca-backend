@@ -383,7 +383,8 @@ def test_api_stack_handlers_exist_and_no_cors():
         assert callable(getattr({"api": api, "dispatcher": dispatcher}[mod], fn)), handler
     assert "Cors" not in t                                               # 웹 도메인 확정 전 CORS 없음
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
-    assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files"}   # api.py 가 처리하는 것만
+    assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
+                      "GET /internal/v1/me"}                                          # 내부 팀원(AWS_IAM, test_internal_auth)
     assert "ThrottlingRateLimit" in t
 
 
