@@ -103,9 +103,18 @@ Resources:
       IsMultiRegionTrail: true
       IncludeGlobalServiceEvents: true
       EnableLogFileValidation: true
-      EventSelectors:
-        - ReadWriteType: All
-          IncludeManagementEvents: true   # no DataResources: S3 data events excluded in phase 1
+      # EventSelectors and AdvancedEventSelectors are mutually exclusive. Management scope unchanged (read+write, all sources).
+      AdvancedEventSelectors:
+        - Name: management-events-all
+          FieldSelectors:
+            - { Field: eventCategory, Equals: [Management] }
+        # Phase 3 (PM approved 2026-12-06): who wrote/deleted which datalake object. Writes only; reads excluded.
+        - Name: datalake-object-writes
+          FieldSelectors:
+            - { Field: eventCategory, Equals: [Data] }
+            - { Field: resources.type, Equals: ["AWS::S3::Object"] }
+            - { Field: readOnly, Equals: ["false"] }
+            - { Field: resources.ARN, StartsWith: ["arn:aws:s3:::lavcca-dev-datalake/"] }
       Tags:
         - { Key: Project, Value: lavcca }
 
