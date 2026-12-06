@@ -25,6 +25,32 @@ PRINCIPALS = {
 }
 
 
+ROLE_IDS = {"Lavcca-Admin": "AROAADMINROLEID00001", "AI-Dev": "AROAAIDEVROLEID00002", "Data": "AROADATAROLEID000003"}
+
+
+class FakeIAM:
+    """iam.get_role — IAM Identity Center 가 만든 역할만 /aws-reserved/sso.amazonaws.com/<리전>/ 에 있다."""
+    def __init__(self, roles=None, error=None):
+        self.roles = roles if roles is not None else {
+            f"AWSReservedSSO_{ps}_{HASH[ps]}": {"Path": "/aws-reserved/sso.amazonaws.com/ap-northeast-2/", "RoleId": rid}
+            for ps, rid in ROLE_IDS.items()}
+        self.error, self.calls = error, []
+
+    def get_role(self, RoleName):
+        self.calls.append(RoleName)
+        if self.error:
+            raise self.error
+        if RoleName not in self.roles:
+            raise ClientErr("NoSuchEntity")
+        return {"Role": dict(self.roles[RoleName], RoleName=RoleName)}
+
+
+class ClientErr(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
 class PrincipalSupa(FakeSupa):
     """internal_principals 조회만 흉내 — PostgREST eq 필터(대소문자 구분) 그대로."""
     def __init__(self, principals=None, **kw):
@@ -44,11 +70,17 @@ def sso_arn(ps, session, account=ACCT, h=None):
     return f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_{ps}_{h or HASH[ps]}/{session}"
 
 
+def default_user_id(arn):
+    m = internal_auth.USER_ARN_RE.match(arn)
+    rid = ROLE_IDS.get(m["ps"], "AROAUNKNOWNROLE00000") if m else "AROAUNKNOWNROLE00000"
+    return f"{rid}:{arn.rpartition('/')[2]}"
+
+
 def iam_ev(method, path, arn=None, user_id=None, account=ACCT, body=None, headers=None, query=None):
     ctx = {"http": {"method": method}}
     if arn is not None:
         ctx["authorizer"] = {"iam": {"userArn": arn, "accountId": account,
-                                     "userId": user_id if user_id is not None else "AROAEXAMPLEROLEID:" + arn.rpartition("/")[2]}}
+                                     "userId": user_id if user_id is not None else default_user_id(arn)}}
     return {"requestContext": ctx, "rawPath": path, "headers": headers or {"authorization": "AWS4-HMAC-SHA256 Credential=…"},
             "body": json.dumps(body) if body else None, "queryStringParameters": query}
 
@@ -56,7 +88,8 @@ def iam_ev(method, path, arn=None, user_id=None, account=ACCT, body=None, header
 @pytest.fixture(autouse=True)
 def _setup(env, monkeypatch):
     monkeypatch.setenv("INTERNAL_ACCOUNT_ID", ACCT)
-    api._clients = {"supa": PrincipalSupa(), "s3": FakeS3()}
+    internal_auth._role_cache.clear()
+    api._clients = {"supa": PrincipalSupa(), "s3": FakeS3(), "iam": FakeIAM()}
 
 
 def call(ev):
@@ -78,7 +111,10 @@ def test_me_for_each_team_member(ps, session, pid, role):
 
 def test_permission_set_hash_change_keeps_identity():
     """Permission Set 재생성으로 역할 이름 끝 해시가 바뀌어도 같은 사람."""
-    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu", h="ffffffffffffffff")))
+    new = "AWSReservedSSO_AI-Dev_ffffffffffffffff"
+    api._clients["iam"].roles[new] = {"Path": "/aws-reserved/sso.amazonaws.com/ap-northeast-2/", "RoleId": "AROANEWAIDEVROLE0009"}
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu", h="ffffffffffffffff"),
+                             user_id="AROANEWAIDEVROLE0009:Leejihu"))
     assert code == 200 and body["principal_id"] == "jihu"
 
 
@@ -130,9 +166,70 @@ def test_missing_account_config_fails_closed(monkeypatch):
     assert (code, body["code"]) == (403, "WRONG_ACCOUNT")
 
 
-def test_user_id_session_mismatch_refused():
-    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu"), user_id="AROAEXAMPLEROLEID:ChoiMingyu"))
+@pytest.mark.parametrize("uid", ["AROAAIDEVROLEID00002:ChoiMingyu", "", "AROAAIDEVROLEID00002", "a:b:Leejihu", 123])
+def test_user_id_session_mismatch_refused(uid):
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu"), user_id=uid))
     assert (code, body["code"]) == (403, "IDENTITY_MISMATCH")
+
+
+def test_missing_user_id_refused():
+    ev = iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu"))
+    del ev["requestContext"]["authorizer"]["iam"]["userId"]
+    assert call(ev)[1]["code"] == "IDENTITY_MISMATCH"
+
+
+# ── 닮은 역할·직접 호출 위조 (iam:GetRole 로 예약 path·RoleId 확인) ───────────────
+def test_lookalike_role_outside_sso_path_refused():
+    """iam:CreateRole 권한자가 일반 역할을 SSO 역할 이름으로 만들고 세션 이름을 Leejihu 로 붙인 경우."""
+    fake = "AWSReservedSSO_AI-Dev_0123456789abcdef"
+    api._clients["iam"].roles[fake] = {"Path": "/", "RoleId": "AROAATTACKERROLE0001"}
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu", h="0123456789abcdef"),
+                             user_id="AROAATTACKERROLE0001:Leejihu"))
+    assert (code, body["code"]) == (403, "NOT_SSO_PRINCIPAL")
+
+
+def test_forged_context_with_wrong_role_id_refused():
+    """Lambda 를 직접 호출해 진짜 SSO 역할 ARN 을 문맥에 넣어도, userId 의 RoleId 가 실제 역할과 다르면 거부."""
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("Lavcca-Admin", "ChoiMingyu"), user_id="AROAFORGEDROLEID0001:ChoiMingyu"))
+    assert (code, body["code"]) == (403, "NOT_SSO_PRINCIPAL")
+
+
+@pytest.mark.parametrize("err", ["NoSuchEntity", "AccessDenied"])   # 없는 역할 / 다른 path(API 역할 권한 밖)
+def test_role_lookup_denied_or_missing_refused(err):
+    api._clients["iam"] = FakeIAM(error=ClientErr(err))
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu")))
+    assert (code, body["code"]) == (403, "NOT_SSO_PRINCIPAL")
+
+
+def test_role_lookup_outage_is_503_not_allow():
+    api._clients["iam"] = FakeIAM(error=ClientErr("Throttling"))
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu")))
+    assert (code, body["code"]) == (503, "IAM_UNAVAILABLE")
+
+
+def test_role_check_cached_only_for_same_role_id():
+    fake_iam = api._clients["iam"]
+    for _ in range(3):
+        assert call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu")))[0] == 200
+    assert fake_iam.calls == ["AWSReservedSSO_AI-Dev_a84d44bc99333ecb"]          # 통과 결과만 5분 캐시
+    code, _ = call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu"), user_id="AROAFORGEDROLEID0001:Leejihu"))
+    assert code == 403 and len(fake_iam.calls) == 2                              # 다른 RoleId 는 캐시를 타지 않는다
+
+
+def test_no_role_verifier_fails_closed():
+    with pytest.raises(internal_auth.AuthError) as e:
+        internal_auth.resolve(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu")), ACCT, lambda n: PRINCIPALS.get(n))
+    assert e.value.code == "NOT_SSO_PRINCIPAL"
+
+
+@pytest.mark.parametrize("ps,h", [("AI-Dev2", "0123456789abcdef"), ("AI-Dev-Admin", "0123456789abcdef"),
+                                  ("Lavcca-Admin2", "0123456789abcdef"), ("Data", "d07e93ec4bce1d0b")])
+def test_similar_permission_set_names_refused(ps, h):
+    """비슷한 이름의 (진짜) SSO 역할이 생겨도 허용 목록 정확 일치가 아니면 거부. Data 세션으로 이지후 이름도 불가."""
+    role = f"AWSReservedSSO_{ps}_{h}"
+    api._clients["iam"].roles[role] = {"Path": "/aws-reserved/sso.amazonaws.com/ap-northeast-2/", "RoleId": "AROASIMILARROLE00001"}
+    code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn(ps, "Leejihu", h=h), user_id="AROASIMILARROLE00001:Leejihu"))
+    assert (code, body["code"]) == (403, "PRINCIPAL_NOT_ALLOWED")
 
 
 @pytest.mark.parametrize("ps,session,principals", [
@@ -145,6 +242,8 @@ def test_user_id_session_mismatch_refused():
 def test_unregistered_inactive_or_wrong_permission_set_refused(ps, session, principals):
     if principals is not None:
         api._clients["supa"] = PrincipalSupa(principals=principals)
+    api._clients["iam"].roles[f"AWSReservedSSO_{ps}_0123456789abcdef"] = {
+        "Path": "/aws-reserved/sso.amazonaws.com/ap-northeast-2/", "RoleId": ROLE_IDS[ps]}
     code, body = call(iam_ev("GET", "/internal/v1/me", sso_arn(ps, session, h="0123456789abcdef")))
     assert (code, body["code"]) == (403, "PRINCIPAL_NOT_ALLOWED")
 
@@ -155,7 +254,8 @@ def test_admin_requires_admin_permission_set():
          "KoGyuntak": dict(PRINCIPALS["KoGyuntak"], permission_sets=["Data", "Lavcca-Admin"])}
     api._clients["supa"] = PrincipalSupa(principals=p)
     assert call(iam_ev("GET", "/internal/v1/me", sso_arn("AI-Dev", "Leejihu")))[1]["role"] == "member"
-    assert call(iam_ev("GET", "/internal/v1/me", sso_arn("Lavcca-Admin", "KoGyuntak", h="0123456789abcdef")))[1]["role"] == "member"
+    # 고균탁이 Lavcca-Admin Permission Set 을 받아도(진짜 SSO 역할) DB role 이 member 면 member
+    assert call(iam_ev("GET", "/internal/v1/me", sso_arn("Lavcca-Admin", "KoGyuntak")))[1]["role"] == "member"
 
 
 def test_unknown_internal_route_needs_auth_first():

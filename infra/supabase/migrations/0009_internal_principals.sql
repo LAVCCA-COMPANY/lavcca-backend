@@ -29,8 +29,10 @@ end $$;
 create table public.internal_principals (
   principal_id      text primary key check (principal_id ~ '^[a-z][a-z0-9_]{1,31}$'),
   sso_username      text not null unique check (sso_username ~ '^[A-Za-z0-9+=,.@_-]{1,64}$'),   -- IAM Identity Center UserName = 세션 이름
-  permission_sets   text[] not null check (cardinality(permission_sets) between 1 and 5
-                                           and array_position(permission_sets, null) is null),
+  -- 검사를 둘로 나눈다: 한 CHECK 에 between·and 를 섞으면 pg_dump 복원 뒤 괄호 표기가 달라져 스키마 비교가 깨진다(run_isolated 6단계)
+  permission_sets   text[] not null
+                    constraint internal_principals_permission_sets_count check (cardinality(permission_sets) between 1 and 5)
+                    constraint internal_principals_permission_sets_no_null check (array_position(permission_sets, null) is null),
   role              text not null default 'member' check (role in ('admin', 'member')),
   active            boolean not null default true,
   display_name      text check (char_length(display_name) <= 64),

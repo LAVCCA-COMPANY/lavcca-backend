@@ -329,11 +329,13 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 - 인증: 라우트 `AuthorizationType: AWS_IAM`(SigV4). Lambda 는 `requestContext.authorizer.iam.userArn` 만 믿는다 →
   `arn:aws:sts::<계정>:assumed-role/AWSReservedSSO_<PermissionSet>_<해시>/<SSO UserName>` 형식·계정·`userId` 세션 일치 확인 →
   `internal_principals` 에서 SSO 사용자명 정확 일치 + 활성 + Permission Set 허용 목록. 역할 해시는 비교하지 않는다(재생성에 안전).
+- SSO 역할 실물 확인: `iam:GetRole`(ApiRole 에 `role/aws-reserved/sso.amazonaws.com/*` 한정)로 역할 Path 가 SSO 예약 경로이고
+  RoleId 가 `userId` 앞부분과 같을 때만 통과(통과 결과만 5분 캐시). 같은 이름의 일반 역할·위조 문맥 → 403, IAM 오류 → 503 `IAM_UNAVAILABLE`.
 - 관리자 = `role=admin` **그리고** 요청 세션이 `Lavcca-Admin`. 헤더·본문·쿼리의 사용자명·owner 는 신원에 쓰지 않는다.
 - 고객 경로(Supabase JWT 3개 라우트)는 그대로. 고객 토큰으로 `/internal/*` 불가(401), SSO 문맥으로 고객 라우트 불가(401).
 - 작업 소유권: `jobs.owner_principal`(내부) / `jobs.user_id`(고객) 중 정확히 하나. 기존 행은 모두 고객 행 → 데이터 변경 없음.
 - 적용 순서(각 단계 PM 승인): ① Supabase 0009 ② Lambda zip(`internal_auth.py` 포함) + `lavcca-api-dev` change set
-  (예상 변경: `RouteInternalMe` Add, `ApiFunction` Modify(환경변수), `ApiStage` Modify(접근 로그에 `caller`)) ③ Permission Set:
+  (예상 변경: `RouteInternalMe` Add, `ApiFunction` Modify(환경변수), `ApiStage` Modify(접근 로그에 `caller`), `ApiRole` Modify(`iam:GetRole` SSO 역할 한정)) ③ Permission Set:
   `identity-center/phase1-proposed/{ai-dev,data}-inline-policy.json`(= 현재 적용본 + `execute-api:Invoke` `…/internal/v1/*` 1개,
   테스트로 보장) put + provision. Lavcca-Admin 은 AdministratorAccess 라 변경 없음.
 - 확인: 팀원 각자 `aws sso login` 후 서명 호출 → 200 본인 정보. 미서명 403(API GW), 미등록 403.

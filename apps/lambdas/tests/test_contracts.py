@@ -289,7 +289,10 @@ def test_lambda_roles_are_separated():
                    for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])}
     disp = _policy("dispatcher-lambda-policy.json")["Statement"]
     disp_actions = {a for st in disp for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])}
-    assert not any(a.startswith(("ecs:", "iam:")) for a in api_actions)        # API 는 태스크를 못 띄운다
+    assert not any(a.startswith("ecs:") for a in api_actions)                  # API 는 태스크를 못 띄운다
+    assert {a for a in api_actions if a.startswith("iam:")} <= {"iam:GetRole"}  # PassRole 등 없음 — 읽기 1개만
+    getrole = [st for st in _policy("api-lambda-policy.json")["Statement"] if st["Action"] == "iam:GetRole"]
+    assert all(st["Resource"].endswith(":role/aws-reserved/sso.amazonaws.com/*") for st in getrole)   # SSO 역할만
     assert not any(a.startswith("s3:") for a in disp_actions)                  # dispatcher 는 고객 파일을 못 읽는다
     passrole = next(st for st in disp if st["Action"] == "iam:PassRole")
     assert passrole["Condition"]["StringEquals"]["iam:PassedToService"] == "ecs-tasks.amazonaws.com"

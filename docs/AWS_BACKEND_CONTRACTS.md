@@ -40,10 +40,11 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|---|
 | 403 | (API GW) | 서명 없음·틀림·`execute-api:Invoke` 권한 없음 — Lambda 까지 오지 않음 |
 | 401 | `IAM_AUTH_REQUIRED` | Lambda 에 AWS_IAM 문맥 없음(설정 오류 방어) |
-| 403 | `NOT_SSO_PRINCIPAL` · `WRONG_ACCOUNT` · `IDENTITY_MISMATCH` | SSO 역할이 아님 / 다른 계정 / ARN·userId 세션 불일치 |
+| 403 | `NOT_SSO_PRINCIPAL` · `WRONG_ACCOUNT` · `IDENTITY_MISMATCH` | SSO 역할이 아님(이름만 비슷한 역할·`/aws-reserved/sso.amazonaws.com/` 경로 밖·RoleId 불일치 포함) / 다른 계정 / ARN·userId 세션 불일치 |
 | 403 | `PRINCIPAL_NOT_ALLOWED` | 미등록·비활성·허용 안 된 Permission Set(구분해 알려 주지 않음) |
 | 404 | `ROUTE_NOT_FOUND` | 인증 뒤 없는 경로 |
 | 503 | `UPSTREAM_UNAVAILABLE` | Supabase 조회 오류(허용으로 넘어가지 않음) |
+| 503 | `IAM_UNAVAILABLE` | SSO 역할 확인(`iam:GetRole`) 일시 오류(쓰로틀 등). 허용으로 넘어가지 않음 |
 
 ## 2. SQS 작업 메시지 v1 (`apps/lambdas/jobmsg.py`)
 

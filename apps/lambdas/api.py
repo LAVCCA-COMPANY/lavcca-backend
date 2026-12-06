@@ -65,6 +65,13 @@ def sqs():
     return _clients["sqs"]
 
 
+def iam():
+    if "iam" not in _clients:
+        import boto3
+        _clients["iam"] = boto3.client("iam")
+    return _clients["iam"]
+
+
 def supabase():
     if "supa" not in _clients:
         c = supa_config()
@@ -213,7 +220,8 @@ def handler(event, context=None):
 def _internal_route(event, method, path):
     """/internal/* 는 AWS_IAM 문맥만 본다 — Authorization 헤더(SigV4·Bearer 무엇이든)·본문의 사용자 정보는 신원에 쓰지 않는다."""
     try:
-        who = internal_auth.resolve(event, os.getenv("INTERNAL_ACCOUNT_ID", ""), internal_auth.supabase_lookup(supabase()))
+        who = internal_auth.resolve(event, os.getenv("INTERNAL_ACCOUNT_ID", ""), internal_auth.supabase_lookup(supabase()),
+                                    get_role=lambda name: iam().get_role(RoleName=name)["Role"])
     except internal_auth.AuthError as e:
         print(f"internal 거부: {e.code} {method} {path}")
         return _err(e.status, e.code, e.message)
