@@ -17,8 +17,8 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
   _internal/report.json, _internal/transcripts/…, _internal/job_result.json   내부용
   logs/ 는 올리지 않는다(CloudWatch 에 같은 내용). job_result.json 은 맨 마지막 = 완료 표시.
 
-상태: ok(리포트 3종 + 저작권 결과) / partial(리포트 3종, 저작권 실패) / failed(리포트 누락·예외·업로드 실패·영구 판정 누락)
-      / retry_later(Gemini 429·5xx 만 — 전사 예외, 또는 판정 누락이 전부 일시 장애로 표시된 경우).
+상태: ok(리포트 3종 + 저작권 결과 + NATAM 완전) / partial(리포트 3종, 저작권 실패 또는 NATAM partial 의 영구 미검사·판정 불가) / failed(리포트 누락·예외·업로드 실패·영구 판정 누락)
+      / retry_later(Gemini 429·5xx 만 — 전사 예외, 또는 판정 누락이 전부 일시 장애로 표시된 경우. NATAM partial 의 일시 장애 축 포함).
       400·JSON 파싱 실패로 비어 있는 판정은 failed. 영구 실패가 하나라도 있으면 재시도하지 않는다.
       retry_later 는 나중에 같은 작업을 다시 돌리라는 뜻(재투입은 T5 큐 쪽 몫). 컨테이너는 WHISPER_FALLBACK=0.
 종료 코드: ok·partial → 0, retry_later → 75(EX_TEMPFAIL), failed → 1.
@@ -333,6 +333,9 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     if natam == "failed":
         (retry if meta.get("natam_transient") else fail).append(
             "NATAM 평가 일시 장애" if meta.get("natam_transient") else "NATAM 평가 실패(전 항목 미판정)")
+    elif natam == "partial" and meta.get("natam_transient") and meta.get("natam_failed_axes"):
+        # 축 일부가 429·5xx 로 미검사 → 다시 돌리면 채워질 수 있다. 영구 미검사·판정 불가는 run_job 에서 partial
+        retry.append(f"NATAM {'·'.join(meta['natam_failed_axes'])}축 일시 장애")
     if transient_n:
         retry.append(f"Tier2 일시 장애 {transient_n}건")
     if permanent_n:
@@ -537,7 +540,13 @@ def run_job(args) -> dict:
             result["status"] = "retry_later"
             result["error"] = "Gemini 일시 장애로 판정 누락: " + ", ".join(retry_reasons)
         else:
-            result["status"] = "ok" if result["copyright_ok"] is not False else "partial"
+            # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
+            incomplete = result["quality"]["natam_evaluation_status"] == "partial"
+            result["status"] = "ok" if result["copyright_ok"] is not False and not incomplete else "partial"
+            if incomplete:
+                axes = (report.get("meta") or {}).get("natam_failed_axes") or []
+                result["error"] = ("NATAM 일부 미검사: " + (f"{'·'.join(axes)}축 판정 실패" if axes
+                                                             else "판정 불가 항목 있음") + " — SAFE 로 읽지 말 것")
     except WorkerInterrupted as e:
         print(f"⛔ {e.reason} → {e.status}")
         result["status"] = e.status
