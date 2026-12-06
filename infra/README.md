@@ -302,6 +302,21 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
   --profile lavcca-admin
 ```
 
+## dev E2E 실행 환경 (`infra/aws/tools/e2e_smoke.py`, 2026-12-06)
+
+**유료다.** 실행은 PM 이 승인한 범위(건수·비용 상한)에서만, 큐 매핑 활성화·비활성화는 PM(Lavcca-Admin)이 한다.
+
+- 테스트 계정: Supabase dev 의 **E2E 전용 일반 사용자 1개**(`role=authenticated`, app_metadata 역할 없음, 2026-12-06 생성). 관리자·service_role 이 아니다 — RLS 로 자기 작업만 보이고 Auth 관리자 API 는 403. 하루 작업 수는 API `DAILY_JOB_LIMIT`(5) 이 사용자 단위로 제한한다.
+- 설정 파일: 저장소 **밖** `~/.config/lavcca/e2e-dev.env`(폴더 700, 파일 600). 키 5개 — `E2E_API_URL`(스택 `lavcca-api-dev` 출력 `ApiEndpoint`), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`(`sb_publishable_…`), `E2E_EMAIL`, `E2E_PASSWORD`. `sb_secret_`·service_role·AWS 자격증명은 넣지 않는다.
+- 받는 법: PM 이 파일을 직접(암호화된 1:1 전달, 예: 회사 비밀번호 관리자 공유) 넘긴다. 채팅·Discord·Notion·GitHub·이메일 본문에 값을 붙이지 않는다. 받은 쪽은 같은 경로에 두고 `chmod 700 ~/.config/lavcca && chmod 600 ~/.config/lavcca/e2e-dev.env`.
+- 실행(값이 셸 기록·출력에 남지 않게 하위 셸에서 읽는다):
+
+      ( set -a; . ~/.config/lavcca/e2e-dev.env; set +a
+        python infra/aws/tools/e2e_smoke.py <비고객 테스트 영상, 5분 이내> )
+
+  `e2e_smoke.py` 는 토큰·키·서명 URL 을 출력하지 않는다. 결과 조회(AI-Dev): `s3://lavcca-dev-datalake/ai-output/{job_id}/attempts/{attempt_id}/`, 로그 `/lavcca/dev/worker`·`/aws/lambda/lavcca-dev-*`.
+- 비밀번호 교체·계정 폐기: PM 이 Supabase 대시보드(Authentication → Users)에서 한다. 파일이 새면 즉시 비밀번호를 바꾼다.
+
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 
 사람(Identity Center 권한 세트)과 서비스 실행 역할(CloudFormation)을 분리한다. 고객 데이터(`uploads/`, `ai-output/`, `raw/`)의
