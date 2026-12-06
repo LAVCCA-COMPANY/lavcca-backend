@@ -55,6 +55,7 @@ CONN="host=$H port=5432 dbname=postgres user=postgres.vbfurkpxfudyksfuzusw sslmo
 IMG=supabase/postgres:17.12.0.005          # pg_dump 17.12 (서버 17 과 같은 메이저)
 docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -n public           > public-20261130.sql
 docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -a -t auth.users    > users-20261130.sql
+docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -s -t auth.users    > schema-auth-users-20261130.sql   # 정의만: 복원 판정 대상의 auth.users 를 dev 와 같게(2026-12-07 추가)
 unset PGPASSWORD
 chmod 600 *.sql && sha256sum *.sql && grep -c 'rls_auto_enable' public-20261130.sql
 ```
