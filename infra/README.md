@@ -36,7 +36,9 @@
 | `infra/supabase/tests/`, `rollback/` | 카탈로그 검증(읽기 전용)·RLS 동작 테스트(ROLLBACK)·PostgREST 점검(`api_smoke.py`)·되돌리기 | dev 실행: 검증 8/8, RLS PASS, API 17/17 |
 | `infra/supabase/migrations/0003_rls_auto_enable_revoke.sql` | `public.rls_auto_enable()`(저장소 밖에서 생긴 이벤트 트리거 함수) 의 PUBLIC·anon·authenticated EXECUTE 철회 | **dev 적용됨**(2026-11-30) |
 | `infra/supabase/migrations/0004_versions_agent_runs.sql` | model_versions·dataset_versions·model_status_history·agent_runs·agent_artifacts + jobs 버전 FK 2개 | **dev 적용됨**(2026-11-30). 설계·절차: `docs/SUPABASE_*.md` |
-| `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **초안, 미적용**(PM 승인 필요). `docs/SUPABASE_DB_CONTRACT_0005.md` |
+| `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **dev 적용됨**(0006 의 전제 — 0006 가드가 `jobs.submitted_at` 을 요구). `docs/SUPABASE_DB_CONTRACT_0005.md` |
+| `infra/supabase/migrations/0006_jobs_attempt_id.sql` | `jobs.attempt_id`(실행 시도 소유권) | **dev 적용됨**(`20261202071949`, `docs/AWS_PREDEPLOY_P0_AUDIT.md` 검증 12/12) |
+| `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **미적용**(PM 승인 필요). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
@@ -44,7 +46,7 @@
 | `apps/lambdas/supa.py` | Lambda 용 Supabase REST(표준 라이브러리만) | 단위 테스트 |
 | `infra/aws/iam/*.json` | Lambda 역할 2개(api·dispatcher) 정책 + Lambda 신뢰 정책 (T5) | Access Analyzer |
 | `infra/aws/cloudformation/lavcca-ml-dev.yaml` | SageMaker 학습 실행 역할 `LavccaSageMakerExecutionRole`(학습 컴퓨트는 만들지 않음) | cfn-lint, Access Analyzer |
-| `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책(PM 이 `sso-admin put-inline-policy-to-permission-set` + `provision-permission-set` 로 적용). AI-Dev 는 2026-12-06 적용본과 동일 | Access Analyzer |
+| `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책(PM 이 `sso-admin put-inline-policy-to-permission-set` + `provision-permission-set` 로 적용). AI-Dev 는 2026-12-06 적용본과 동일. **Data 는 변경안(미적용)** — 아래 「Data 권한 세트 변경안」, `simulate_data_policy.py` | Access Analyzer |
 | `infra/aws/s3/customer-uploads-lifecycle.json` | 업로드 버킷 수명 주기 전체본(기존 2개 + `transcribe-tmp/` 1일) | — |
 | `infra/aws/cloudformation/lavcca-audit-cloudtrail.yaml` | 감사 트레일 스택 — **배포본과 동일**(2026-12-06 Change Set `datalake-write-data-events-20261206` 적용). 관리 이벤트 전체 + `lavcca-dev-datalake` 객체 쓰기 데이터 이벤트(읽기 제외) | validate-template |
 | `infra/aws/cloudformation/lavcca-datalake-dev.yaml` | `lavcca-dev-datalake` 를 스택으로 **가져오기(IMPORT)** 위한 템플릿 — 현재 설정 그대로(버전 관리는 2026-12-06 API로 켬, 템플릿도 Enabled). **IMPORT 미적용** | validate-template |
@@ -325,10 +327,19 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 | 주체 | 읽기 | 쓰기 | 그 밖 |
 |---|---|---|---|
 | AI-Dev (이지후) | processed·labeled·datasets·experiments, `ai-output/*`(dev E2E 결과 `ai-output/{job_id}/attempts/` 포함, 2026-12-06 적용) | experiments/ 만 (ai-output/ 쓰기 회수 2026-12-06) | 워커·Lambda 4개(api·dispatcher·task-stopped·reconciler) 로그 읽기, ECS lavcca-dev 태스크 조회, ECR lavcca-worker 이미지 조회(push 없음), SQS lavcca-dev-jobs·DLQ 속성 조회(수신·삭제·전송 없음). raw/·고객 업로드 버킷 명시 거부. SageMaker 학습·PassRole·Transcribe·ECR push 는 미적용(별도 승인) |
-| Data (고균탁) | raw·processed·labeled·datasets·ai-output | raw·processed·labeled·datasets | 삭제 권한 없음(데이터레이크 버전 관리 전) |
+| Data (고균탁) | 적용본: raw·processed·labeled·datasets·ai-output → 변경안: raw·processed·labeled·datasets·experiments, `ai-output/*` 명시 거부 | raw·processed·labeled·datasets (변경안: `raw/archive/*`·`raw/news/genspark/*` 쓰기 명시 거부) | 삭제 권한 없음. 고객 업로드 버킷: 적용본은 허용 없음(암묵 거부), 변경안은 명시 거부 |
 | ECS 워커 태스크 | uploads/ | ai-output/, transcribe-tmp/(삭제 포함) | Transcribe `lavcca-asr-*`, Rekognition DetectLabels(기본 꺼짐) |
 | ECS 실행 역할 | — | — | ECR pull, 로그, 시크릿 `lavcca/dev/worker` 하나 |
 | SageMaker 실행 역할 | datasets/controversy/ | models/, experiments/ | 학습 로그·지표, `lavcca-*` ECR pull |
+
+### Data 권한 세트 변경안 (2026-12-06, 미적용 — PM 승인 후 적용)
+
+- 왜: `ai-output/{job}/attempts/{attempt}/` 에 고객용 `report.md`·`report.pdf` 와 내부 분석 `_internal/report.json`·`_internal/transcripts/`(고객 영상 음성 전사)가 함께 있다. 적용본 Data 는 이 경로를 목록·읽기할 수 있다. datainfra 코드가 이 경로를 쓰지 않는 것은 접근통제가 아니다.
+- 구분: **고객 결과 = `ai-output/`**(백엔드 다운로드 API·AI-Dev 디버깅만). **내부 연구용 분석 결과 = `experiments/`**(AI-Dev 만 쓰기, 고객 job 결과를 넣지 않는다 — 테스트·내부 영상만). Data 는 `experiments/` 읽기로 AI 판정 대조(검수시트)를 한다.
+- 바뀌는 것: Data 의 `ai-output/` 목록·읽기 제거 + 읽기 명시 거부, `experiments/` 목록·읽기 추가, NocoDB 아카이브(`raw/archive/*`, `raw/news/genspark/*`) 덮어쓰기 명시 거부, 고객 업로드 버킷 명시 거부 복원(저장소 정책에는 있었으나 적용본에 없음 — 드리프트). 수집·전처리·라벨링·export·데이터셋 쓰기는 그대로.
+- 검증(IAM 시뮬레이터, 2026-12-06): 20개 경우 모두 기대값. 적용본 대비 바뀌는 것은 `experiments/` 목록·읽기(허용), `ai-output/` 목록(암묵 거부)·읽기 2건(명시 거부), 아카이브 쓰기 2건(명시 거부), 고객 업로드(암묵→명시 거부)뿐. Access Analyzer `validate-policy` 지적 0건.
+- 적용: `aws sso-admin put-inline-policy-to-permission-set --instance-arn <inst> --permission-set-arn <Data> --inline-policy file://infra/aws/iam/identity-center/data-inline-policy.json` → `aws sso-admin provision-permission-set … --target-type ALL_PROVISIONED_ACCOUNTS`. 확인: 고균탁 PC 에서 data 저장소 `tools/check_data_env.py --profile lavcca-data` 의 boundary PASS.
+- 되돌리기: 적용 전 `get-inline-policy-for-permission-set` 출력을 저장해 두고 같은 명령으로 다시 넣는다.
 
 S3 경로: 입력 `uploads/{job_id}/파일`(30일), Transcribe 임시 `transcribe-tmp/{job_id}/`(1일, 워커가 job_id 를 붙인다),
 결과 `ai-output/{job_id}/report.*` + `_internal/`, 학습 `raw/ processed/ labeled/ datasets/controversy/{version}/ models/ experiments/`.
