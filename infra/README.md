@@ -306,9 +306,9 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 
 **유료다.** 실행은 PM 이 승인한 범위(건수·비용 상한)에서만, 큐 매핑 활성화·비활성화는 PM(Lavcca-Admin)이 한다.
 
-- 테스트 계정: Supabase dev 의 **E2E 전용 일반 사용자 1개**(`role=authenticated`, app_metadata 역할 없음, 2026-12-06 생성). 관리자·service_role 이 아니다 — RLS 로 자기 작업만 보이고 Auth 관리자 API 는 403. 하루 작업 수는 API `DAILY_JOB_LIMIT`(5) 이 사용자 단위로 제한한다.
+- 테스트 계정: Supabase dev 의 **PM 검수 전용 E2E 일반 사용자 1개**(`role=authenticated`, app_metadata 역할 없음, 2026-12-06 생성). **다른 사람(AI-Dev 포함)에게 인증 정보를 넘기지 않는다** — AI-Dev 가 E2E 를 직접 돌리려면 PM 이 그 사람 전용 일반 사용자를 따로 만든다(미정). 관리자·service_role 이 아니다 — RLS 로 자기 작업만 보이고 Auth 관리자 API 는 403. 하루 작업 수는 API `DAILY_JOB_LIMIT`(5) 이 사용자 단위로 제한한다.
 - 설정 파일: 저장소 **밖** `~/.config/lavcca/e2e-dev.env`(폴더 700, 파일 600). 키 5개 — `E2E_API_URL`(스택 `lavcca-api-dev` 출력 `ApiEndpoint`), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`(`sb_publishable_…`), `E2E_EMAIL`, `E2E_PASSWORD`. `sb_secret_`·service_role·AWS 자격증명은 넣지 않는다.
-- 받는 법: PM 이 파일을 직접(암호화된 1:1 전달, 예: 회사 비밀번호 관리자 공유) 넘긴다. 채팅·Discord·Notion·GitHub·이메일 본문에 값을 붙이지 않는다. 받은 쪽은 같은 경로에 두고 `chmod 700 ~/.config/lavcca && chmod 600 ~/.config/lavcca/e2e-dev.env`.
+- 이 파일은 PM 워크스테이션에만 둔다. 다른 사람용 계정을 만들면 같은 형식의 파일을 그 사람 PC 에 따로 두고(`chmod 700 ~/.config/lavcca && chmod 600 ~/.config/lavcca/e2e-dev.env`), 값은 채팅·Discord·Notion·GitHub·이메일 본문에 붙이지 않는다.
 - 실행(값이 셸 기록·출력에 남지 않게 하위 셸에서 읽는다):
 
       ( set -a; . ~/.config/lavcca/e2e-dev.env; set +a
