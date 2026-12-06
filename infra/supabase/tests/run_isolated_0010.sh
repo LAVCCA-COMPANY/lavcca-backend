@@ -59,6 +59,33 @@ race_exact() {
   sql postgres -c "delete from public.jobs where id like 'race10\_%'" >/dev/null
 }
 
+# 직렬화를 타이밍 운에 맡기지 않고 본다: 이미 2건인 팀원으로 A 가 3건째를 만든 뒤 커밋 전에 멈춰 있는 동안
+# B 가 같은 팀원으로 생성 → 잠금이 있으면 B 는 기다리다 statement_timeout, 잠금이 없으면 B 가 바로 4건째(true)를 만든다.
+# A 커밋 뒤 B 를 다시 부르면 false, 최종 3건.
+race_serialized() {
+  local apid out n
+  sql postgres -c "insert into public.internal_principals (principal_id, sso_username, permission_sets) values ('race10s', 'Race10S', array['Data'])" \
+    -c "insert into public.jobs (id, owner_principal, status, input_key) select 'race10s_' || g, 'race10s', 'ok', 'uploads/race10s_' || g || '/a.mp4' from generate_series(1, 2) g" \
+    >/dev/null || return 1
+  sql postgres -c "set application_name = 'race10_a'" -c "begin" -c "set local role service_role" \
+    -c "select public.lavcca_create_internal_job('race10s_a', 'race10s', 'uploads/race10s_a/a.mp4', 'a.mp4', true)" \
+    -c "select pg_sleep(6)" -c "commit" >/dev/null &
+  apid=$!
+  for _ in $(seq 1 50); do   # A 가 행을 넣었다(jobs 에 RowExclusiveLock) = 3건째를 만들고 커밋 전
+    [ "$(sql postgres -c "select count(*) from pg_locks l join pg_stat_activity a using (pid)
+          where a.application_name = 'race10_a' and l.relation = 'public.jobs'::regclass and l.mode = 'RowExclusiveLock' and l.granted")" = 1 ] && break
+    sleep 0.1
+  done
+  out="$(sql postgres -c "set statement_timeout = '1500ms'" -c "set role service_role" \
+           -c "select public.lavcca_create_internal_job('race10s_b', 'race10s', 'uploads/race10s_b/a.mp4', 'a.mp4', true)" 2>&1)"
+  case "$out" in *"statement timeout"*) ;; *) echo "B 가 기다리지 않음(잠금 없음): $out"; wait "$apid"; return 1 ;; esac
+  wait "$apid" || return 1
+  same "$(sql postgres -c "set role service_role" -c "select public.lavcca_create_internal_job('race10s_b', 'race10s', 'uploads/race10s_b/a.mp4', 'a.mp4', true)")" f || return 1
+  n="$(sql postgres -c "select count(*) from public.jobs where owner_principal = 'race10s'")"
+  same "$n" 3 || return 1
+  sql postgres -c "delete from public.jobs where owner_principal = 'race10s'" -c "delete from public.internal_principals where principal_id = 'race10s'" >/dev/null
+}
+
 echo "이미지 $IMAGE"
 check "기준선(dev 상태) 0001~0007·0009 + 기존 데이터" base
 C0="$(checksum)"
@@ -74,6 +101,7 @@ check "회귀: 0005_test PASS(고객 작업 생성·한도)" test_pass tests/000
 check "회귀: 0006_test PASS" test_pass tests/0006_test.sql
 check "회귀: 0007_test PASS(supabase_admin)" test_pass tests/0007_test.sql supabase_admin
 check "동시 20건: 같은 팀원은 정확히 3건, 다른 팀원 무관" race_exact
+check "직렬화(결정적): 커밋 전 3건째가 있으면 다음 생성은 기다림 → 커밋 뒤 false" race_serialized
 check "재실행 거부(가드)" expect_fail mig migrations/0010_internal_create_job.sql
 check "되돌리기" mig rollback/0010_internal_create_job_down.sql
 same_schema() { schema > "$WORK/schema_after.sql"; diff "$WORK/schema_before.sql" "$WORK/schema_after.sql" | head -20; cmp -s "$WORK/schema_before.sql" "$WORK/schema_after.sql"; }

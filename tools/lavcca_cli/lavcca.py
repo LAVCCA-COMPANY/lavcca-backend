@@ -33,6 +33,15 @@ class CliError(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """리디렉션을 따라가지 않는다 — urllib 은 따라갈 때 Authorization·세션 토큰 헤더를 새 주소로 그대로 보낸다."""
+    def redirect_request(self, *args, **kwargs):
+        return None   # 3xx 는 HTTPError 로 올라와 _http 가 상태 코드로 돌려준다
+
+
+_open = urllib.request.build_opener(_NoRedirect).open
+
+
 def _session(profile):
     try:
         import botocore.session
@@ -52,7 +61,7 @@ def _http(req, timeout, opener):
         raise CliError(f"서버에 연결할 수 없습니다: {e.reason}")
 
 
-def call(session, method, path, body=None, query=None, api=None, opener=urllib.request.urlopen):
+def call(session, method, path, body=None, query=None, api=None, opener=_open):
     """서명한 내부 API 호출 → (상태, JSON). 서명 범위는 execute-api / ap-northeast-2 고정."""
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
@@ -63,7 +72,10 @@ def call(session, method, path, body=None, query=None, api=None, opener=urllib.r
         raise CliError(f"AWS 로그인이 필요합니다({type(e).__name__}): aws sso login --profile <프로필>")
     if not frozen:
         raise CliError("AWS 자격증명이 없습니다: aws sso login --profile <프로필>")
-    url = (api or os.getenv("LAVCCA_API") or DEFAULT_API).rstrip("/") + path
+    base = (api or os.getenv("LAVCCA_API") or DEFAULT_API).rstrip("/")
+    if not base.startswith("https://"):
+        raise CliError("LAVCCA_API 는 https:// 주소여야 합니다(서명 헤더를 평문으로 보내지 않는다)")
+    url = base + path
     if query:
         url += "?" + "&".join(f"{k}={v}" for k, v in query.items())
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
@@ -113,7 +125,7 @@ def multipart(fields: dict, path: str):
     return _Chain([io.BytesIO(head), open(path, "rb"), io.BytesIO(tail)]), f"multipart/form-data; boundary={boundary}", size
 
 
-def upload(session, path, include_copyright=True, api=None, opener=urllib.request.urlopen):
+def upload(session, path, include_copyright=True, api=None, opener=_open):
     if not os.path.isfile(path):
         raise CliError(f"파일 없음: {path}")
     job = _ok(*call(session, "POST", "/internal/v1/jobs", {"file_name": os.path.basename(path), "size_bytes": os.path.getsize(path),
@@ -127,7 +139,7 @@ def upload(session, path, include_copyright=True, api=None, opener=urllib.reques
     return job["job_id"]
 
 
-def download(files, folder, opener=urllib.request.urlopen):
+def download(files, folder, opener=_open):
     """서버가 준 링크를 폴더에 받는다. 파일 이름은 마지막 부분만(경로 조작 방지)."""
     os.makedirs(folder, exist_ok=True)
     saved = []
@@ -145,7 +157,7 @@ def download(files, folder, opener=urllib.request.urlopen):
     return saved
 
 
-def main(argv=None, session=None, opener=urllib.request.urlopen, out=sys.stdout):
+def main(argv=None, session=None, opener=_open, out=sys.stdout):
     p = argparse.ArgumentParser(prog="lavcca", description="LAVCCA 내부 분석 CLI(AWS SSO 서명)")
     p.add_argument("--profile", help="AWS SSO 프로필(기본 AWS_PROFILE)")
     sub = p.add_subparsers(dest="cmd", required=True)
