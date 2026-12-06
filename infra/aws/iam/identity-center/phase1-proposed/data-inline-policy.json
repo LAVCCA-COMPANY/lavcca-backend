@@ -65,7 +65,7 @@
             "Sid": "InvokeInternalTeamApi",
             "Effect": "Allow",
             "Action": "execute-api:Invoke",
-            "Resource": "arn:aws:execute-api:ap-northeast-2:811720213816:f2dacenubd/*/*/internal/v1/*"
+            "Resource": "arn:aws:execute-api:ap-northeast-2:__ACCOUNT_ID__:f2dacenubd/*/*/internal/v1/*"
         }
     ]
 }

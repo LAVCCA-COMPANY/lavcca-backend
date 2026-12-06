@@ -321,7 +321,8 @@ def test_proposed_policy_is_live_plus_one_scoped_invoke(live, proposed):
     assert b["Statement"][:-1] == a["Statement"] and b["Version"] == a["Version"]
     new = b["Statement"][-1]
     assert new["Effect"] == "Allow" and new["Action"] == "execute-api:Invoke"
-    assert re.fullmatch(r"arn:aws:execute-api:ap-northeast-2:(\d{12}|__ACCOUNT_ID__):f2dacenubd/\*/\*/internal/v1/\*", new["Resource"])
+    assert re.fullmatch(r"arn:aws:execute-api:ap-northeast-2:__ACCOUNT_ID__:f2dacenubd/\*/\*/internal/v1/\*", new["Resource"])
     text = json.dumps(b)
+    assert not re.search(r"\b\d{12}\b", text)   # 공개 저장소: 계정 ID 는 __ACCOUNT_ID__ 로만
     assert "sts:AssumeRole" not in text and "iam:PassRole" not in text and "ecs:RunTask" not in text
     assert len(json.dumps(b, separators=(",", ":"))) < 10240   # Permission Set 인라인 정책 한도
