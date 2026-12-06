@@ -65,7 +65,7 @@ model: inherit
 - **Production code(수정 금지, Edit/Write 사용 불가)**: `app.py`,
   `mvp_ver_1_9_3.py`, `mvp_ver_1_9_2.py`, `risk_trigger.py`,
   `similar_case_engine.py`, `spread_signals.py`, `pdf_report_generator.py`,
-  `pdf_from_md.py`, `casedb_sync.py`, `copyright_detector/` 내부 소스,
+  `pdf_from_md.py`, `copyright_detector/` 내부 소스,
   그리고 정책 파일(`rules.yaml`, `controversy_labels.yaml`,
   `worst_actions_map.yaml`, `report_template_v1_9_3.md`) 전부.
   버그를 발견해도 여기는 절대 건드리지 않습니다 — 고치는 것은 담당
