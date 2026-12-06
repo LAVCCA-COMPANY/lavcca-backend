@@ -337,5 +337,5 @@ to sign up at https://www.firecrawl.dev/signin.
 Use this API key for this onboarding session:
 
 ```dotenv
-FIRECRAWL_API_KEY=fc-c803af5e8f18417fbd496f9ace5f2383
+FIRECRAWL_API_KEY=fc-****MASKED-2026-12-07****
 ```
