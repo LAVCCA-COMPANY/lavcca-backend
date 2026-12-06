@@ -309,7 +309,7 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 
 | 주체 | 읽기 | 쓰기 | 그 밖 |
 |---|---|---|---|
-| AI-Dev (이지후) | processed·labeled·datasets·models·experiments, `ai-output/test-*` | experiments/ | ECR lavcca-worker push/pull, 워커·SageMaker 로그, ECS 태스크 조회, `lavcca-*` 학습 작업(인스턴스 4종·최대 4시간), SageMaker 역할 PassRole, Service Quotas 읽기, Transcribe `lavcca-asr-dev-*` |
+| AI-Dev (이지후) | processed·labeled·datasets·models·experiments, `ai-output/test-*`, dev 분석 결과 `ai-output/*/attempts/*`(목록은 `ai-output/` 접두사만) | experiments/ (ai-output/ 쓰기 없음) | ECR lavcca-worker push/pull, 워커·Lambda 4개(api·dispatcher·task-stopped·reconciler)·SageMaker 로그, ECS 태스크 조회, SQS lavcca-dev-jobs·DLQ 속성 조회(메시지 수신·삭제·전송 없음), `lavcca-*` 학습 작업(인스턴스 4종·최대 4시간), SageMaker 역할 PassRole, Service Quotas 읽기, Transcribe `lavcca-asr-dev-*` |
 | Data (고균탁) | raw·processed·labeled·datasets·ai-output | raw·processed·labeled·datasets | 삭제 권한 없음(데이터레이크 버전 관리 전) |
 | ECS 워커 태스크 | uploads/ | ai-output/, transcribe-tmp/(삭제 포함) | Transcribe `lavcca-asr-*`, Rekognition DetectLabels(기본 꺼짐) |
 | ECS 실행 역할 | — | — | ECR pull, 로그, 시크릿 `lavcca/dev/worker` 하나 |
