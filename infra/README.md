@@ -46,8 +46,8 @@
 | `infra/aws/cloudformation/lavcca-ml-dev.yaml` | SageMaker 학습 실행 역할 `LavccaSageMakerExecutionRole`(학습 컴퓨트는 만들지 않음) | cfn-lint, Access Analyzer |
 | `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책(PM 이 `sso-admin put-inline-policy-to-permission-set` + `provision-permission-set` 로 적용). AI-Dev 는 2026-12-06 적용본과 동일 | Access Analyzer |
 | `infra/aws/s3/customer-uploads-lifecycle.json` | 업로드 버킷 수명 주기 전체본(기존 2개 + `transcribe-tmp/` 1일) | — |
-| `infra/aws/cloudformation/lavcca-audit-cloudtrail.yaml` | 감사 트레일 스택 — **배포본 그대로**(2026-12-03 `get-template` 와 바이트 동일). 관리 이벤트만, S3 데이터 이벤트 없음 | validate-template |
-| `infra/aws/cloudformation/lavcca-datalake-dev.yaml` | `lavcca-dev-datalake` 를 스택으로 **가져오기(IMPORT)** 위한 템플릿 — 현재 설정 그대로, 버전 관리 없음. **미적용** | validate-template |
+| `infra/aws/cloudformation/lavcca-audit-cloudtrail.yaml` | 감사 트레일 스택 — **배포본과 동일**(2026-12-06 Change Set `datalake-write-data-events-20261206` 적용). 관리 이벤트 전체 + `lavcca-dev-datalake` 객체 쓰기 데이터 이벤트(읽기 제외) | validate-template |
+| `infra/aws/cloudformation/lavcca-datalake-dev.yaml` | `lavcca-dev-datalake` 를 스택으로 **가져오기(IMPORT)** 위한 템플릿 — 현재 설정 그대로(버전 관리는 2026-12-06 API로 켬, 템플릿도 Enabled). **IMPORT 미적용** | validate-template |
 
 테스트: `cd "apps/worker" && python -m pytest tests -q` · `cd apps/lambdas && python -m pytest tests -q`
 
