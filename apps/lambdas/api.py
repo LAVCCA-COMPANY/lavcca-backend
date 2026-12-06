@@ -11,6 +11,10 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
 상태 조회는 웹이 Supabase 에서 직접 jobs 를 읽는다(RLS: 자기 것만).
 
+내부 팀원 API(/internal/v1/*, API GW 라우트 AuthorizationType=AWS_IAM — Supabase 토큰을 쓰지 않는다):
+  GET  /internal/v1/me      SigV4 서명자(AWS SSO 세션)를 internal_principals(0009)와 맞춰 본인 신원·권한을 돌려준다
+  신원 확인은 internal_auth.py. 환경변수 INTERNAL_ACCOUNT_ID(배포: AWS::AccountId).
+
 환경변수: UPLOAD_BUCKET(고객 업로드, 예 lavcca-dev-customer-uploads), UPLOAD_PREFIX(기본 uploads/),
           OUTPUT_BUCKET(결과, 예 lavcca-dev-datalake), OUTPUT_PREFIX(기본 ai-output/),
           QUEUE_URL, SUPABASE_SECRET_ARN(배포: Secrets Manager JSON) 또는 SUPABASE_URL·SUPABASE_ANON_KEY·SUPABASE_SERVICE_ROLE_KEY,
@@ -23,6 +27,7 @@ import os
 import re
 import uuid
 
+import internal_auth
 import jobmsg
 from jobmsg import ATTEMPT_ID_RE
 from supa import Supabase, SupabaseError, config as supa_config
@@ -58,6 +63,13 @@ def sqs():
         import boto3
         _clients["sqs"] = boto3.client("sqs")
     return _clients["sqs"]
+
+
+def iam():
+    if "iam" not in _clients:
+        import boto3
+        _clients["iam"] = boto3.client("iam")
+    return _clients["iam"]
 
 
 def supabase():
@@ -205,9 +217,26 @@ def handler(event, context=None):
         return _err(500, "INTERNAL", "서버 오류")
 
 
+def _internal_route(event, method, path):
+    """/internal/* 는 AWS_IAM 문맥만 본다 — Authorization 헤더(SigV4·Bearer 무엇이든)·본문의 사용자 정보는 신원에 쓰지 않는다."""
+    try:
+        who = internal_auth.resolve(event, os.getenv("INTERNAL_ACCOUNT_ID", ""), internal_auth.supabase_lookup(supabase()),
+                                    get_role=lambda name: iam().get_role(RoleName=name)["Role"])
+    except internal_auth.AuthError as e:
+        print(f"internal 거부: {e.code} {method} {path}")
+        return _err(e.status, e.code, e.message)
+    if method == "GET" and path == "/internal/v1/me":
+        print(f"internal: {who.principal_id} {method} {path}")
+        return _resp(200, {"principal_id": who.principal_id, "sso_username": who.sso_username,
+                           "permission_set": who.permission_set, "role": "admin" if who.is_admin else "member"})
+    return _err(404, "ROUTE_NOT_FOUND", "없는 경로")
+
+
 def _route(event):
     http = (event.get("requestContext") or {}).get("http") or {}
     method, path = http.get("method", ""), event.get("rawPath", "")
+    if path == "/internal" or path.startswith("/internal/"):
+        return _internal_route(event, method, path)
     auth = (event.get("headers") or {}).get("authorization", "")
     token = auth[7:] if auth.lower().startswith("bearer ") else ""
     try:

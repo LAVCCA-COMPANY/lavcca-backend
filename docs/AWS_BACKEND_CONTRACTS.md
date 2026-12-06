@@ -27,6 +27,25 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 503 | `AUTH_UNAVAILABLE` · `UPSTREAM_UNAVAILABLE` | Supabase Auth 장애(401 과 구분) / Supabase 데이터 API 오류 | 잠시 후 |
 
+### 1-1. 내부 팀원 API (`/internal/v1/*`, 2026-12-06 Phase 1 — 미배포)
+
+인증: Supabase 토큰이 아니라 **AWS SigV4**(IAM Identity Center 임시 자격증명, 서비스 `execute-api`). API GW 라우트 `AuthorizationType: AWS_IAM`.
+신원은 서명자 ARN 에서만 정한다(`apps/lambdas/internal_auth.py`). 요청 헤더·본문·쿼리의 사용자명·owner 는 무시한다.
+
+| 요청 | 성공 | 본문 |
+|---|---|---|
+| `GET /internal/v1/me` | 200 | `{"principal_id", "sso_username", "permission_set", "role": "admin"\|"member"}` |
+
+| HTTP | code | 언제 |
+|---|---|---|
+| 403 | (API GW) | 서명 없음·틀림·`execute-api:Invoke` 권한 없음 — Lambda 까지 오지 않음 |
+| 401 | `IAM_AUTH_REQUIRED` | Lambda 에 AWS_IAM 문맥 없음(설정 오류 방어) |
+| 403 | `NOT_SSO_PRINCIPAL` · `WRONG_ACCOUNT` · `IDENTITY_MISMATCH` | SSO 역할이 아님(이름만 비슷한 역할·`/aws-reserved/sso.amazonaws.com/` 경로 밖·RoleId 불일치 포함) / 다른 계정 / ARN·userId 세션 불일치 |
+| 403 | `PRINCIPAL_NOT_ALLOWED` | 미등록·비활성·허용 안 된 Permission Set(구분해 알려 주지 않음) |
+| 404 | `ROUTE_NOT_FOUND` | 인증 뒤 없는 경로 |
+| 503 | `UPSTREAM_UNAVAILABLE` | Supabase 조회 오류(허용으로 넘어가지 않음) |
+| 503 | `IAM_UNAVAILABLE` | SSO 역할 확인(`iam:GetRole`) 일시 오류(쓰로틀 등). 허용으로 넘어가지 않음 |
+
 ## 2. SQS 작업 메시지 v1 (`apps/lambdas/jobmsg.py`)
 
 `{"v": 1, "job_id", "input_key": "<UPLOAD_PREFIX><job_id>/<파일명>", "include_copyright": bool, "defers"?: int≥0}`
@@ -94,6 +113,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | dispatcher Lambda | `lavcca-worker:*` RunTask(클러스터 조건), ListTasks(조건), 워커 역할 2개 PassRole(ecs-tasks 만), 큐 — S3 없음 | secret 키로 jobs 조건부 갱신 |
 | ECS 워커 | 태스크 역할(업로드 읽기·결과 쓰기·Transcribe), 실행 역할(시크릿 1개) | 시크릿 `lavcca/dev/worker` 의 secret 키(Secrets 로만, Environment 평문 금지) |
 | 웹 | 없음 | publishable 키 + RLS(자기 jobs 만) |
+| 내부 팀원(CLI) | 본인 SSO 세션 + Permission Set 의 `execute-api:Invoke`(`…/internal/v1/*`) 만 | 없음 — API Lambda 가 secret 키로 `internal_principals` 조회 |
 
 secret 키는 서버(Lambda 환경·Secrets Manager)에만 둔다. 응답·SQS 메시지·로그에 넣지 않는다(테스트).
 

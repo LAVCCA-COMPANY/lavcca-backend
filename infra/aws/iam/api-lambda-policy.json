@@ -42,6 +42,12 @@
         "logs:PutLogEvents"
       ],
       "Resource": "arn:aws:logs:ap-northeast-2:__ACCOUNT_ID__:log-group:/aws/lambda/lavcca-dev-api:*"
+    },
+    {
+      "Sid": "VerifySsoRoleForInternalApi",
+      "Effect": "Allow",
+      "Action": "iam:GetRole",
+      "Resource": "arn:aws:iam::__ACCOUNT_ID__:role/aws-reserved/sso.amazonaws.com/*"
     }
   ]
 }

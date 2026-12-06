@@ -141,6 +141,10 @@ Resources:
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub "${ApiLogGroup.Arn}"
+              - Sid: VerifySsoRoleForInternalApi   # internal_auth.py: 서명 역할이 IAM Identity Center 예약 path 의 역할인지(읽기 전용)
+                Effect: Allow
+                Action: iam:GetRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*"
 
   DispatcherRole:
     Type: AWS::IAM::Role
@@ -271,6 +275,7 @@ Resources:
           SUPABASE_SECRET_ARN: !Ref LambdaSecret
           DAILY_JOB_LIMIT: !Ref DailyJobLimit
           MAX_UPLOAD_MB: !Ref MaxUploadMb
+          INTERNAL_ACCOUNT_ID: !Ref AWS::AccountId   # /internal/* SigV4 서명자 계정 확인(internal_auth.py)
 
   DispatcherFunction:
     Type: AWS::Lambda::Function
@@ -408,6 +413,10 @@ Resources:
   RouteJobFiles:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/files", Target: !Sub "integrations/${ApiIntegration}" }
+  # 내부 팀원 API: AWS SSO 임시 자격증명 SigV4 만(고객 Supabase 토큰 경로와 분리). 호출 권한은 Permission Set 의 execute-api:Invoke
+  RouteInternalMe:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /internal/v1/me", AuthorizationType: AWS_IAM, Target: !Sub "integrations/${ApiIntegration}" }
 
   ApiStage:
     Type: AWS::ApiGatewayV2::Stage
@@ -418,7 +427,7 @@ Resources:
       DefaultRouteSettings: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 10 }
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogGroup.Arn
-        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey","status":"$context.status","latency":"$context.integrationLatency"}'
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey","caller":"$context.identity.userArn","status":"$context.status","latency":"$context.integrationLatency"}'
 
   ApiInvokePermission:
     Type: AWS::Lambda::Permission

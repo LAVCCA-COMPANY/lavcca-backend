@@ -39,10 +39,12 @@
 | `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **dev 적용됨**(0006 의 전제 — 0006 가드가 `jobs.submitted_at` 을 요구). `docs/SUPABASE_DB_CONTRACT_0005.md` |
 | `infra/supabase/migrations/0006_jobs_attempt_id.sql` | `jobs.attempt_id`(실행 시도 소유권) | **dev 적용됨**(`20261202071949`, `docs/AWS_PREDEPLOY_P0_AUDIT.md` 검증 12/12) |
 | `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **미적용**(PM 승인 필요). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
+| `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **미적용**(PM 승인 필요). 검증 `tests/0009_verify.sql`·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
 | `apps/lambdas/dispatcher.py` | SQS → ECS RunTask, 동시 실행 제한, 죽은 태스크 처리 (T5) | 단위 테스트(가짜 ECS/SQS) |
+| `apps/lambdas/internal_auth.py` | 내부 팀원 API(`/internal/v1/*`) 신원 확인: API GW AWS_IAM 문맥의 SSO 역할 ARN → `internal_principals` (헤더·본문 사용자 정보 무시) | 단위·보안 회귀 테스트 `tests/test_internal_auth.py` |
 | `apps/lambdas/supa.py` | Lambda 용 Supabase REST(표준 라이브러리만) | 단위 테스트 |
 | `infra/aws/iam/*.json` | Lambda 역할 2개(api·dispatcher) 정책 + Lambda 신뢰 정책 (T5) | Access Analyzer |
 | `infra/aws/cloudformation/lavcca-ml-dev.yaml` | SageMaker 학습 실행 역할 `LavccaSageMakerExecutionRole`(학습 컴퓨트는 만들지 않음) | cfn-lint, Access Analyzer |
@@ -229,7 +231,7 @@ Supabase MCP 는 `read_only=true` 로 둔다. 다음 마이그레이션도 새 �
 2. IAM 역할(`infra/aws/iam/`, 신뢰 정책 `lambda-trust-policy.json`):
    - `LavccaApiLambdaRole` ← `api-lambda-policy.json`
    - `LavccaDispatcherLambdaRole` ← `dispatcher-lambda-policy.json` (워커 역할 2개 PassRole, `lavcca-worker` RunTask)
-3. Lambda 3개 (Python 3.12, 같은 zip: `cd apps/lambdas && zip ../lambdas.zip supa.py jobmsg.py api.py dispatcher.py`):
+3. Lambda 3개 (Python 3.12, 같은 zip: `cd apps/lambdas && zip ../lambdas.zip supa.py jobmsg.py internal_auth.py api.py dispatcher.py`):
    - `lavcca-dev-dispatcher` 핸들러 `dispatcher.dispatch` — **예약 동시성 1**, SQS 트리거 배치 크기 1, `ReportBatchItemFailures` 켬
    - `lavcca-dev-task-stopped` 핸들러 `dispatcher.task_stopped` — EventBridge 규칙: source `aws.ecs`, detail-type `ECS Task State Change`, `lastStatus=STOPPED`, `clusterArn=lavcca-dev`
    - `lavcca-dev-api` 핸들러 `api.handler` — Function URL(인증 NONE, 인증은 Supabase 토큰으로 코드에서) + CORS(웹 도메인만)
@@ -318,6 +320,26 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 
   `e2e_smoke.py` 는 토큰·키·서명 URL 을 출력하지 않는다. 결과 조회(AI-Dev): `s3://lavcca-dev-datalake/ai-output/{job_id}/attempts/{attempt_id}/`, 로그 `/lavcca/dev/worker`·`/aws/lambda/lavcca-dev-*`.
 - 비밀번호 교체·계정 폐기: PM 이 Supabase 대시보드(Authentication → Users)에서 한다. 파일이 새면 즉시 비밀번호를 바꾼다.
+
+## 내부 팀원 분석 API — Phase 1: SSO 신원 (2026-12-06, 미적용 — PM 승인 후 적용)
+
+새 로그인 계정 없이 기존 IAM Identity Center 세션(최민규 `Lavcca-Admin` · 이지후 `AI-Dev` · 고균탁 `Data` — Permission Set 이름이며
+그룹 이름 `Lavcca-AI-Devs`·`Lavcca-Data` 와 다르다)으로 내부 API 를 부른다. Phase 1 은 신원 확인 `GET /internal/v1/me` 만.
+
+- 인증: 라우트 `AuthorizationType: AWS_IAM`(SigV4). Lambda 는 `requestContext.authorizer.iam.userArn` 만 믿는다 →
+  `arn:aws:sts::<계정>:assumed-role/AWSReservedSSO_<PermissionSet>_<해시>/<SSO UserName>` 형식·계정·`userId` 세션 일치 확인 →
+  `internal_principals` 에서 SSO 사용자명 정확 일치 + 활성 + Permission Set 허용 목록. 역할 해시는 비교하지 않는다(재생성에 안전).
+- SSO 역할 실물 확인: `iam:GetRole`(ApiRole 에 `role/aws-reserved/sso.amazonaws.com/*` 한정)로 역할 Path 가 SSO 예약 경로이고
+  RoleId 가 `userId` 앞부분과 같을 때만 통과(통과 결과만 5분 캐시). 같은 이름의 일반 역할·위조 문맥 → 403, IAM 오류 → 503 `IAM_UNAVAILABLE`.
+- 관리자 = `role=admin` **그리고** 요청 세션이 `Lavcca-Admin`. 헤더·본문·쿼리의 사용자명·owner 는 신원에 쓰지 않는다.
+- 고객 경로(Supabase JWT 3개 라우트)는 그대로. 고객 토큰으로 `/internal/*` 불가(401), SSO 문맥으로 고객 라우트 불가(401).
+- 작업 소유권: `jobs.owner_principal`(내부) / `jobs.user_id`(고객) 중 정확히 하나. 기존 행은 모두 고객 행 → 데이터 변경 없음.
+- 적용 순서(각 단계 PM 승인): ① Supabase 0009 ② Lambda zip(`internal_auth.py` 포함) + `lavcca-api-dev` change set
+  (예상 변경: `RouteInternalMe` Add, `ApiFunction` Modify(환경변수), `ApiStage` Modify(접근 로그에 `caller`), `ApiRole` Modify(`iam:GetRole` SSO 역할 한정)) ③ Permission Set:
+  `identity-center/phase1-proposed/{ai-dev,data}-inline-policy.json`(= 현재 적용본 + `execute-api:Invoke` `…/internal/v1/*` 1개,
+  테스트로 보장) put + provision. Lavcca-Admin 은 AdministratorAccess 라 변경 없음.
+- 확인: 팀원 각자 `aws sso login` 후 서명 호출 → 200 본인 정보. 미서명 403(API GW), 미등록 403.
+- 되돌리기: ③ 이전 적용본 put + provision → ② 이전 템플릿 change set·이전 Lambda 버전 → ① `rollback/0009_…_down.sql`.
 
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 
