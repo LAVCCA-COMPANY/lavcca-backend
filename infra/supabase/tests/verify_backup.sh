@@ -125,6 +125,14 @@ check "public 정책 전체 = 기대 집합(0001 4개${HAS0007:+ + 0007 4개})" 
 has_obj() { [ "$(sql postgres -c "select $1 is not null")" = t ]; }
 has_obj "to_regclass('public.internal_principals')" && check "0009_verify 전부 ok(복원본)" all_ok tests/0009_verify.sql
 has_obj "to_regprocedure('public.lavcca_create_internal_job(text,text,text,text,boolean)')" && check "0010_verify 전부 ok(복원본)" all_ok tests/0010_verify.sql
+# 0011: 원장 권한(SECURITY DEFINER 함수·테이블)과 데이터. 체크섬은 백업 전 dev 에서 같은 식으로 구한 값과 비교한다(LEDGER_MD5=<값> 이면 판정)
+if has_obj "to_regclass('public.cost_ledger')"; then
+  check "0011_verify 전부 ok(복원본)" all_ok tests/0011_verify.sql
+  LEDGER_Q="select count(*) || ':' || md5(coalesce(string_agg(row(id, month, pool, bucket, principal_id, user_id, job_id, seq, attempt_id, kind, amount_usd, basis, detail, created_at)::text, ',' order by id), '')) from public.cost_ledger"
+  got_ledger="$(sql postgres -c "$LEDGER_Q")"
+  echo "원장 체크섬: $got_ledger"
+  [ -n "${LEDGER_MD5:-}" ] && check "원장 체크섬 = 백업 전 값" [ "$got_ledger" = "$LEDGER_MD5" ]
+fi
 echo "행 수: $(sql postgres -c "select string_agg(t || '=' || n, ' ') from (
   select 'jobs' t, count(*) n from public.jobs union all select 'job_steps', count(*) from public.job_steps
   union all select 'feedback', count(*) from public.feedback union all select 'copyright_matches', count(*) from public.copyright_matches
