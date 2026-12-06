@@ -32,8 +32,11 @@ async function dispatch(env, pending) {
       },
       body: JSON.stringify({ ref: "main", inputs: { mode: "apply", hint: JSON.stringify(pending) } }),
     });
-    return r.status === 204 || r.status === 200; // 200 when GitHub returns run details
-  } catch {
+    const ok = r.status === 204 || r.status === 200; // 200 when GitHub returns run details
+    if (!ok) log({ outcome: "dispatch_http_error", status: r.status }); // 401 = token expired/revoked, 403/404 = scope
+    return ok;
+  } catch (e) {
+    log({ outcome: "dispatch_network_error", error: String(e && e.name) });
     return false;
   }
 }
