@@ -13,6 +13,7 @@ union all select 'policies', (select count(*) from pg_policies where policyname 
 union all select 'data_login_roles', coalesce((select string_agg(r.rolname || ' in ' || g.rolname
                      || coalesce(' until ' || r.rolvaliduntil::date, ''), ', ' order by r.rolname)
                    from pg_auth_members m join pg_roles r on r.oid = m.member join pg_roles g on g.oid = m.roleid
-                   where g.rolname in ('lavcca_data_reader', 'lavcca_data_writer') and r.rolcanlogin), '(없음)')
+                   where g.rolname in ('lavcca_data_reader', 'lavcca_data_writer') and r.rolcanlogin
+                     and (m.inherit_option or m.set_option)), '(없음)')   -- PG16+ 생성자(postgres)의 ADMIN 전용 멤버십 제외
 union all select 'dataset_versions_rows', (select count(*) from public.dataset_versions)::text;
 commit;

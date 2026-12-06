@@ -2,6 +2,13 @@
 -- 실행: postgres 로 파일 전체(psql -v ON_ERROR_STOP=1). 끝까지 오면 마지막 SELECT 가 'PASS', 0.
 begin;
 
+-- PG16+: postgres(CREATEROLE, superuser 아님)는 만든 역할에 ADMIN 만 받아 set role 이 거부된다. 이 트랜잭션에서만 SET·INHERIT 도 받게 한다.
+do $$ begin
+  if current_setting('server_version_num')::int >= 160000 then
+    perform set_config('createrole_self_grant', 'set, inherit', true);
+  end if;
+end $$;
+
 create role t7_minkyu login in role lavcca_data_writer;
 create role t7_viewer login in role lavcca_data_reader;
 insert into public.dataset_versions (dataset_family, version, manifest_uri, manifest_sha256)
