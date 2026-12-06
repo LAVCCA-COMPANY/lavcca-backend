@@ -6,7 +6,9 @@ begin
   if exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.roleid
              join pg_roles u on u.oid = m.member
              where r.rolname in ('lavcca_data_reader', 'lavcca_data_writer')
-               and u.rolname not in ('lavcca_data_reader', 'lavcca_data_writer')) then
+               and u.rolname not in ('lavcca_data_reader', 'lavcca_data_writer')
+               -- PG16+: 역할을 만든 postgres 는 ADMIN 만 가진 멤버로 자동 등록된다(SET·INHERIT 없음) — 사람 역할이 아니다
+               and (m.inherit_option or m.set_option)) then
     raise exception '0007 되돌리기: 데이터팀 로그인 역할이 남아 있음 — 먼저 drop role <사람 역할>';
   end if;
 end $$;
