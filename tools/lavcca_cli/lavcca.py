@@ -8,6 +8,7 @@ lavcca — 내부 팀원용 분석 CLI (Phase 2). 본인 AWS SSO 세션으로 /i
   lavcca [--profile P] status 작업ID              상태
   lavcca [--profile P] list [--all]               내 작업 목록(--all 은 관리자만)
   lavcca [--profile P] files 작업ID [--download 폴더]   결과 파일 링크(받기)
+  lavcca [--profile P] budget [--all] [--json]    이번 달(KST) 내 분석 예산(--all 은 관리자: 전체 버킷)
 
 필요: Python 3.10+, `pip install botocore`, 먼저 `aws sso login --profile P`. 프로필 기본값은 AWS_PROFILE.
 자격증명·토큰은 화면·파일에 쓰지 않는다. 서버 주소는 LAVCCA_API(기본 dev).
@@ -157,6 +158,24 @@ def download(files, folder, opener=_open):
     return saved
 
 
+def budget_lines(st: dict) -> list:
+    """서버(0011 lavcca_budget_status)가 계산한 금액을 사람이 읽는 줄로. 경고 50·80·100%."""
+    lines = [f"{st.get('month', '?')[:7]} 분석 예산(KST 월, 매월 1일 자동 초기화)"]
+    if st.get("halt"):
+        lines.append("⛔ 긴급 중단 중 — 새 분석이 실행되지 않습니다(PM)")
+    if st.get("program_hold"):
+        lines.append("⛔ 프로그램 보류 중 — 정산 누락 반복(PM 확인 필요)")
+    for b in st.get("buckets") or []:
+        lim, used, opened = (float(b.get(k) or 0) for k in ("limit_usd", "used_usd", "open_reserved_usd"))
+        pct = used / lim * 100 if lim > 0 else (100.0 if used > 0 else 0.0)
+        warn = next((f"  ⚠️ {t}% 이상" for t in (100, 80, 50) if pct >= t), "") if lim > 0 else "  (한도 $0 — 제출 불가)"
+        hold = "  ⛔ 보류" if b.get("hold") else ""
+        lines.append(f"  {b.get('bucket')}: 한도 ${lim:.2f} · 사용 ${used:.2f}({pct:.0f}%, 진행 중 예약 ${opened:.2f} 포함)"
+                     f" · 남음 ${max(lim - used, 0):.2f}{warn}{hold}")
+    lines.append("  참고: 사용액은 예약·정산 기준(Fargate 실측 + 엔진 LLM 추정 + Vision 고정)이며 실제 청구의 절대 상한이 아닙니다.")
+    return lines
+
+
 def main(argv=None, session=None, opener=_open, out=sys.stdout):
     p = argparse.ArgumentParser(prog="lavcca", description="LAVCCA 내부 분석 CLI(AWS SSO 서명)")
     p.add_argument("--profile", help="AWS SSO 프로필(기본 AWS_PROFILE)")
@@ -171,6 +190,9 @@ def main(argv=None, session=None, opener=_open, out=sys.stdout):
     f = sub.add_parser("files")
     f.add_argument("job_id")
     f.add_argument("--download", metavar="폴더")
+    b = sub.add_parser("budget")
+    b.add_argument("--all", action="store_true", help="관리자: 전체 버킷")
+    b.add_argument("--json", action="store_true", help="서버 응답 그대로")
     a = p.parse_args(argv)
     if getattr(a, "job_id", None) is not None and not JOB_ID_RE.fullmatch(a.job_id):
         print("오류: 작업 ID 형식이 아닙니다(영문·숫자·_·- 1~64자)", file=sys.stderr)
@@ -190,6 +212,12 @@ def main(argv=None, session=None, opener=_open, out=sys.stdout):
             show(_ok(*call(s, "GET", f"/internal/v1/jobs/{a.job_id}", opener=opener), 200))
         elif a.cmd == "list":
             show(_ok(*call(s, "GET", "/internal/v1/jobs", query={"all": "1"} if a.all else None, opener=opener), 200))
+        elif a.cmd == "budget":
+            st = _ok(*call(s, "GET", "/internal/v1/budget", query={"all": "1"} if a.all else None, opener=opener), 200)
+            if a.json:
+                show(st)
+            else:
+                print("\n".join(budget_lines(st)), file=out)
         elif a.cmd == "files":
             body = _ok(*call(s, "GET", f"/internal/v1/jobs/{a.job_id}/files", opener=opener), 200)
             if a.download:

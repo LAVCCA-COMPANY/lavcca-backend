@@ -198,3 +198,38 @@ def test_default_opener_does_not_follow_redirect_with_signed_headers():
     finally:
         srv.shutdown()
     assert status == 302 and seen == [("/internal/v1/me", "AWS4-HMAC-SHA256 x")]   # /stolen 으로 가지 않음
+
+
+# ── budget (P5-4) ───────────────────────────────────────────────────
+ST = {"month": "2026-12-01", "halt": False, "program_hold": False, "program": {"cap_usd": 60, "used_usd": 9.1},
+      "buckets": [{"bucket": "pm", "limit_usd": 10, "used_usd": 8.2, "open_reserved_usd": 1.4, "hold": False}]}
+
+
+def test_budget_summary_and_warning_thresholds():
+    op = Opener((200, ST))
+    code, out = run(["budget"], op)
+    assert code == 0 and op.reqs[0].full_url == lavcca.DEFAULT_API + "/internal/v1/budget"
+    assert "pm: 한도 $10.00 · 사용 $8.20(82%" in out and "⚠️ 80% 이상" in out and "남음 $1.80" in out
+    assert "절대 상한이 아닙니다" in out                                           # Proxy 전 한계 표시
+
+
+@pytest.mark.parametrize("used,want", [(4.9, None), (5.0, "50%"), (8.0, "80%"), (10.0, "100%"), (11.0, "100%")])
+def test_budget_thresholds(used, want):
+    lines = lavcca.budget_lines(dict(ST, buckets=[dict(ST["buckets"][0], used_usd=used)]))
+    assert ("⚠️" in lines[1]) == bool(want) and (not want or f"⚠️ {want} 이상" in lines[1])
+    assert "남음 $0.00" in lines[1] if used >= 10 else True
+
+
+def test_budget_flags_zero_bucket_and_all_json():
+    lines = lavcca.budget_lines(dict(ST, halt=True, program_hold=True,
+                                     buckets=[{"bucket": "customer_beta", "limit_usd": 0, "used_usd": 0, "hold": True}]))
+    assert any("긴급 중단" in x for x in lines) and any("프로그램 보류" in x for x in lines)
+    assert "제출 불가" in lines[3] and "⛔ 보류" in lines[3]
+    op = Opener((200, ST))
+    code, out = run(["budget", "--all", "--json"], op)
+    assert code == 0 and json.loads(out) == ST and op.reqs[0].full_url.endswith("/internal/v1/budget?all=1")
+
+
+def test_budget_errors_are_reported():
+    op = Opener((403, {"code": "ADMIN_REQUIRED", "error": "관리자만"}))
+    assert run(["budget", "--all"], op)[0] == 1

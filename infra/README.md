@@ -40,7 +40,8 @@
 | `infra/supabase/migrations/0006_jobs_attempt_id.sql` | `jobs.attempt_id`(실행 시도 소유권) | **dev 적용됨**(`20261202071949`, `docs/AWS_PREDEPLOY_P0_AUDIT.md` 검증 12/12) |
 | `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **dev 적용 2026-12-07**(아래 적용 기록). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
 | `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **dev 적용 2026-12-07**(백업 복원 판정 14/14, verify 8/8, test PASS, 전후 스냅숏 동일, 접근 점검 11/11). 검증 `tests/0009_verify.sql`·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
-| `infra/supabase/migrations/0010_internal_create_job.sql` | 내부 작업 생성 함수 `lavcca_create_internal_job`(1인 하루 3건·KST, 한도는 함수 안 상수, service_role 전용). 테이블 변경 없음 | **미적용**(PM 승인 필요). 검증 `tests/0010_verify.sql`·`0010_test.sql`, 되돌리기 `rollback/0010_…_down.sql`, 격리 `tests/run_isolated_0010.sh`(dev 상태 0001~0007·0009 위) |
+| `infra/supabase/migrations/0010_internal_create_job.sql` | 내부 작업 생성 함수 `lavcca_create_internal_job`(1인 하루 3건·KST, 한도는 함수 안 상수, service_role 전용). 테이블 변경 없음 | **dev 적용 2026-12-07**(실 DB 확인 9/9). 검증 `tests/0010_verify.sql`·`0010_test.sql`, 되돌리기 `rollback/0010_…_down.sql`, 격리 `tests/run_isolated_0010.sh`(dev 상태 0001~0007·0009 위) |
+| `infra/supabase/migrations/0011_cost_ledger.sql` | 비용 예약·정산 원장(Phase 5): 버킷·풀·프로그램 한도, 중단·보류 플래그, 추정 파라미터, 추가 전용 원장·외부 청구 스냅숏, RPC 7개(SECURITY DEFINER, service_role 전용) | **미적용**(P5-5 PM 승인 필요). 검증 `tests/0011_verify.sql`·`0011_test.sql`, 되돌리기 `rollback/0011_…_down.sql`(원장 CSV 보관 뒤), 격리 `tests/run_isolated_0011.sh`(25 검사, 복원·체크섬 포함). 운영 `docs/COST_CONTROL_RUNBOOK.md` |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
@@ -356,6 +357,16 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 - 적용 순서(각 단계 PM 승인): ① Supabase 0010 ② Lambda zip + change set(예상: `RouteInternalProxy` Add, Lambda 4개 Modify(코드), `ApiFunction` 환경변수 2개,
   새 파라미터 `InternalSubmitEnabled=false`) ③ 무료 확인(제출 제외) ④ 유료 확인은 별도 승인(매핑·스위치 켜기 → 분석 → 끄기).
 - 되돌리기: ② 이전 템플릿·이전 zip change set → ① `rollback/0010_…_down.sql`.
+
+## Phase 5 비용 통제 (미적용 — P5-5 PM 승인 후 적용)
+
+설계 `PHASE5_COST_CONTROL_DESIGN.md` v2(PM 승인 2026-12-07), 운영 `docs/COST_CONTROL_RUNBOOK.md`.
+- 월 $75 = 분석 변동비 $60(PM $10 · AI 개발 $25 · 데이터 $20 · 예비 $5) + 인프라 고정비 $15(원장 밖, AWS Budgets $30 경보 유지). 고객 베타 전 $0.
+- 코드: 0011(원장) · Lambda 4개(제출 예약, 실행 직전 확인·묶기, 모든 종료 정산, 10분 정리) · 워커 영상 길이 30분 상한 · CLI `budget`.
+- 적용 순서(각 단계 PM 승인): ① 백업 → 복원 리허설 ② Supabase 0011 → verify·test ③ Lambda zip + change set(`RUNNING_MAX_SEC` 4200, 라우트·IAM 변경 없음)
+  ④ 워커 이미지(0eee7c2 + P5-3 커밋 — main 으로 빌드하면 미배포 #85 가 함께 들어감, PM 결정 필요) ⑤ 무료 확인(`budget`, 제출 거부 코드) ⑥ 유료 1건은 별도 승인.
+- 새 Lambda 는 RPC 가 없으면 제출·디스패치가 전부 503·실행 거부라 ②·③ 순서가 바뀌어도 분석은 돌지 않는다.
+- 되돌리기: ④ 이전 이미지 → ③ 이전 zip·템플릿 → ② `rollback/0011_…_down.sql`.
 
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 
