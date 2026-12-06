@@ -376,6 +376,39 @@ def test_run_retry_later_on_transient_gap(tmp_path, monkeypatch):
     assert "일시 장애" in res["error"]
 
 
+# ── P0(12/6): ai risk-labels/v2.3 의 partial(축 일부 미검사·판정 불가)이 깨끗한 ok 로 끝나지 않는다 ──
+def _partial_report(out, transient, failed_axes):
+    p = out / "report_x.json"
+    p.write_text("{}")
+    return {"meta": {"natam_evaluation_status": "partial", "natam_transient": transient,
+                     "natam_failed_axes": failed_axes},
+            "two_tier": {"adjudicated": []}}, str(p)
+
+
+def test_quality_issues_partial_axis():
+    meta = {"natam_evaluation_status": "partial", "natam_transient": True, "natam_failed_axes": ["B"]}
+    _, retry, fail = worker.quality_issues({"meta": meta})
+    assert retry and "B" in retry[0] and fail == []
+    meta = {"natam_evaluation_status": "partial", "natam_transient": False, "natam_failed_axes": ["C"]}
+    assert worker.quality_issues({"meta": meta})[1:] == ([], [])   # 영구 미검사는 재시도 안 함 → partial
+
+
+def test_run_partial_transient_axis_is_retry_later(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (75, "retry_later")
+    assert "B" in res["error"]
+
+
+@pytest.mark.parametrize("failed_axes", [["C"], []])   # 영구 축 미검사 / UNCERTAIN 항목만
+def test_run_partial_evaluation_is_not_plain_ok(tmp_path, monkeypatch, failed_axes):
+    _fake_engine(monkeypatch, lambda out: _partial_report(out, False, failed_axes))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "partial")       # 리포트는 내려받을 수 있지만 ok 는 아님
+    assert "일부 미검사" in res["error"]
+    assert res["quality"]["natam_evaluation_status"] == "partial"
+
+
 def test_run_failed_on_other_error(tmp_path, monkeypatch):
     def analyze(out):
         raise RuntimeError("Gemini 전사 실패: 400 INVALID_ARGUMENT")
