@@ -201,7 +201,7 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub "${DispatcherLogGroup.Arn}"
 
-  TaskStoppedRole:                  # only marks jobs failed: no ECS, SQS or S3
+  TaskStoppedRole:                  # marks jobs failed and settles cost via Supabase (0011): no ECS, SQS or S3
     Type: AWS::IAM::Role
     Properties:
       RoleName: LavccaTaskStoppedLambdaRole
@@ -375,7 +375,7 @@ Resources:
           CLUSTER: !Ref ClusterName
           QUEUE_URL: !Ref JobsQueue
           CLAIM_GRACE_SEC: "600"
-          RUNNING_MAX_SEC: "7200"      # > worker WORKER_TIMEOUT_SEC 3600 + 300 s grace
+          RUNNING_MAX_SEC: "4200"      # > worker WORKER_TIMEOUT_SEC 3600 + 300 s grace, < cost reservation Fargate cap 4800 s (0011)
           QUEUED_MAX_SEC: "21600"
           SUPABASE_SECRET_ARN: !Ref LambdaSecret
 

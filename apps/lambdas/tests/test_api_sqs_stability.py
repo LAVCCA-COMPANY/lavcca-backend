@@ -31,6 +31,7 @@ def test_error_codes_match_code_tests_and_doc():
     root = Path(__file__).resolve().parents[3]
     src = (root / "apps/lambdas/api.py").read_text(encoding="utf-8")
     in_code = {(int(s), c) for s, c in re.findall(r'_err\((\d{3}), "([A-Z_]+)"', src)}
+    in_code |= {(s, c) for c, (s, _) in api.BUDGET_DENY.items()}   # 예산 RPC 거부 코드 → HTTP 표
     in_table = {(s, c) for s, codes in ERROR_CODES.items() for c in codes}
     assert in_code == in_table, in_code ^ in_table
     doc = (root / "docs/AWS_BACKEND_CONTRACTS.md").read_text(encoding="utf-8").split("## 2.")[0]

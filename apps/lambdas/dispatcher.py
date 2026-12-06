@@ -13,15 +13,23 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                          다시 띄우지 않는다: ECS 조회는 최종 일관성이라 재시도 시점에 방금 뜬 태스크가 안 보일 수 있다(이중 실행).
                          안 떴으면 reconcile 이 CLAIM_GRACE_SEC 뒤 태스크 없음을 확인하고 한 번 다시 넣는다
                        · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다
+                       · 비용(0011): claim 뒤·RunTask 직전에 lavcca_budget_prepare_run — 긴급 중단·보류를 여기서도 보고, 열린 예약을
+                         확인(없으면 새로). 거부 → failed(BUDGET_*) + 해제, RunTask 없음. RPC 오류 → RunTask 없이 기존 재시도 경로.
+                         RunTask 성공 또는 결과 불명 → lavcca_budget_bind(이후 그 예약은 해제되지 않고 정산으로만 닫힘).
+                         확실한 실패면 묶지 않고, 마지막 수신일 때만(failed 로 바꾼 뒤) 해제
   task_stopped(event)  EventBridge "ECS Task State Change"(STOPPED). 워커가 상태를 못 남기고
                        죽은 경우(OOM·강제 종료) 그 태스크의 시도(커맨드의 --attempt-id)가 아직 현재 시도인 running 만 failed 로.
                        늦게 온 이전 시도의 이벤트는 새 시도를 건드리지 못한다. 시도 식별자 없는 이벤트는 무시(fail-closed).
+                       모든 종료(exit 0 포함)에서 lavcca_budget_settle: Fargate 초 = pullStartedAt(없으면 startedAt)→stoppedAt
+                       (올림, 최소 60초, 시작 기록 없으면 0), LLM = jobs.llm_cost_usd(그 시도가 현재 시도일 때만, 아니면 null → 예약 상한).
+                       정산 RPC 오류는 예외로 올려 EventBridge 비동기 재시도에 맡긴다(끝내 실패하면 reconcile 의 sweep 이 전액 정산)
   reconcile(event)     EventBridge 일정(10분). 고착 작업 재조정(계약: docs/AWS_BACKEND_CONTRACTS.md §3·§5)
                        · running 이 CLAIM_GRACE_SEC 넘었는데 이 작업의 태스크(startedBy=job-<id>)가 없음
                          (잡은 뒤 RunTask 전에 Lambda 가 죽음 등) → 한 번만 queued 로 되돌려 다시 넣고, 또 그러면 failed
                        · running 이 RUNNING_MAX_SEC 넘었고 태스크가 살아 있음 → StopTask(→ task_stopped 가 failed)
                          태스크가 없으면(중지 이벤트 유실 등) 다시 넣지 않고 failed — 시간 초과 작업을 또 돌리지 않는다
                        · 제출(submitted_at, 0005) 뒤 queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
+                       · lavcca_budget_sweep(0011): 뜬 적 없는 고아 예약 해제, 정산 누락 전액 정산, 누락 반복 시 프로그램 보류
 
 배포 조건: 동시 실행 판단이 경쟁하지 않도록 dispatch Lambda 예약 동시성 1, SQS 배치 크기 1,
           이벤트 소스 매핑에 ReportBatchItemFailures 켜기.
@@ -34,7 +42,7 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
           CAPACITY_PROVIDER(비우면 Fargate 온디맨드, FARGATE_SPOT 이면 Spot — 클러스터에 Spot 용량 공급자 연결 필요.
             회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
           SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY,
-          CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 7200 — 워커 제한 3600+유예 300 보다 길게), QUEUED_MAX_SEC(기본 21600)
+          CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 4200 — 워커 제한 3600+유예 300 보다 길고, 예약의 Fargate 상한 4800초보다 짧게), QUEUED_MAX_SEC(기본 21600)
 """
 import json
 import os
@@ -169,6 +177,25 @@ def _jobs(job_id, status_filter, fields, attempt_id=None) -> bool:
     return bool(supabase().update("jobs", filters, fields))
 
 
+def _release(job_id: str, reason: str) -> None:
+    """묶이지 않은 열린 예약 해제. DB 가 묶인 예약·queued/running 작업이면 거부한다. 실패는 로그만 — sweep 이 다시 본다."""
+    try:
+        r = supabase().rpc("lavcca_budget_release", {"p_job_id": job_id, "p_reason": reason[:200]})
+        print(f"예약 해제: {job_id} {r.get('code') if isinstance(r, dict) else r}")
+    except Exception as e:
+        print(f"예약 해제 실패(sweep 이 처리): {job_id} {type(e).__name__}")
+
+
+def _bind(job_id: str, attempt_id: str) -> None:
+    """태스크가 떴거나 떴을 수 있다 — 예약을 이 시도에 묶는다. 실패는 로그만: 정산이 늦게 묶고, 그것도 없으면 sweep 이 전액 정산."""
+    try:
+        r = supabase().rpc("lavcca_budget_bind", {"p_job_id": job_id, "p_attempt_id": attempt_id})
+        if not (isinstance(r, dict) and r.get("ok")):
+            print(f"예약 묶기 거부: {job_id} {r}")
+    except Exception as e:
+        print(f"예약 묶기 실패(정산·sweep 이 처리): {job_id} {type(e).__name__}")
+
+
 def dispatch(event, context=None):
     limit = max_running()
     prefix = _env("UPLOAD_PREFIX", "uploads/")
@@ -207,14 +234,33 @@ def dispatch(event, context=None):
             if live_tasks(job_id):
                 print(f"건너뜀(이 작업의 태스크가 이미 있음): {job_id}")
                 continue
-            arn = run_worker(msg, attempt_id)
+            # 실행 직전 예산 확인: 긴급 중단·보류·한도. 오류(예외)면 RunTask 없이 아래 재시도 경로
+            prep = supabase().rpc("lavcca_budget_prepare_run", {"p_job_id": job_id, "p_attempt_id": attempt_id})
+            if not (isinstance(prep, dict) and prep.get("ok") is True):
+                code = prep.get("code") if isinstance(prep, dict) else "BUDGET_UNAVAILABLE"
+                if code == "NOT_CURRENT_ATTEMPT":
+                    print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
+                    continue
+                code = code if isinstance(code, str) and code.isupper() else "BUDGET_UNAVAILABLE"
+                if _jobs(job_id, "eq.running", {"status": "failed", "error": f"{code}: 예산 확인에서 실행 거부"[:500]}, attempt_id):
+                    _release(job_id, f"dispatch_denied:{code}")
+                print(f"예산 거부(RunTask 없음): {job_id} {code}")
+                continue
+            try:
+                arn = run_worker(msg, attempt_id)
+            except LaunchUnknown:
+                _bind(job_id, attempt_id)   # 떴을 수 있다 — 해제 금지, 정산 또는 sweep 전액
+                raise
+            _bind(job_id, attempt_id)
             print(f"시작: {job_id} → {arn}")
         except LaunchUnknown as e:
             print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
         except Exception as e:
             last = int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
-                _jobs(job_id, "eq.running", {"status": "failed", "error": f"워커 시작 실패: {type(e).__name__}"[:500]}, attempt_id)
+                # 태스크는 확실히 안 떴다(거부·실패 응답·예산 RPC 오류) — failed 로 바꾼 뒤에만 예약 해제
+                if _jobs(job_id, "eq.running", {"status": "failed", "error": f"워커 시작 실패: {type(e).__name__}"[:500]}, attempt_id):
+                    _release(job_id, f"dispatch_failed:{type(e).__name__}")
             else:
                 _jobs(job_id, "eq.running", {"status": "queued"}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
             print(f"RunTask 실패({'마지막, failed' if last else '재시도'}): {job_id} {type(e).__name__}: {e}")
@@ -250,12 +296,44 @@ def task_stopped(event, context=None):
     if not attempt_id or not ATTEMPT_ID_RE.match(attempt_id):
         return {"skipped": "missing attempt"}
     exit_code = next((c.get("exitCode") for c in d.get("containers", []) if c.get("name") == name), None)
+    out = {"job_id": job_id}
     if exit_code == 0:
-        return {"job_id": job_id, "ok": True}
-    # 이 태스크의 시도가 아직 현재 running 일 때만. 워커가 이미 끝냈거나 새 시도가 잡았으면 바뀌는 행이 없다
-    reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
-    changed = _jobs(job_id, "eq.running", {"status": "failed", "error": reason}, attempt_id)
-    return {"job_id": job_id, "marked_failed": changed}
+        out["ok"] = True
+    else:
+        # 이 태스크의 시도가 아직 현재 running 일 때만. 워커가 이미 끝냈거나 새 시도가 잡았으면 바뀌는 행이 없다
+        reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
+        out["marked_failed"] = _jobs(job_id, "eq.running", {"status": "failed", "error": reason}, attempt_id)
+    out["settle"] = _settle(job_id, attempt_id, d, exit_code)
+    return out
+
+
+def fargate_seconds(detail: dict) -> int:
+    """과금 구간 근사: 이미지 받기 시작(pullStartedAt, 없으면 startedAt) → stoppedAt. 올림, 최소 60초(Fargate 최소 과금 1분).
+    시작 기록이 없으면 0(태스크가 뜨기 전에 멈춤). stoppedAt 이 없으면 이벤트를 받은 지금으로."""
+    start = detail.get("pullStartedAt") or detail.get("startedAt")
+    if not start:
+        return 0
+    t0 = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    stop = detail.get("stoppedAt")
+    t1 = datetime.fromisoformat(stop.replace("Z", "+00:00")) if stop else _utcnow()
+    sec = -(-int((t1 - t0).total_seconds() * 1000) // 1000)
+    return max(60, sec)
+
+
+def _settle(job_id: str, attempt_id: str, detail: dict, exit_code) -> dict:
+    """정산. LLM 추정은 그 시도가 jobs 의 현재 시도일 때만 믿는다(아니면 null → DB 가 예약의 LLM 상한 전액을 쓴다).
+    예외는 그대로 올린다 — Lambda 비동기 재시도, 끝내 실패하면 sweep 이 전액 정산(정산 누락이 한도를 넘기지 못한다)."""
+    rows = supabase().select("jobs", {"id": f"eq.{job_id}", "select": "attempt_id,llm_cost_usd"})
+    llm = None
+    if rows and rows[0].get("attempt_id") == attempt_id and isinstance(rows[0].get("llm_cost_usd"), (int, float)):
+        llm = rows[0]["llm_cost_usd"]
+    r = supabase().rpc("lavcca_budget_settle", {
+        "p_job_id": job_id, "p_attempt_id": attempt_id, "p_fargate_sec": fargate_seconds(detail), "p_llm_usd": llm,
+        "p_detail": {"exit_code": exit_code, "task_arn": str(detail.get("taskArn", ""))[-120:],
+                     "stop_code": str(detail.get("stopCode", ""))[:64]}})
+    code = r.get("code") if isinstance(r, dict) else None
+    print(f"정산: {job_id} {code} {r.get('settled_usd') if isinstance(r, dict) else ''}")
+    return {"code": code, "settled_usd": r.get("settled_usd") if isinstance(r, dict) else None}
 
 
 def live_tasks(job_id: str) -> list:
@@ -267,7 +345,7 @@ def live_tasks(job_id: str) -> list:
 
 def reconcile(event=None, context=None):
     """고착 작업 정리. 모든 갱신은 조건부(상태 + started_at)라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다."""
-    grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "7200"))
+    grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "4200"))
     out = {"requeued": [], "failed": [], "stopped": []}
     rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}",
                                       "select": "id,input_key,include_copyright,error,started_at",
@@ -306,4 +384,8 @@ def reconcile(event=None, context=None):
                              {"status": "failed", "error": "대기열에서 처리되지 않음(시간 초과)"}):
             out["failed"].append(job["id"])
     print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")
+    try:   # 상태 정리 뒤에(방금 failed 로 바뀐 작업도 다음 sweep 에서 본다). 실패해도 위 정리는 유지(다음 10분에 다시)
+        print(f"budget sweep: {json.dumps(supabase().rpc('lavcca_budget_sweep', {}), ensure_ascii=False)}")
+    except Exception as e:
+        print(f"budget sweep 실패: {type(e).__name__}")
     return out

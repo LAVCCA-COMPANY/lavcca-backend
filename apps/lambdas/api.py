@@ -4,7 +4,9 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
   POST /jobs                {"file_name", "size_bytes", "include_copyright"?}
        → 일일 한도 확인과 jobs 행(uploading) 생성을 DB 함수 하나로(lavcca_create_job, 0005), S3 presigned POST(크기 제한 포함) 발급
-  POST /jobs/{id}/submit    업로드 끝난 뒤 호출 → 객체 확인, jobs=queued, SQS 에 넣음
+  POST /jobs/{id}/submit    업로드 끝난 뒤 호출 → 객체 확인, 비용 예약 + jobs=queued(lavcca_budget_submit, 0011 — 한 트랜잭션), SQS 에 넣음.
+                            예산 거부: 402 BUDGET_EXCEEDED / 423 BUDGET_HOLD / 503 HALTED·BUDGET_UNAVAILABLE(상태 그대로, 큐에 안 넣음).
+                            고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
   GET  /jobs/{id}/files     ok/partial 작업의 고객용 리포트(report.pdf·report.md) presigned GET 링크
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
                             예전 작업은 ai-output/{id}/ 또는 null). 같은 폴더의 _internal/ 은 내부용이라 주지 않는다
@@ -19,6 +21,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
   POST /internal/v1/jobs/{id}/submit   QUEUE_MAPPING_ENABLED 와 INTERNAL_SUBMIT_ENABLED 가 둘 다 "true" 일 때만(Phase 5 전 PM 승인 스위치).
                                        아니면 403 SUBMIT_DISABLED — DB·S3·큐를 건드리지 않는다
   GET  /internal/v1/jobs/{id}/files    본인 ok/partial 작업의 report.pdf·report.md·_internal/report.json presigned GET
+  GET  /internal/v1/budget             이번 달(KST) 본인 버킷 한도·사용·열린 예약(lavcca_budget_status, 0011). ?all=1 은 관리자만 — 전체 버킷
   모든 경로: 서명 신원 확인(internal_auth.py, 환경변수 INTERNAL_ACCOUNT_ID) → 소유권(owner_principal = 서명자). 남의 작업·고객 작업 = 404.
   위에 없는 경로·메서드는 인증 뒤 404 ROUTE_NOT_FOUND(인증 전에는 401·403 — 경로 존재를 알리지 않는다).
 
@@ -169,10 +172,18 @@ def create_job(user, body):
 
 
 def submit_job(user, job_id):
-    return _submit(_owned_job(user["id"], job_id), job_id)
+    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]})
 
 
-def _submit(job, job_id):
+# lavcca_budget_submit 거부 코드 → HTTP. 모르는 코드는 503(안전한 쪽 — 큐에 넣지 않는다)
+BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": (404, "작업 없음"),
+               "BUDGET_EXCEEDED": (402, "이번 달 분석 예산을 다 썼습니다."),
+               "BUDGET_HOLD": (423, "분석 예산이 보류되어 있습니다(PM 확인 필요)."),
+               "HALTED": (503, "분석이 일시 중단되어 있습니다."),
+               "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
+
+
+def _submit(job, job_id, owner_args):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
@@ -187,19 +198,37 @@ def _submit(job, job_id):
             or ctype != MIME.get(os.path.splitext(job["input_key"])[1])):
         return _err(400, "UPLOAD_MISMATCH", "업로드된 파일의 크기·형식이 요청과 다릅니다.")
 
-    # status 조건부 갱신 — 동시에 두 번 눌러도 큐에는 한 번만 들어간다
-    changed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.uploading"},
-                                {"status": "queued", "input_bytes": size})
-    if not changed:
-        return _err(409, "ALREADY_SUBMITTED", "이미 제출됨")
+    # 예약과 uploading→queued 를 DB 한 트랜잭션으로(0011). 동시에 두 번 눌러도 한 번만 예약·queued, 진 쪽은 아무것도 바꾸지 않는다
+    try:
+        res = supabase().rpc("lavcca_budget_submit", dict(owner_args, p_job_id=job_id, p_input_bytes=size))
+    except Exception as e:   # 연결 실패·시간 초과·RPC 없음(0011 미적용) — 예산을 모르면 넣지 않는다
+        print(f"예산 확인 실패: {type(e).__name__}")
+        return _err(503, "BUDGET_UNAVAILABLE", BUDGET_DENY["BUDGET_UNAVAILABLE"][1])
+    if not isinstance(res, dict) or res.get("ok") is not True:
+        code = res.get("code") if isinstance(res, dict) else None
+        code = code if code in BUDGET_DENY else "BUDGET_UNAVAILABLE"
+        print(f"제출 거부: {job_id} {code}")
+        return _err(BUDGET_DENY[code][0], code, BUDGET_DENY[code][1])
     try:
         sqs().send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
             job_id, job["input_key"], job["include_copyright"]))
     except Exception:
-        # 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게
-        supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"status": "uploading"})
+        # 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게.
+        # 전송 결과가 불확실해도(메시지가 실제로 갔을 수 있음) 되돌림이 성공했다면 dispatcher 의 claim(queued→running)이 실패해 태스크가 뜨지 않는다.
+        # 예약 해제는 되돌림이 이 요청에서 실제로 일어났을 때만. 이미 dispatcher 가 잡았으면(running) 되돌림 0행 → 해제하지 않는다
+        if supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"status": "uploading"}):
+            _release(job_id, "sqs_send_failed")
         raise
     return _resp(202, {"job_id": job_id, "status": "queued"})
+
+
+def _release(job_id, reason):
+    """열린 미묶음 예약 해제. 실패해도 오류를 키우지 않는다 — reconciler 의 sweep 이 고아 예약을 푼다(그동안은 예약액만큼 덜 쓸 수 있음, 안전한 쪽)."""
+    try:
+        r = supabase().rpc("lavcca_budget_release", {"p_job_id": job_id, "p_reason": reason})
+        print(f"예약 해제: {job_id} {(r or {}).get('code') if isinstance(r, dict) else r}")
+    except Exception as e:
+        print(f"예약 해제 실패(sweep 이 처리): {job_id} {type(e).__name__}")
 
 
 def _result_prefix(job) -> str:
@@ -277,10 +306,26 @@ def _internal_route(event, method, path):
     if m and method == "POST" and m.group(2) == "/submit":
         if not internal_submit_enabled():   # 먼저 막는다 — 조회·상태 변경·큐 전송 전
             return _err(403, "SUBMIT_DISABLED", "지금은 내부 분석 제출이 꺼져 있습니다(PM 승인 필요).")
-        return _submit(_job_by_owner(owner, m.group(1)), m.group(1))
+        return _submit(_job_by_owner(owner, m.group(1)), m.group(1), {"p_principal": who.principal_id, "p_user_id": None})
     if m and method == "GET" and m.group(2) == "/files":
         return _files(_job_by_owner(owner, m.group(1)), m.group(1), INTERNAL_FILES)
+    if path == "/internal/v1/budget" and method == "GET":
+        return internal_budget(who, event.get("queryStringParameters") or {})
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")
+
+
+def internal_budget(who, query):
+    """본인 버킷(관리자 ?all=1 은 전체). 금액은 DB(0011)가 계산한 값 그대로."""
+    if query.get("all") is not None and not who.is_admin:
+        return _err(403, "ADMIN_REQUIRED", "관리자만 전체 예산을 볼 수 있습니다.")
+    try:
+        st = supabase().rpc("lavcca_budget_status", {"p_principal": None if query.get("all") is not None else who.principal_id})
+    except Exception as e:
+        print(f"예산 조회 실패: {type(e).__name__}")
+        return _err(503, "BUDGET_UNAVAILABLE", "예산을 확인할 수 없습니다.")
+    if not isinstance(st, dict):
+        return _err(503, "BUDGET_UNAVAILABLE", "예산을 확인할 수 없습니다.")
+    return _resp(200, st)
 
 
 def internal_submit_enabled() -> bool:
