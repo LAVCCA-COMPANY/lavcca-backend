@@ -38,7 +38,7 @@
 | `infra/supabase/migrations/0004_versions_agent_runs.sql` | model_versions·dataset_versions·model_status_history·agent_runs·agent_artifacts + jobs 버전 FK 2개 | **dev 적용됨**(2026-11-30). 설계·절차: `docs/SUPABASE_*.md` |
 | `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **dev 적용됨**(0006 의 전제 — 0006 가드가 `jobs.submitted_at` 을 요구). `docs/SUPABASE_DB_CONTRACT_0005.md` |
 | `infra/supabase/migrations/0006_jobs_attempt_id.sql` | `jobs.attempt_id`(실행 시도 소유권) | **dev 적용됨**(`20261202071949`, `docs/AWS_PREDEPLOY_P0_AUDIT.md` 검증 12/12) |
-| `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **미적용**(PM 승인 필요). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
+| `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **dev 적용 2026-12-07**(아래 적용 기록). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
 | `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **미적용**(PM 승인 필요). 검증 `tests/0009_verify.sql`·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
@@ -208,6 +208,8 @@ S3 Gateway 엔드포인트는 두지 않는다: 같은 리전 S3 전송은 원�
 | 2026-11-30 | 백업 `pg_dump`(public + auth.users) → `tests/verify_backup.sh` | 실제 dev 백업 복원 **7/7 PASS**(함수 md5 `846ec2fb…` 일치, auth.users 0행). 파일은 PM WSL 홈 700 폴더 |
 | 2026-11-30 | `0003_rls_auto_enable_revoke.sql` → `0004_versions_agent_runs.sql` (ChatGPT 의 Supabase 연결, PM 승인) | 성공. 0003_0004_verify **14/14**, 0001_jobs_verify **8/8**, RLS 테스트 2종 PASS, public 테이블 10, jobs 컬럼 18, 기존 데이터 변동 없음, 테스트 잔여 0, Security Advisor SECURITY DEFINER 경고 해소. **`supabase_migrations.schema_migrations` 에 이력 2행 생김**(0003·0004 — 0001·0002 는 이 표만) |
 | 2026-11-30 | `tests/api_smoke.py` (10개 테이블, PM 창에서 키 숨김 입력) | **32/32 PASS** — publishable: 10개 HTTP 401(42501) / secret: 10개 HTTP 200·`count=exact` 0행 / 없는 id PATCH 204·`*/0` / jobs 0→0 |
+| 2026-12-07 | `0007_data_team_roles.sql` (PM 터미널, data 저장소 supabase-roles.md 실행 스크립트: 백업 → 복원 판정 → precheck → 지문 → 적용(한 트랜잭션) → 테스트) | 성공. 백업 복원 **10/10 PASS**(#89, auth.users 2행), `0007_test`·`0005_test`·`0006_test` `PASS\|0`(#88), 지문 차이 = data_team 정책 4개 추가·삭제 0. 개인 역할 `minkyu_data`·`gyuntak_data`(writer, ~2027-06-30) SSL 로그인·권한 확인 |
+| 2026-12-07 | `tests/api_smoke.py` (0007 적용 후) | **32/32 PASS** — Data API·고객 경로 불변 |
 
 `api_smoke.py` 는 PM 터미널에서 `python infra/supabase/tests/api_smoke.py` 로 실행한다. 키는 숨김 입력(getpass)으로만 받고, 대상이 dev 가 아니면 키를 묻기 전에 중단한다.
 쓰기는 무작위 없는 id 에 대한 PATCH 1건뿐이다(0행). 출력은 HTTP 코드·행 수·Content-Range 만.
