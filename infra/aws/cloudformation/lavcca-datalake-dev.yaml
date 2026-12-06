@@ -16,6 +16,8 @@ Resources:
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
+      # Versioning enabled on the live bucket 2026-12-06 (s3-audit-trail-plan step 2, PM-approved D1).
+      VersioningConfiguration: { Status: Enabled }
       OwnershipControls:
         Rules: [ { ObjectOwnership: BucketOwnerEnforced } ]
       LifecycleConfiguration:
