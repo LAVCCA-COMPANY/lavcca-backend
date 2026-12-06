@@ -16,7 +16,7 @@ import internal_auth   # noqa: E402
 from test_lambdas import FakeS3, FakeSupa, _ev, env   # noqa: E402,F401
 
 ROOT = Path(__file__).resolve().parents[3]
-ACCT = "811720213816"
+ACCT = "123456789012"   # 가짜(AWS 문서 예시) — 실제 계정 ID 는 공개 저장소에 넣지 않는다
 HASH = {"Lavcca-Admin": "013eb1d3f9f941be", "AI-Dev": "a84d44bc99333ecb", "Data": "0123456789abcdef"}
 PRINCIPALS = {
     "ChoiMingyu": {"principal_id": "minkyu", "sso_username": "ChoiMingyu", "permission_sets": ["Lavcca-Admin"], "role": "admin", "active": True},
@@ -302,8 +302,10 @@ TEMPLATE = (ROOT / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(enc
 
 def test_template_internal_route_is_aws_iam_and_customer_routes_unchanged():
     routes = {m[0]: m[1] for m in re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)"?,(.*)$', TEMPLATE, re.M)}
-    assert set(routes) == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files", "GET /internal/v1/me"}
+    assert set(routes) == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files", "GET /internal/v1/me",
+                           "ANY /internal/v1/{proxy+}"}
     assert "AuthorizationType: AWS_IAM" in routes["GET /internal/v1/me"]
+    assert "AuthorizationType: AWS_IAM" in routes["ANY /internal/v1/{proxy+}"]
     assert all("AuthorizationType" not in v for k, v in routes.items() if not k.split()[1].startswith("/internal/"))
     assert "INTERNAL_ACCOUNT_ID: !Ref AWS::AccountId" in TEMPLATE
 
