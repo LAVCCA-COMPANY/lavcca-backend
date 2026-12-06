@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""
+lavcca — 내부 팀원용 분석 CLI (Phase 2). 본인 AWS SSO 세션으로 /internal/v1/* 를 SigV4 서명해 부른다. 새 계정·키 없음.
+
+  lavcca [--profile P] me                         내 신원·권한
+  lavcca [--profile P] upload 파일 [--no-copyright] 작업 생성 + 업로드(제출은 하지 않는다)
+  lavcca [--profile P] submit 작업ID              분석 제출(서버에서 PM 이 켠 동안만 — 아니면 SUBMIT_DISABLED)
+  lavcca [--profile P] status 작업ID              상태
+  lavcca [--profile P] list [--all]               내 작업 목록(--all 은 관리자만)
+  lavcca [--profile P] files 작업ID [--download 폴더]   결과 파일 링크(받기)
+
+필요: Python 3.10+, `pip install botocore`, 먼저 `aws sso login --profile P`. 프로필 기본값은 AWS_PROFILE.
+자격증명·토큰은 화면·파일에 쓰지 않는다. 서버 주소는 LAVCCA_API(기본 dev).
+"""
+import argparse
+import io
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+import uuid
+
+DEFAULT_API = "https://f2dacenubd.execute-api.ap-northeast-2.amazonaws.com"
+REGION = "ap-northeast-2"
+TIMEOUT = 30
+UPLOAD_TIMEOUT = 3600
+JOB_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")   # 서버(api.py)와 같은 규칙
+
+
+class CliError(Exception):
+    pass
+
+
+def _session(profile):
+    try:
+        import botocore.session
+    except ImportError:
+        raise CliError("botocore 가 필요합니다: pip install botocore")
+    return botocore.session.Session(profile=profile or os.getenv("AWS_PROFILE") or None)
+
+
+def _http(req, timeout, opener):
+    """(상태 코드, 본문 bytes). HTTP 오류도 상태 코드로 돌려준다(네트워크 오류만 예외)."""
+    try:
+        with opener(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read() or b""
+    except urllib.error.URLError as e:
+        raise CliError(f"서버에 연결할 수 없습니다: {e.reason}")
+
+
+def call(session, method, path, body=None, query=None, api=None, opener=urllib.request.urlopen):
+    """서명한 내부 API 호출 → (상태, JSON). 서명 범위는 execute-api / ap-northeast-2 고정."""
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    try:
+        creds = session.get_credentials()
+        frozen = creds.get_frozen_credentials() if creds else None
+    except Exception as e:   # SSO 토큰 만료 등 — 예외 문장에 비밀은 없지만 종류만 알린다
+        raise CliError(f"AWS 로그인이 필요합니다({type(e).__name__}): aws sso login --profile <프로필>")
+    if not frozen:
+        raise CliError("AWS 자격증명이 없습니다: aws sso login --profile <프로필>")
+    url = (api or os.getenv("LAVCCA_API") or DEFAULT_API).rstrip("/") + path
+    if query:
+        url += "?" + "&".join(f"{k}={v}" for k, v in query.items())
+    data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+    aws_req = AWSRequest(method=method, url=url, data=data, headers={"Content-Type": "application/json"} if data else {})
+    SigV4Auth(frozen, "execute-api", REGION).add_auth(aws_req)
+    status, raw = _http(urllib.request.Request(url, data=data, method=method, headers=dict(aws_req.headers.items())),
+                        TIMEOUT, opener)
+    try:
+        return status, json.loads(raw) if raw else {}
+    except ValueError:
+        return status, {"error": raw[:200].decode("utf-8", "replace"), "code": "NOT_JSON"}
+
+
+def _ok(status, body, expect):
+    if status != expect:
+        code, msg = body.get("code"), body.get("error") or body.get("message")
+        raise CliError(" ".join(x for x in (f"HTTP {status}", code, msg and f"— {msg}") if x))
+    return body
+
+
+class _Chain(io.RawIOBase):
+    """여러 스트림을 이어 읽기(500 MB 영상을 메모리에 올리지 않는다)."""
+    def __init__(self, parts):
+        self.parts = list(parts)
+
+    def readable(self):
+        return True
+
+    def read(self, n=-1):
+        while self.parts:
+            chunk = self.parts[0].read(n if n and n > 0 else 1 << 20)
+            if chunk:
+                return chunk
+            self.parts.pop(0).close()
+        return b""
+
+
+def multipart(fields: dict, path: str):
+    """S3 presigned POST 본문: 필드들 → file(마지막). (본문 스트림, Content-Type, 길이)."""
+    boundary = uuid.uuid4().hex
+    head = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n'.encode() + str(v).encode() + b"\r\n"
+                    for k, v in fields.items())
+    head += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="upload"\r\n'
+             f'Content-Type: {fields.get("Content-Type", "application/octet-stream")}\r\n\r\n').encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    size = len(head) + os.path.getsize(path) + len(tail)
+    return _Chain([io.BytesIO(head), open(path, "rb"), io.BytesIO(tail)]), f"multipart/form-data; boundary={boundary}", size
+
+
+def upload(session, path, include_copyright=True, api=None, opener=urllib.request.urlopen):
+    if not os.path.isfile(path):
+        raise CliError(f"파일 없음: {path}")
+    job = _ok(*call(session, "POST", "/internal/v1/jobs", {"file_name": os.path.basename(path), "size_bytes": os.path.getsize(path),
+                                                          "include_copyright": include_copyright}, api=api, opener=opener), 201)
+    body, ctype, size = multipart(job["upload"]["fields"], path)
+    req = urllib.request.Request(job["upload"]["url"], data=body, method="POST",
+                                 headers={"Content-Type": ctype, "Content-Length": str(size)})
+    status, raw = _http(req, UPLOAD_TIMEOUT, opener)
+    if status not in (200, 201, 204):
+        raise CliError(f"업로드 실패 HTTP {status} (작업 {job['job_id']} 은 만들어졌고 업로드만 실패 — 다시 upload 하면 새 작업)")
+    return job["job_id"]
+
+
+def download(files, folder, opener=urllib.request.urlopen):
+    """서버가 준 링크를 폴더에 받는다. 파일 이름은 마지막 부분만(경로 조작 방지)."""
+    os.makedirs(folder, exist_ok=True)
+    saved = []
+    for f in files:
+        name = os.path.basename(str(f["name"]))
+        if not name or name in (".", ".."):
+            continue
+        status, raw = _http(urllib.request.Request(f["url"]), UPLOAD_TIMEOUT, opener)
+        if status != 200:
+            raise CliError(f"받기 실패 {name}: HTTP {status}")
+        dest = os.path.join(folder, name)
+        with open(dest, "wb") as out:
+            out.write(raw)
+        saved.append(dest)
+    return saved
+
+
+def main(argv=None, session=None, opener=urllib.request.urlopen, out=sys.stdout):
+    p = argparse.ArgumentParser(prog="lavcca", description="LAVCCA 내부 분석 CLI(AWS SSO 서명)")
+    p.add_argument("--profile", help="AWS SSO 프로필(기본 AWS_PROFILE)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("me")
+    u = sub.add_parser("upload")
+    u.add_argument("file")
+    u.add_argument("--no-copyright", action="store_true", help="저작권 검사 끄기")
+    for name in ("submit", "status"):
+        sub.add_parser(name).add_argument("job_id")
+    sub.add_parser("list").add_argument("--all", action="store_true", help="관리자: 내부 작업 전체")
+    f = sub.add_parser("files")
+    f.add_argument("job_id")
+    f.add_argument("--download", metavar="폴더")
+    a = p.parse_args(argv)
+    if getattr(a, "job_id", None) is not None and not JOB_ID_RE.fullmatch(a.job_id):
+        print("오류: 작업 ID 형식이 아닙니다(영문·숫자·_·- 1~64자)", file=sys.stderr)
+        return 2
+
+    show = lambda v: print(json.dumps(v, ensure_ascii=False, indent=2), file=out)   # noqa: E731
+    try:
+        s = session or _session(a.profile)
+        if a.cmd == "me":
+            show(_ok(*call(s, "GET", "/internal/v1/me", opener=opener), 200))
+        elif a.cmd == "upload":
+            jid = upload(s, a.file, not a.no_copyright, opener=opener)
+            print(f"업로드 완료: 작업 {jid} (아직 제출 전 — 분석은 lavcca submit {jid})", file=out)
+        elif a.cmd == "submit":
+            show(_ok(*call(s, "POST", f"/internal/v1/jobs/{a.job_id}/submit", opener=opener), 202))
+        elif a.cmd == "status":
+            show(_ok(*call(s, "GET", f"/internal/v1/jobs/{a.job_id}", opener=opener), 200))
+        elif a.cmd == "list":
+            show(_ok(*call(s, "GET", "/internal/v1/jobs", query={"all": "1"} if a.all else None, opener=opener), 200))
+        elif a.cmd == "files":
+            body = _ok(*call(s, "GET", f"/internal/v1/jobs/{a.job_id}/files", opener=opener), 200)
+            if a.download:
+                for path in download(body["files"], a.download, opener=opener):
+                    print(f"받음: {path}", file=out)
+            else:
+                show(body)
+        return 0
+    except CliError as e:
+        print(f"오류: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

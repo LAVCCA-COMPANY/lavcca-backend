@@ -39,7 +39,8 @@
 | `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **dev 적용됨**(0006 의 전제 — 0006 가드가 `jobs.submitted_at` 을 요구). `docs/SUPABASE_DB_CONTRACT_0005.md` |
 | `infra/supabase/migrations/0006_jobs_attempt_id.sql` | `jobs.attempt_id`(실행 시도 소유권) | **dev 적용됨**(`20261202071949`, `docs/AWS_PREDEPLOY_P0_AUDIT.md` 검증 12/12) |
 | `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **dev 적용 2026-12-07**(아래 적용 기록). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
-| `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **미적용**(PM 승인 필요). 검증 `tests/0009_verify.sql`·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
+| `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **dev 적용 2026-12-07**(백업 복원 판정 14/14, verify 8/8, test PASS, 전후 스냅숏 동일, 접근 점검 11/11). 검증 `tests/0009_verify.sql`·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
+| `infra/supabase/migrations/0010_internal_create_job.sql` | 내부 작업 생성 함수 `lavcca_create_internal_job`(1인 하루 3건·KST, 한도는 함수 안 상수, service_role 전용). 테이블 변경 없음 | **미적용**(PM 승인 필요). 검증 `tests/0010_verify.sql`·`0010_test.sql`, 되돌리기 `rollback/0010_…_down.sql`, 격리 `tests/run_isolated_0010.sh`(dev 상태 0001~0007·0009 위) |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
@@ -323,7 +324,7 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
   `e2e_smoke.py` 는 토큰·키·서명 URL 을 출력하지 않는다. 결과 조회(AI-Dev): `s3://lavcca-dev-datalake/ai-output/{job_id}/attempts/{attempt_id}/`, 로그 `/lavcca/dev/worker`·`/aws/lambda/lavcca-dev-*`.
 - 비밀번호 교체·계정 폐기: PM 이 Supabase 대시보드(Authentication → Users)에서 한다. 파일이 새면 즉시 비밀번호를 바꾼다.
 
-## 내부 팀원 분석 API — Phase 1: SSO 신원 (2026-12-06, 미적용 — PM 승인 후 적용)
+## 내부 팀원 분석 API — Phase 1: SSO 신원 (2026-12-07 dev 적용 — 0009, API change set, AI-Dev·Data Permission Set)
 
 새 로그인 계정 없이 기존 IAM Identity Center 세션(최민규 `Lavcca-Admin` · 이지후 `AI-Dev` · 고균탁 `Data` — Permission Set 이름이며
 그룹 이름 `Lavcca-AI-Devs`·`Lavcca-Data` 와 다르다)으로 내부 API 를 부른다. Phase 1 은 신원 확인 `GET /internal/v1/me` 만.
@@ -342,6 +343,19 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
   테스트로 보장) put + provision. Lavcca-Admin 은 AdministratorAccess 라 변경 없음.
 - 확인: 팀원 각자 `aws sso login` 후 서명 호출 → 200 본인 정보. 미서명 403(API GW), 미등록 403.
 - 되돌리기: ③ 이전 적용본 put + provision → ② 이전 템플릿 change set·이전 Lambda 버전 → ① `rollback/0009_…_down.sql`.
+
+## 내부 팀원 분석 API — Phase 2: 공용 분석 작업 (미적용 — PM 승인 후 적용)
+
+같은 SSO 신원으로 작업 생성·업로드·제출·상태·목록·결과를 쓴다. CLI `tools/lavcca_cli/`(사용법 그 폴더 README). 계약: `docs/AWS_BACKEND_CONTRACTS.md` §1-1.
+- 라우트: `ANY /internal/v1/{proxy+}`(AWS_IAM) 1개 추가. 경로·메서드 판정은 `api.py` — 정의 안 된 것은 인증 뒤 404. Permission Set 변경 없음(이미 `internal/v1/*`).
+- 소유권: 모든 작업 경로가 `owner_principal = 서명자` 로 조회(남의 작업·고객 작업 404). 관리자 전체 목록(`?all=1`)만 예외이며 고객 작업은 제외.
+- 업로드 키는 고객과 같은 `uploads/{id}/` → dispatcher·워커·API 역할 IAM·S3 수명주기 변경 없음.
+- 한도: 0010 `lavcca_create_internal_job` — PM 포함 1인 하루 3건(KST). 예상 비용·예산 예약은 Phase 5.
+- **제출 차단**: `POST …/submit` 은 `QUEUE_MAPPING_ENABLED`(스택 `QueueMappingEnabled`)와 `INTERNAL_SUBMIT_ENABLED`(새 파라미터 `InternalSubmitEnabled`, 기본 false)가
+  둘 다 `true` 일 때만. 아니면 403 `SUBMIT_DISABLED` 이고 DB·S3·큐를 건드리지 않는다 — 매핑이 꺼진 동안 메시지가 쌓였다가 나중에 유료 실행되는 것을 막는다.
+- 적용 순서(각 단계 PM 승인): ① Supabase 0010 ② Lambda zip + change set(예상: `RouteInternalProxy` Add, Lambda 4개 Modify(코드), `ApiFunction` 환경변수 2개,
+  새 파라미터 `InternalSubmitEnabled=false`) ③ 무료 확인(제출 제외) ④ 유료 확인은 별도 승인(매핑·스위치 켜기 → 분석 → 끄기).
+- 되돌리기: ② 이전 템플릿·이전 zip change set → ① `rollback/0010_…_down.sql`.
 
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 

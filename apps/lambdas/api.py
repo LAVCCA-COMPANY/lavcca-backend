@@ -12,8 +12,15 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 상태 조회는 웹이 Supabase 에서 직접 jobs 를 읽는다(RLS: 자기 것만).
 
 내부 팀원 API(/internal/v1/*, API GW 라우트 AuthorizationType=AWS_IAM — Supabase 토큰을 쓰지 않는다):
-  GET  /internal/v1/me      SigV4 서명자(AWS SSO 세션)를 internal_principals(0009)와 맞춰 본인 신원·권한을 돌려준다
-  신원 확인은 internal_auth.py. 환경변수 INTERNAL_ACCOUNT_ID(배포: AWS::AccountId).
+  GET  /internal/v1/me                 SigV4 서명자(AWS SSO 세션)를 internal_principals(0009)와 맞춰 본인 신원·권한을 돌려준다
+  POST /internal/v1/jobs               작업 생성(lavcca_create_internal_job, 0010 — 1인 하루 3건) + presigned POST(키는 고객과 같은 uploads/{id}/)
+  GET  /internal/v1/jobs               본인 작업 목록(최근 50). ?all=1 은 관리자(Lavcca-Admin 세션 + role admin)만 — 내부 작업 전체
+  GET  /internal/v1/jobs/{id}          본인 작업 상태
+  POST /internal/v1/jobs/{id}/submit   QUEUE_MAPPING_ENABLED 와 INTERNAL_SUBMIT_ENABLED 가 둘 다 "true" 일 때만(Phase 5 전 PM 승인 스위치).
+                                       아니면 403 SUBMIT_DISABLED — DB·S3·큐를 건드리지 않는다
+  GET  /internal/v1/jobs/{id}/files    본인 ok/partial 작업의 report.pdf·report.md·_internal/report.json presigned GET
+  모든 경로: 서명 신원 확인(internal_auth.py, 환경변수 INTERNAL_ACCOUNT_ID) → 소유권(owner_principal = 서명자). 남의 작업·고객 작업 = 404.
+  위에 없는 경로·메서드는 인증 뒤 404 ROUTE_NOT_FOUND(인증 전에는 401·403 — 경로 존재를 알리지 않는다).
 
 환경변수: UPLOAD_BUCKET(고객 업로드, 예 lavcca-dev-customer-uploads), UPLOAD_PREFIX(기본 uploads/),
           OUTPUT_BUCKET(결과, 예 lavcca-dev-datalake), OUTPUT_PREFIX(기본 ai-output/),
@@ -37,7 +44,11 @@ MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo
         ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 VIDEO_EXTS = set(MIME)
 CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 결과 폴더 바로 아래에 두는 고객용 파일
+INTERNAL_FILES = CUSTOMER_FILES + ("_internal/report.json",)   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)\Z")
+INTERNAL_JOB_RE = re.compile(r"^/internal/v1/jobs/([A-Za-z0-9_-]{1,64})(/submit|/files)?\Z")
+INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error"
+INTERNAL_LIST_LIMIT = 50
 UPLOAD_TTL = 15 * 60
 DOWNLOAD_TTL = 10 * 60
 
@@ -104,12 +115,17 @@ def _max_bytes() -> int:
 
 
 def _owned_job(user_id, job_id):
-    rows = supabase().select("jobs", {"id": f"eq.{job_id}", "user_id": f"eq.{user_id}",
-                                      "select": "id,status,input_key,include_copyright,report_prefix"})
+    return _job_by_owner({"user_id": f"eq.{user_id}"}, job_id)
+
+
+def _job_by_owner(owner: dict, job_id, select="id,status,input_key,include_copyright,report_prefix"):
+    """owner = 고객 {"user_id": "eq.…"} 또는 내부 {"owner_principal": "eq.…"} — 소유자가 다르면 None(존재를 알리지 않음)."""
+    rows = supabase().select("jobs", dict({"id": f"eq.{job_id}"}, **owner, select=select))
     return rows[0] if rows else None
 
 
-def create_job(user, body):
+def _upload_request(body):
+    """(파일명, 크기, 저작권 검사 여부) 또는 오류 응답. 고객·내부 공통 검증."""
     name = safe_file_name(body.get("file_name"))
     if not name:
         return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(VIDEO_EXTS)}")
@@ -120,7 +136,24 @@ def create_job(user, body):
     copyright_flag = body.get("include_copyright", True)
     if not isinstance(copyright_flag, bool):   # bool("false") 는 True — 문자열·숫자를 조용히 바꾸지 않는다
         return _err(400, "INVALID_OPTION", "include_copyright 는 true 또는 false")
+    return name, size, copyright_flag
 
+
+def _upload_created(job_id, key, name):
+    """키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다."""
+    mime = MIME[os.path.splitext(name)[1]]
+    post = s3().generate_presigned_post(
+        _env("UPLOAD_BUCKET"), key, Fields={"Content-Type": mime},
+        Conditions=[["content-length-range", 1, _max_bytes()], {"Content-Type": mime}],
+        ExpiresIn=UPLOAD_TTL)
+    return _resp(201, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL})
+
+
+def create_job(user, body):
+    req = _upload_request(body)
+    if not isinstance(req, tuple):
+        return req
+    name, _, copyright_flag = req
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
@@ -132,17 +165,14 @@ def create_job(user, body):
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
     if created is not True:
         raise SupabaseError("lavcca_create_job: 예상 밖 응답")
-    # 키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다
-    mime = MIME[os.path.splitext(name)[1]]
-    post = s3().generate_presigned_post(
-        _env("UPLOAD_BUCKET"), key, Fields={"Content-Type": mime},
-        Conditions=[["content-length-range", 1, max_bytes], {"Content-Type": mime}],
-        ExpiresIn=UPLOAD_TTL)
-    return _resp(201, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL})
+    return _upload_created(job_id, key, name)
 
 
 def submit_job(user, job_id):
-    job = _owned_job(user["id"], job_id)
+    return _submit(_owned_job(user["id"], job_id), job_id)
+
+
+def _submit(job, job_id):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
@@ -188,17 +218,22 @@ def _result_prefix(job) -> str:
 
 
 def job_files(user, job_id):
-    job = _owned_job(user["id"], job_id)
+    return _files(_owned_job(user["id"], job_id), job_id, CUSTOMER_FILES)
+
+
+def _files(job, job_id, names):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] not in ("ok", "partial"):
         return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={job['status']})")
     bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
-    listed = s3().list_objects_v2(Bucket=bucket, Prefix=prefix, Delimiter="/")
+    # 고객은 폴더 바로 아래만 본다(Delimiter). 내부는 _internal/report.json 도 정확한 이름으로만 고른다
+    extra = {} if any("/" in n for n in names) else {"Delimiter": "/"}
+    listed = s3().list_objects_v2(Bucket=bucket, Prefix=prefix, **extra)
     files = []
     for obj in listed.get("Contents", []):
         name = obj["Key"][len(prefix):]
-        if name in CUSTOMER_FILES:
+        if name in names:
             files.append({"name": name, "bytes": obj.get("Size"), "url": s3().generate_presigned_url(
                 "get_object", Params={"Bucket": bucket, "Key": obj["Key"]}, ExpiresIn=DOWNLOAD_TTL)})
     return _resp(200, {"job_id": job_id, "status": job["status"], "files": files,
@@ -225,11 +260,82 @@ def _internal_route(event, method, path):
     except internal_auth.AuthError as e:
         print(f"internal 거부: {e.code} {method} {path}")
         return _err(e.status, e.code, e.message)
+    print(f"internal: {who.principal_id} {method} {path}")
+    owner = {"owner_principal": f"eq.{who.principal_id}"}
     if method == "GET" and path == "/internal/v1/me":
-        print(f"internal: {who.principal_id} {method} {path}")
         return _resp(200, {"principal_id": who.principal_id, "sso_username": who.sso_username,
                            "permission_set": who.permission_set, "role": "admin" if who.is_admin else "member"})
+    if path == "/internal/v1/jobs" and method == "POST":
+        body = _json_body(event)
+        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else internal_create_job(who, body)
+    if path == "/internal/v1/jobs" and method == "GET":
+        return internal_list_jobs(who, event.get("queryStringParameters") or {})
+    m = INTERNAL_JOB_RE.match(path)
+    if m and method == "GET" and m.group(2) is None:
+        job = _job_by_owner(owner, m.group(1), INTERNAL_JOB_FIELDS)
+        return _resp(200, _job_view(job)) if job else _err(404, "JOB_NOT_FOUND", "작업 없음")
+    if m and method == "POST" and m.group(2) == "/submit":
+        if not internal_submit_enabled():   # 먼저 막는다 — 조회·상태 변경·큐 전송 전
+            return _err(403, "SUBMIT_DISABLED", "지금은 내부 분석 제출이 꺼져 있습니다(PM 승인 필요).")
+        return _submit(_job_by_owner(owner, m.group(1)), m.group(1))
+    if m and method == "GET" and m.group(2) == "/files":
+        return _files(_job_by_owner(owner, m.group(1)), m.group(1), INTERNAL_FILES)
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")
+
+
+def internal_submit_enabled() -> bool:
+    """큐 매핑이 켜져 있고(스택 파라미터 QueueMappingEnabled) PM 이 내부 제출을 켰을 때만(InternalSubmitEnabled). 둘 다 기본 false."""
+    return os.getenv("QUEUE_MAPPING_ENABLED") == "true" and os.getenv("INTERNAL_SUBMIT_ENABLED") == "true"
+
+
+def internal_create_job(who, body):
+    req = _upload_request(body)
+    if not isinstance(req, tuple):
+        return req
+    name, _, copyright_flag = req
+    job_id = uuid.uuid4().hex
+    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"   # 고객과 같은 접두사(dispatcher·워커 검사 그대로), 소유권은 DB
+    created = supabase().rpc("lavcca_create_internal_job", {"p_id": job_id, "p_principal": who.principal_id,
+                                                            "p_input_key": key, "p_input_name": name,
+                                                            "p_include_copyright": copyright_flag})
+    if created is False:
+        return _err(429, "DAILY_LIMIT", "오늘 내부 분석 한도(1인 3건)를 다 썼습니다.")
+    if created is not True:
+        raise SupabaseError("lavcca_create_internal_job: 예상 밖 응답")
+    return _upload_created(job_id, key, name)
+
+
+def internal_list_jobs(who, query):
+    params = {"select": INTERNAL_JOB_FIELDS, "order": "created_at.desc", "limit": str(INTERNAL_LIST_LIMIT)}
+    if query.get("all") is not None:
+        if not who.is_admin:
+            return _err(403, "ADMIN_REQUIRED", "관리자만 전체 목록을 볼 수 있습니다.")
+        params.update(owner_principal="not.is.null", select=INTERNAL_JOB_FIELDS + ",owner_principal")   # 고객 작업은 넣지 않는다
+    else:
+        params["owner_principal"] = f"eq.{who.principal_id}"
+    with_owner = "owner_principal" in params["select"]
+    return _resp(200, {"jobs": [_job_view(j, with_owner) for j in supabase().select("jobs", params)]})
+
+
+def _job_view(job, with_owner=False):
+    """응답에 넣는 칸은 여기서 정한다(조회 결과에 다른 칸이 와도 내보내지 않는다). 소유자는 관리자 전체 목록에만."""
+    v = dict({"job_id": job["id"]}, **{k: job.get(k) for k in INTERNAL_JOB_FIELDS.split(",") if k != "id"})
+    if with_owner:
+        v["owner_principal"] = job.get("owner_principal")
+    return v
+
+
+def _json_body(event):
+    """JSON 객체 본문(dict) 또는 None(형식 오류). 객체가 아닌 JSON 은 빈 dict — 필드 검증이 거른다."""
+    try:
+        raw = event.get("body") or "{}"
+        if event.get("isBase64Encoded"):
+            import base64
+            raw = base64.b64decode(raw).decode("utf-8")
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else {}
 
 
 def _route(event):
@@ -248,15 +354,8 @@ def _route(event):
         return _err(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
 
     if method == "POST" and path == "/jobs":
-        try:
-            raw = event.get("body") or "{}"
-            if event.get("isBase64Encoded"):
-                import base64
-                raw = base64.b64decode(raw).decode("utf-8")
-            body = json.loads(raw)
-        except ValueError:
-            return _err(400, "INVALID_JSON", "JSON 본문 필요")
-        return create_job(user, body if isinstance(body, dict) else {})
+        body = _json_body(event)
+        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(user, body)
     m = JOB_PATH_RE.match(path)
     if m and method == "POST" and m.group(2) == "submit":
         return submit_job(user, m.group(1))

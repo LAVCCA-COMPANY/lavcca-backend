@@ -24,7 +24,8 @@ SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
 ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "UPLOAD_MISSING", "UPLOAD_MISMATCH"},
-               401: {"UNAUTHENTICATED"}, 404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
+               401: {"UNAUTHENTICATED"}, 403: {"SUBMIT_DISABLED", "ADMIN_REQUIRED"},   # 403 은 내부 API(§1-1)만
+               404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
                409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY"}, 429: {"DAILY_LIMIT"},
                500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE"}}
 
@@ -387,7 +388,7 @@ def test_api_stack_handlers_exist_and_no_cors():
     assert "Cors" not in t                                               # 웹 도메인 확정 전 CORS 없음
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
-                      "GET /internal/v1/me"}                                          # 내부 팀원(AWS_IAM, test_internal_auth)
+                      "GET /internal/v1/me", "ANY /internal/v1/{proxy+}"}             # 내부 팀원(AWS_IAM, test_internal_auth·jobs)
     assert "ThrottlingRateLimit" in t
 
 

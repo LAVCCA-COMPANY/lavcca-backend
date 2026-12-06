@@ -27,14 +27,21 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 503 | `AUTH_UNAVAILABLE` · `UPSTREAM_UNAVAILABLE` | Supabase Auth 장애(401 과 구분) / Supabase 데이터 API 오류 | 잠시 후 |
 
-### 1-1. 내부 팀원 API (`/internal/v1/*`, 2026-12-06 Phase 1 — 미배포)
+### 1-1. 내부 팀원 API (`/internal/v1/*` — `me` 는 2026-12-07 배포, 나머지는 Phase 2 미배포)
 
-인증: Supabase 토큰이 아니라 **AWS SigV4**(IAM Identity Center 임시 자격증명, 서비스 `execute-api`). API GW 라우트 `AuthorizationType: AWS_IAM`.
-신원은 서명자 ARN 에서만 정한다(`apps/lambdas/internal_auth.py`). 요청 헤더·본문·쿼리의 사용자명·owner 는 무시한다.
+인증: Supabase 토큰이 아니라 **AWS SigV4**(IAM Identity Center 임시 자격증명, 서비스 `execute-api`). API GW 라우트 `AuthorizationType: AWS_IAM`
+(`GET /internal/v1/me` + `ANY /internal/v1/{proxy+}`). 신원은 서명자 ARN 에서만 정한다(`apps/lambdas/internal_auth.py`).
+요청 헤더·본문·쿼리의 사용자명·owner 는 무시한다. **모든 경로**에서 신원 확인 뒤 소유권(`jobs.owner_principal` = 서명자)을 본다.
+업로드 키는 고객과 같은 `uploads/{id}/{파일명}`(dispatcher·워커 검사 그대로), 작업 생성은 `lavcca_create_internal_job`(0010, 1인 하루 3건·KST).
 
 | 요청 | 성공 | 본문 |
 |---|---|---|
 | `GET /internal/v1/me` | 200 | `{"principal_id", "sso_username", "permission_set", "role": "admin"\|"member"}` |
+| `POST /internal/v1/jobs` (고객 `POST /jobs` 와 같은 본문) | 201 | `{"job_id", "upload": {"url", "fields"}, "expires_in": 900}` |
+| `GET /internal/v1/jobs` · `?all=1`(관리자) | 200 | `{"jobs": [작업]}` 최근 50, 관리자 전체는 `owner_principal` 포함·고객 작업 제외 |
+| `GET /internal/v1/jobs/{id}` | 200 | 작업 = `{"job_id", "status", "input_name", "include_copyright", "created_at", "submitted_at", "started_at", "finished_at", "error"}` |
+| `POST /internal/v1/jobs/{id}/submit` | 202 | `{"job_id", "status": "queued"}` — **`QUEUE_MAPPING_ENABLED`·`INTERNAL_SUBMIT_ENABLED` 둘 다 `true` 일 때만** |
+| `GET /internal/v1/jobs/{id}/files` | 200 | `{"job_id", "status", "files": [...], "expires_in": 600}` — `report.pdf`·`report.md`·`_internal/report.json` |
 
 | HTTP | code | 언제 |
 |---|---|---|
@@ -42,7 +49,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 401 | `IAM_AUTH_REQUIRED` | Lambda 에 AWS_IAM 문맥 없음(설정 오류 방어) |
 | 403 | `NOT_SSO_PRINCIPAL` · `WRONG_ACCOUNT` · `IDENTITY_MISMATCH` | SSO 역할이 아님(이름만 비슷한 역할·`/aws-reserved/sso.amazonaws.com/` 경로 밖·RoleId 불일치 포함) / 다른 계정 / ARN·userId 세션 불일치 |
 | 403 | `PRINCIPAL_NOT_ALLOWED` | 미등록·비활성·허용 안 된 Permission Set(구분해 알려 주지 않음) |
-| 404 | `ROUTE_NOT_FOUND` | 인증 뒤 없는 경로 |
+| 403 | `SUBMIT_DISABLED` | 내부 제출 꺼짐(큐 매핑 Disabled 또는 PM 스위치 `InternalSubmitEnabled` false). DB·S3·큐를 건드리지 않는다 — Phase 5 전 승인 안 된 제출 차단 |
+| 403 | `ADMIN_REQUIRED` | 관리자 아닌 팀원의 `?all=1` |
+| 400 · 409 · 429 | 고객 표와 같은 코드 | 형식·업로드·상태 / `DAILY_LIMIT` = 1인 하루 3건(PM 포함) |
+| 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업·**남의 작업·고객 작업** / 정의되지 않은 경로·메서드(인증 뒤. 인증 전에는 401·403) |
 | 503 | `UPSTREAM_UNAVAILABLE` | Supabase 조회 오류(허용으로 넘어가지 않음) |
 | 503 | `IAM_UNAVAILABLE` | SSO 역할 확인(`iam:GetRole`) 일시 오류(쓰로틀 등). 허용으로 넘어가지 않음 |
 

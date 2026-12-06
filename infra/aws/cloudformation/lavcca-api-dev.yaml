@@ -53,6 +53,11 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: SQS -> dispatcher mapping. Created disabled; turn on only with its own change set after the smoke test.
+  InternalSubmitEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: PM switch for POST /internal/v1/jobs/{id}/submit (before Phase 5 budget ledger). Submit also needs QueueMappingEnabled=true.
 
 Conditions:
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
@@ -276,6 +281,8 @@ Resources:
           DAILY_JOB_LIMIT: !Ref DailyJobLimit
           MAX_UPLOAD_MB: !Ref MaxUploadMb
           INTERNAL_ACCOUNT_ID: !Ref AWS::AccountId   # /internal/* SigV4 서명자 계정 확인(internal_auth.py)
+          QUEUE_MAPPING_ENABLED: !Ref QueueMappingEnabled      # 내부 제출 차단 조건 1(api.internal_submit_enabled)
+          INTERNAL_SUBMIT_ENABLED: !Ref InternalSubmitEnabled  # 내부 제출 차단 조건 2(PM 스위치)
 
   DispatcherFunction:
     Type: AWS::Lambda::Function
@@ -417,6 +424,9 @@ Resources:
   RouteInternalMe:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /internal/v1/me", AuthorizationType: AWS_IAM, Target: !Sub "integrations/${ApiIntegration}" }
+  RouteInternalProxy:   # Phase 2 내부 작업 경로 전부(경로·메서드 판정은 api.py — 정의 안 된 것은 인증 뒤 404)
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "ANY /internal/v1/{proxy+}", AuthorizationType: AWS_IAM, Target: !Sub "integrations/${ApiIntegration}" }
 
   ApiStage:
     Type: AWS::ApiGatewayV2::Stage
