@@ -1,0 +1,100 @@
+"""Phase 5 D2: 엔진 전에 영상 길이 확인(ffprobe). 30분(1800초) 초과·읽기 불가는 엔진을 부르지 않고 failed, llm 비용 0."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import worker  # noqa: E402
+from test_worker import _fake_engine, _report, _run  # noqa: E402
+
+REAL_PROBE = worker.probe_duration   # conftest 가 바꾸기 전(모듈 import 시점)의 진짜 함수
+
+
+class Done:
+    def __init__(self, rc=0, out=""):
+        self.returncode, self.stdout = rc, out
+
+
+@pytest.mark.parametrize("reply,want", [
+    (Done(0, "123.456000\n"), 123.456), (Done(0, "1800\n"), 1800.0),
+    (Done(1, ""), None), (Done(0, "N/A\n"), None), (Done(0, ""), None), (Done(0, "0.000000\n"), None),
+    (Done(0, "-3\n"), None), (Done(0, "nan\n"), None), (Done(0, "inf\n"), None),
+])
+def test_probe_duration_parses_ffprobe(reply, want):
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append((cmd, kw))
+        return reply
+    assert REAL_PROBE("/tmp/v.mp4", run=run) == want
+    cmd, kw = seen[0]
+    assert cmd[0] == "ffprobe" and cmd[-1] == "/tmp/v.mp4" and "format=duration" in cmd and kw["timeout"] == 60
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError("ffprobe"), subprocess.TimeoutExpired("ffprobe", 60), PermissionError()])
+def test_probe_duration_errors_are_unreadable(exc):
+    def run(cmd, **kw):
+        raise exc
+    assert REAL_PROBE("/tmp/v.mp4", run=run) is None
+
+
+def test_check_duration_limits():
+    assert worker.check_duration("v", 1800, probe=lambda p: 1800.0) == 1800.0
+    with pytest.raises(worker.VideoRejected) as e:
+        worker.check_duration("v", 1800, probe=lambda p: 1800.4)
+    assert e.value.code == "VIDEO_TOO_LONG" and e.value.status == "failed" and "1801초" in e.value.reason
+    with pytest.raises(worker.VideoRejected) as e:
+        worker.check_duration("v", 1800, probe=lambda p: None)
+    assert e.value.code == "VIDEO_UNREADABLE"
+    assert isinstance(e.value, worker.WorkerInterrupted)   # 엔진의 except Exception 에 삼켜지지 않는다
+
+
+def test_max_video_sec_env(monkeypatch):
+    monkeypatch.delenv("MAX_VIDEO_SEC", raising=False)
+    assert worker.max_video_sec() == 1800
+    monkeypatch.setenv("MAX_VIDEO_SEC", "600")
+    assert worker.max_video_sec() == 600
+    for bad in ("1801", "0", "-1"):
+        monkeypatch.setenv("MAX_VIDEO_SEC", bad)
+        with pytest.raises(RuntimeError):
+            worker.max_video_sec()
+
+
+def _engine_spy(monkeypatch):
+    called = []
+
+    def analyze(out):
+        called.append(out)
+        return _report(out, adjudicated=[{"is_controversy": False}])
+    _fake_engine(monkeypatch, analyze)
+    return called
+
+
+@pytest.mark.parametrize("probe,code", [(1800.5, "VIDEO_TOO_LONG"), (7200.0, "VIDEO_TOO_LONG"), (None, "VIDEO_UNREADABLE")])
+def test_rejected_video_skips_engine_and_costs_no_llm(tmp_path, monkeypatch, probe, code):
+    called = _engine_spy(monkeypatch)
+    monkeypatch.setattr(worker, "probe_duration", lambda path, run=None: probe)
+    rc, res = _run(tmp_path, monkeypatch)
+    assert (rc, res["status"]) == (1, "failed") and res["error"].startswith(code + ": ")
+    assert called == [] and res["llm_cost"]["est_usd"] == 0.0           # 최종 기록 llm_cost_usd = 0.0(예약의 LLM 상한을 쓰지 않음)
+    names = [s["name"] for s in res["steps"]]
+    assert "duration_check" in names and "load" not in names and "analyze" not in names
+
+
+def test_short_video_records_duration_before_engine(tmp_path, monkeypatch):
+    called = _engine_spy(monkeypatch)
+    rc, res = _run(tmp_path, monkeypatch)   # conftest: 60초
+    assert (rc, res["status"]) == (0, "ok") and res["duration_sec"] == 60.0 and len(called) == 1
+    names = [s["name"] for s in res["steps"]]
+    assert names.index("duration_check") < names.index("load") < names.index("analyze")
+
+
+def test_bad_limit_config_fails_without_engine(tmp_path, monkeypatch):
+    called = _engine_spy(monkeypatch)
+    monkeypatch.setenv("MAX_VIDEO_SEC", "5000")
+    rc, res = _run(tmp_path, monkeypatch)
+    assert (rc, res["status"]) == (1, "failed") and "MAX_VIDEO_SEC" in res["error"] and called == []
