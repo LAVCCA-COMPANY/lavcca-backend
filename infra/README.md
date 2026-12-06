@@ -44,7 +44,7 @@
 | `apps/lambdas/supa.py` | Lambda 용 Supabase REST(표준 라이브러리만) | 단위 테스트 |
 | `infra/aws/iam/*.json` | Lambda 역할 2개(api·dispatcher) 정책 + Lambda 신뢰 정책 (T5) | Access Analyzer |
 | `infra/aws/cloudformation/lavcca-ml-dev.yaml` | SageMaker 학습 실행 역할 `LavccaSageMakerExecutionRole`(학습 컴퓨트는 만들지 않음) | cfn-lint, Access Analyzer |
-| `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책 **제안본**(PM 이 `sso-admin put-inline-policy-to-permission-set` 로 적용) | Access Analyzer |
+| `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책(PM 이 `sso-admin put-inline-policy-to-permission-set` + `provision-permission-set` 로 적용). AI-Dev 는 2026-12-06 적용본과 동일 | Access Analyzer |
 | `infra/aws/s3/customer-uploads-lifecycle.json` | 업로드 버킷 수명 주기 전체본(기존 2개 + `transcribe-tmp/` 1일) | — |
 | `infra/aws/cloudformation/lavcca-audit-cloudtrail.yaml` | 감사 트레일 스택 — **배포본 그대로**(2026-12-03 `get-template` 와 바이트 동일). 관리 이벤트만, S3 데이터 이벤트 없음 | validate-template |
 | `infra/aws/cloudformation/lavcca-datalake-dev.yaml` | `lavcca-dev-datalake` 를 스택으로 **가져오기(IMPORT)** 위한 템플릿 — 현재 설정 그대로, 버전 관리 없음. **미적용** | validate-template |
@@ -309,7 +309,7 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 
 | 주체 | 읽기 | 쓰기 | 그 밖 |
 |---|---|---|---|
-| AI-Dev (이지후) | processed·labeled·datasets·models·experiments, `ai-output/test-*` | experiments/ | ECR lavcca-worker push/pull, 워커·SageMaker 로그, ECS 태스크 조회, `lavcca-*` 학습 작업(인스턴스 4종·최대 4시간), SageMaker 역할 PassRole, Service Quotas 읽기, Transcribe `lavcca-asr-dev-*` |
+| AI-Dev (이지후) | processed·labeled·datasets·experiments, `ai-output/*`(dev E2E 결과 `ai-output/{job_id}/attempts/` 포함, 2026-12-06 적용) | experiments/ 만 (ai-output/ 쓰기 회수 2026-12-06) | 워커·Lambda 4개(api·dispatcher·task-stopped·reconciler) 로그 읽기, ECS lavcca-dev 태스크 조회, ECR lavcca-worker 이미지 조회(push 없음), SQS lavcca-dev-jobs·DLQ 속성 조회(수신·삭제·전송 없음). raw/·고객 업로드 버킷 명시 거부. SageMaker 학습·PassRole·Transcribe·ECR push 는 미적용(별도 승인) |
 | Data (고균탁) | raw·processed·labeled·datasets·ai-output | raw·processed·labeled·datasets | 삭제 권한 없음(데이터레이크 버전 관리 전) |
 | ECS 워커 태스크 | uploads/ | ai-output/, transcribe-tmp/(삭제 포함) | Transcribe `lavcca-asr-*`, Rekognition DetectLabels(기본 꺼짐) |
 | ECS 실행 역할 | — | — | ECR pull, 로그, 시크릿 `lavcca/dev/worker` 하나 |
