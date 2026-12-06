@@ -162,3 +162,39 @@ def test_status_and_list_print_json():
     assert json.loads(run(["status", "j1"], op)[1])["status"] == "ok"
     assert json.loads(run(["list"], op)[1])["jobs"][0]["job_id"] == "j1"
     assert op.reqs[1].full_url.endswith("/internal/v1/jobs")
+
+
+# ── 자격증명 보호 ───────────────────────────────────────────────────
+@pytest.mark.parametrize("api", ["http://example.invalid", "ftp://x", "example.invalid"])
+def test_non_https_api_refused_before_any_request(api, monkeypatch, capsys):
+    monkeypatch.setenv("LAVCCA_API", api)
+    op = Opener()
+    assert run(["me"], op)[0] == 1 and op.reqs == []
+    assert "https://" in capsys.readouterr().err
+
+
+def test_default_opener_does_not_follow_redirect_with_signed_headers():
+    import http.server
+    import threading
+    import urllib.request
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", "/stolen")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/internal/v1/me",
+                                     headers={"Authorization": "AWS4-HMAC-SHA256 x", "X-Amz-Security-Token": "tok"})
+        status, _ = lavcca._http(req, 5, lavcca._open)
+    finally:
+        srv.shutdown()
+    assert status == 302 and seen == [("/internal/v1/me", "AWS4-HMAC-SHA256 x")]   # /stolen 으로 가지 않음

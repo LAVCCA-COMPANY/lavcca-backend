@@ -25,6 +25,7 @@ python lavcca.py --profile <프로필> files <작업ID> [--download 폴더]
 - `submit` 은 Phase 5(예산 원장) 전까지 PM 이 서버에서 켠 시간에만 된다. 꺼져 있으면 `SUBMIT_DISABLED` — 아무것도 큐에 들어가지 않는다.
 - 본인 작업만 보인다(남의 작업은 `JOB_NOT_FOUND`). 결과는 `report.pdf`·`report.md`·`report.json`.
 - 토큰·`~/.aws` 내용을 다른 사람에게 보내지 않는다.
+- `LAVCCA_API` 는 `https://` 만 받는다. 서버가 리디렉션(3xx)하면 따라가지 않고 오류로 끝낸다(서명 헤더를 다른 곳에 보내지 않기 위해).
 
 ## 오류
 | 화면 | 뜻 |
