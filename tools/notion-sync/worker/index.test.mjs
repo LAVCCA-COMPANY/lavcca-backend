@@ -149,3 +149,17 @@ test("logs carry outcome, type, attempt and lag only -- no body, ids or tokens",
   const all = lines.join("\n");
   for (const leak of ["page-secret-id", "secret_handshake", SECRET, "ghp_x"]) assert.ok(!all.includes(leak), leak);
 });
+
+test("failed cron retry does not rewrite the unchanged pending value", async () => {
+  githubStatus = 401;
+  await handle(req(event("e1")), env, T);
+  let puts = 0;
+  const put = kv.put.bind(kv);
+  kv.put = async (k, v) => { puts++; return put(k, v); };
+  assert.equal(await flush(env, T + 300_000), "dispatch_failed");
+  assert.equal(puts, 0);
+  assert.ok(await kv.get("pending"));
+  githubStatus = 204;
+  assert.equal(await flush(env, T + 600_000), "dispatched");
+  assert.equal(await kv.get("pending"), null);
+});

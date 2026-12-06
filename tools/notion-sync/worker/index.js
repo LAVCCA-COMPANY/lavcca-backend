@@ -50,14 +50,15 @@ async function readPending(env) {
 // Leading edge dispatches at once; events inside the window wait for the cron flush.
 // shortcut: KV is eventually consistent, so two concurrent webhooks can drop one pending id;
 // the run's own change detection and the scheduled reconcile cover it.
-async function sendOrQueue(env, pending, now) {
+async function sendOrQueue(env, pending, now, unchanged = false) {
   const last = Number((await env.KV.get("last_dispatch")) || 0);
   if (now - last >= throttleMs(env) && (await dispatch(env, pending))) {
     await env.KV.put("last_dispatch", String(now));
     await env.KV.delete("pending");
     return "dispatched";
   }
-  await env.KV.put("pending", JSON.stringify(pending));
+  // cron retries resend the stored value: rewriting it each minute would exhaust the free KV write quota
+  if (!unchanged) await env.KV.put("pending", JSON.stringify(pending));
   return now - last >= throttleMs(env) ? "dispatch_failed" : "queued";
 }
 
@@ -100,7 +101,7 @@ export async function handle(request, env, now = Date.now()) {
 export async function flush(env, now = Date.now()) {
   const raw = await env.KV.get("pending");
   if (!raw) return "idle";
-  const outcome = await sendOrQueue(env, JSON.parse(raw), now);
+  const outcome = await sendOrQueue(env, JSON.parse(raw), now, true);
   log({ outcome, source: "cron" });
   return outcome;
 }
