@@ -338,8 +338,26 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 - 구분: **고객 결과 = `ai-output/`**(백엔드 다운로드 API·AI-Dev 디버깅만). **내부 연구용 분석 결과 = `experiments/`**(AI-Dev 만 쓰기, 고객 job 결과를 넣지 않는다 — 테스트·내부 영상만). Data 는 `experiments/` 읽기로 AI 판정 대조(검수시트)를 한다.
 - 바뀌는 것: Data 의 `ai-output/` 목록·읽기 제거 + 읽기 명시 거부, `experiments/` 목록·읽기 추가, NocoDB 아카이브(`raw/archive/*`, `raw/news/genspark/*`) 덮어쓰기 명시 거부, 고객 업로드 버킷 명시 거부 복원(저장소 정책에는 있었으나 적용본에 없음 — 드리프트). 수집·전처리·라벨링·export·데이터셋 쓰기는 그대로.
 - 검증(IAM 시뮬레이터, 2026-12-06): 20개 경우 모두 기대값. 적용본 대비 바뀌는 것은 `experiments/` 목록·읽기(허용), `ai-output/` 목록(암묵 거부)·읽기 2건(명시 거부), 아카이브 쓰기 2건(명시 거부), 고객 업로드(암묵→명시 거부)뿐. Access Analyzer `validate-policy` 지적 0건.
-- 적용: `aws sso-admin put-inline-policy-to-permission-set --instance-arn <inst> --permission-set-arn <Data> --inline-policy file://infra/aws/iam/identity-center/data-inline-policy.json` → `aws sso-admin provision-permission-set … --target-type ALL_PROVISIONED_ACCOUNTS`. 확인: 고균탁 PC 에서 data 저장소 `tools/check_data_env.py --profile lavcca-data` 의 boundary PASS.
-- 되돌리기: 적용 전 `get-inline-policy-for-permission-set` 출력을 저장해 두고 같은 명령으로 다시 넣는다.
+- 의존성 확인(2026-12-06, 읽기 전용):
+  - Data 권한 세트는 그룹 `Lavcca-Data` 에만 할당, 구성원은 고균탁 1명. 서비스(워커·Lambda·Label Studio)는 이 권한 세트를 쓰지 않는다(각자 역할 또는 본인 SSO) → 변경 영향은 고균탁의 사람 작업뿐.
+  - CloudTrail(2026-10-18~12-06, ap-northeast-2): Data 역할 이벤트 125건(6일) — 콘솔 로그인과 S3 콘솔 화면 조회(대부분 AccessDenied)뿐, `ai-output/` 관련 0건. 객체 쓰기 데이터 이벤트(12-06 08:58Z 부터)에서도 Data 역할의 `ai-output/` 쓰기 없음. **읽기(GetObject·ListObjects)는 기록하지 않으므로 읽기 의존성 없음을 로그로 증명할 수는 없다** → 적용 전 고균탁 본인 확인이 필요.
+  - 코드: data 저장소 datainfra 는 `ai-output/` 을 거부(`s3io.check_prefix`), 고균탁 매뉴얼·`check_data_env` 도 `ai-output/` 차단을 정상으로 본다.
+  - 적용본(라이브) 정책은 감사 시점(2026-12-06)과 같다 → `data-inline-policy.applied-20261206.json`(되돌리기용).
+- `experiments/` 사용 절차: 쓰기는 AI-Dev(이지후)만. 넣는 것은 테스트·내부 영상·합성 데이터로 돌린 분석 결과와 고객 식별 정보가 없는 집계뿐이다. 고객 job 의 `ai-output/` 내용(리포트·`_internal/`·전사)을 복사하지 않는다. 경로 `experiments/<날짜>-<주제>/`, 출처·생성 방법을 같은 폴더의 `README.md` 한 장으로 남긴다. Data 는 읽기만(AI 판정과 사람 라벨 대조).
+- 적용 (PM, 모든 명령에 `--profile lavcca-admin --region ap-northeast-2`):
+  ```bash
+  INST=$(aws sso-admin list-instances --query 'Instances[0].InstanceArn' --output text)
+  PS=$(aws sso-admin list-permission-sets --instance-arn $INST --query 'PermissionSets[]' --output text | tr '\t' '\n' | grep 7230264ac8d1298c)
+  # 라이브가 되돌리기 파일과 같은지 먼저 확인(다르면 멈춘다)
+  aws sso-admin get-inline-policy-for-permission-set --instance-arn $INST --permission-set-arn $PS --query InlinePolicy --output text \
+    | python3 -c "import json,sys; a=json.load(sys.stdin); b=json.load(open('infra/aws/iam/identity-center/data-inline-policy.applied-20261206.json')); sys.exit(a!=b)" \
+    && echo 'live = applied-20261206'
+  aws sso-admin put-inline-policy-to-permission-set --instance-arn $INST --permission-set-arn $PS \
+    --inline-policy file://infra/aws/iam/identity-center/data-inline-policy.json
+  aws sso-admin provision-permission-set --instance-arn $INST --permission-set-arn $PS --target-type ALL_PROVISIONED_ACCOUNTS
+  ```
+  확인: `describe-permission-set-provisioning-status` SUCCEEDED → 고균탁이 `aws sso login --profile lavcca-data` 를 **다시** 한 뒤(기존 세션은 최대 8시간 옛 권한) data 저장소 `tools/check_data_env.py --profile lavcca-data` 의 aws·collect·process·boundary 모두 PASS.
+- 되돌리기: 위 `put-inline-policy-to-permission-set` 에 `file://infra/aws/iam/identity-center/data-inline-policy.applied-20261206.json` → `provision-permission-set`.
 
 S3 경로: 입력 `uploads/{job_id}/파일`(30일), Transcribe 임시 `transcribe-tmp/{job_id}/`(1일, 워커가 job_id 를 붙인다),
 결과 `ai-output/{job_id}/report.*` + `_internal/`, 학습 `raw/ processed/ labeled/ datasets/controversy/{version}/ models/ experiments/`.

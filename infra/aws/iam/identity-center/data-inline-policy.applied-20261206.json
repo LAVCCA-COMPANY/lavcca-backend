@@ -1,0 +1,65 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ListDataLakeFolders",
+            "Effect": "Allow",
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::lavcca-dev-datalake",
+            "Condition": {
+                "StringLike": {
+                    "s3:prefix": [
+                        "",
+                        "raw",
+                        "raw/*",
+                        "processed",
+                        "processed/*",
+                        "labeled",
+                        "labeled/*",
+                        "datasets",
+                        "datasets/*",
+                        "ai-output",
+                        "ai-output/*"
+                    ]
+                }
+            }
+        },
+        {
+            "Sid": "GetDataLakeLocation",
+            "Effect": "Allow",
+            "Action": "s3:GetBucketLocation",
+            "Resource": "arn:aws:s3:::lavcca-dev-datalake"
+        },
+        {
+            "Sid": "ReadDataLakeObjects",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": [
+                "arn:aws:s3:::lavcca-dev-datalake/raw/*",
+                "arn:aws:s3:::lavcca-dev-datalake/processed/*",
+                "arn:aws:s3:::lavcca-dev-datalake/labeled/*",
+                "arn:aws:s3:::lavcca-dev-datalake/datasets/*",
+                "arn:aws:s3:::lavcca-dev-datalake/ai-output/*"
+            ]
+        },
+        {
+            "Sid": "WriteDataPipelineObjects",
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": [
+                "arn:aws:s3:::lavcca-dev-datalake/raw/*",
+                "arn:aws:s3:::lavcca-dev-datalake/processed/*",
+                "arn:aws:s3:::lavcca-dev-datalake/labeled/*",
+                "arn:aws:s3:::lavcca-dev-datalake/datasets/*"
+            ]
+        },
+        {
+            "Sid": "AllowS3BucketListing",
+            "Effect": "Allow",
+            "Action": [
+                "s3:ListAllMyBuckets"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
