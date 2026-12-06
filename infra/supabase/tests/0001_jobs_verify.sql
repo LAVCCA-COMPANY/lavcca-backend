@@ -34,6 +34,7 @@ pol as (
   select string_agg(tablename || ':' || policyname || ':' || cmd || ':' || array_to_string(roles, '+'), ','
                     order by tablename, policyname) v
   from pg_policies where schemaname = 'public'
+    and tablename in (select name from t)   -- 0001 의 다섯 테이블만(다른 마이그레이션 정책은 각자 verify 가 본다. 0007 데이터팀 정책 4개 등)
 )
 select 'tables: 5개 존재' as check, (select count(*) from cls) = 5 as ok, (select count(*) from cls)::text as detail
 union all

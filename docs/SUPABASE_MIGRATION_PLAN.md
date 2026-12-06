@@ -56,6 +56,7 @@ IMG=supabase/postgres:17.12.0.005          # pg_dump 17.12 (서버 17 과 같은
 docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -n public           > public-20261130.sql
 docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -a -t auth.users    > users-20261130.sql
 docker run --rm -e PGPASSWORD "$IMG" pg_dump "$CONN" -s -t auth.users    > schema-auth-users-20261130.sql   # 정의만: 복원 판정 대상의 auth.users 를 dev 와 같게(2026-12-07 추가)
+docker run --rm -e PGPASSWORD "$IMG" pg_dumpall -d "$CONN" -r --no-role-passwords > roles-20261130.sql   # 역할(클러스터 객체, public 덤프에 없음). Supabase postgres 는 superuser 가 아니라 --no-role-passwords 필수(2026-12-07 추가)
 unset PGPASSWORD
 chmod 600 *.sql && sha256sum *.sql && grep -c 'rls_auto_enable' public-20261130.sql
 ```
@@ -67,6 +68,11 @@ chmod 600 *.sql && sha256sum *.sql && grep -c 'rls_auto_enable' public-20261130.
 ```bash
 EXPECT_FN_MD5=846ec2fbff751d24b890656d63c3a9bf EXTRACT_FN=$HOME/lavcca-db-backup/20261130/rls_auto_enable.sql   bash infra/supabase/tests/verify_backup.sh ~/lavcca-db-backup/20261130
 ```
+
+역할(2026-12-07): public 덤프의 정책·GRANT 가 참조하는데 대상에 없는 역할만 만든다 — `roles-*.sql` 이 있으면 그 정의로(postgres 가 만들어 dev 와 같은 생성자 멤버십,
+PG16+ 에서 비 superuser 가 적을 수 없는 NOSUPERUSER·NOREPLICATION·NOBYPASSRLS 기본값 표기만 뺀다. 특권 속성 역할이 있으면 FAIL), 없으면 0007 데이터팀 역할만 0007 정의로,
+그 밖의 모르는 역할은 FAIL. 이어 public 정책 전체가 기대 집합(0001 4개 + 0007 이 있으면 데이터팀 4개)과 정확히 같은지, 0007 이 있으면 `0007_test` 를 본다.
+WSL 에 Docker 통합이 없어 Docker Desktop 의 `docker.exe` 를 쓰면 `-e PGPASSWORD` 가 값을 받도록 `WSLENV=PGPASSWORD` 가 필요하고, docker 호출은 `</dev/null` 로(표준입력을 먹지 않게) 실행한다.
 
 기대: `PASS 7 / FAIL 0` — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
 `0001_jobs_rls_test` PASS, 이벤트 트리거 있음·anon/authenticated 실행 불가, 행 수 출력.
