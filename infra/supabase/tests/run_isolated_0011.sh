@@ -130,15 +130,14 @@ restore_ok() {
   svc "select public.lavcca_budget_submit('r11k_2', 'jihu', null, 1)" >/dev/null || return 1
   sql postgres -c "update public.jobs set status = 'failed' where id = 'r11k_2'" >/dev/null
   svc "select public.lavcca_budget_release('r11k_2', 'restore-test')" >/dev/null || return 1
-  # 시험 작업 행은 덤프 전에 지운다(원장은 FK 가 없어 남는다): 0009_verify 의 "적용 직후 기존 jobs 전부 고객 소유" 검사가 내부 작업 행을 FAIL 로 본다
-  sql postgres -c "delete from public.jobs where id like 'r11k\_%'" >/dev/null
+  # 내부 작업 행(queued·failed)을 남긴 채 덤프한다 — 지금 dev 백업과 같은 형태. 0009_verify(상시 점검)는 이 상태를 PASS 로 봐야 한다
   local want; want="$(sql postgres -c "$LEDGER_Q")"
   docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -n public > "$d/public-$t.sql" || return 1
   docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -a -t auth.users > "$d/users-$t.sql" || return 1
   LEDGER_MD5="$want" bash "$HERE/verify_backup.sh" "$d" > "$WORK/restore.log" 2>&1
   local rc=$?
   grep -E '^(PASS|FAIL|원장|결과)|^      ' "$WORK/restore.log" | grep -v '^PASS' | sed 's/^/      /'
-  [ "$rc" -eq 0 ] && grep -q '^PASS  0011_verify 전부 ok(복원본)' "$WORK/restore.log" && grep -q '^PASS  원장 체크섬 = 백업 전 값' "$WORK/restore.log" || return 1
+  [ "$rc" -eq 0 ] && grep -q '^PASS  0011_verify 전부 ok(복원본)' "$WORK/restore.log" && grep -q '^PASS  0009_verify 전부 ok(복원본)' "$WORK/restore.log" && grep -q '^PASS  원장 체크섬 = 백업 전 값' "$WORK/restore.log" || return 1
   cleanup r11k_
 }
 
