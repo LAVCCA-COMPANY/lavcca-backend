@@ -25,7 +25,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음 | 상태 확인 후 |
 | 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
+| 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
+| 423 | `BUDGET_HOLD` | 제출: 정산 초과(예약 × 1.2)·정산 누락 반복으로 버킷·프로그램 보류(0011) | PM 확인 후 |
 | 503 | `AUTH_UNAVAILABLE` · `UPSTREAM_UNAVAILABLE` | Supabase Auth 장애(401 과 구분) / Supabase 데이터 API 오류 | 잠시 후 |
+| 503 | `HALTED` · `BUDGET_UNAVAILABLE` | 제출: 긴급 중단(control_flags halt) / 예산 확인 불가(RPC 오류·0011 미적용·파라미터·버킷 대응 없음). 큐에 넣지 않음 | PM·잠시 후 |
 
 ### 1-1. 내부 팀원 API (`/internal/v1/*` — `me` 는 2026-12-07 배포, 나머지는 Phase 2 미배포)
 

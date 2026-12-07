@@ -40,6 +40,8 @@ class InternalSupa(PrincipalSupa):
 
     def rpc(self, fn, args):
         self.rpcs.append((fn, args))
+        if fn.startswith("lavcca_budget_"):
+            return self.budget.call(fn, args)
         assert fn == "lavcca_create_internal_job"
         if sum(1 for j in self.jobs.values() if j.get("owner_principal") == args["p_principal"]) >= 3:
             return False

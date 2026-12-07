@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import dispatcher   # noqa: E402
+from budget_fake import FakeBudget   # noqa: E402
 import jobmsg       # noqa: E402
 
 VT, MAX_RECEIVES = 180, 3   # 템플릿 JobsQueue VisibilityTimeout / MaxReceives
@@ -117,6 +118,11 @@ def _match(row, key, cond):
 class SimSupa:
     def __init__(self):
         self.jobs = {}
+        self.budget = FakeBudget(self.jobs)   # 0011 원장 RPC. 기본 한도는 넉넉하게(큐·ECS 동작 시험), 예산 시험은 따로 줄인다
+
+    def rpc(self, fn, args):
+        assert fn.startswith("lavcca_budget_"), fn
+        return self.budget.call(fn, args)
 
     def _rows(self, filters):
         return [j for j in self.jobs.values()

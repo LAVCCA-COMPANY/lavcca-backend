@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import api          # noqa: E402
 import dispatcher   # noqa: E402
 from supa import Supabase, SupabaseError   # noqa: E402
+from budget_fake import FakeBudget   # noqa: E402
 
 USER = {"id": "u-1"}
 
@@ -24,6 +25,7 @@ class FakeSupa:
     def __init__(self, user=USER, jobs=None, used=0):
         self.user, self.jobs, self.used = user, jobs or {}, used
         self.inserted, self.updates = [], []
+        self.budget = FakeBudget(lambda: self.jobs, updates=self.updates)   # 0011 원장 RPC(lavcca_budget_*)
 
     def get_user(self, token):
         return self.user if token == "good" else None
@@ -35,6 +37,8 @@ class FakeSupa:
         self.inserted.append((table, row))
 
     def rpc(self, fn, args):   # lavcca_create_job(0005): 한도 안이면 넣고 True
+        if fn.startswith("lavcca_budget_"):
+            return self.budget.call(fn, args)
         assert fn == "lavcca_create_job"
         if self.used >= args["p_daily_limit"]:
             return False
@@ -45,6 +49,8 @@ class FakeSupa:
 
     def select(self, table, params):
         j = self.jobs.get(params["id"][3:])
+        if "user_id" not in params:   # 서버 내부 조회(task_stopped 정산의 attempt_id·llm_cost_usd)
+            return [dict(j)] if j else []
         return [j] if j and params["user_id"] == f"eq.{j['user_id']}" else []
 
     def update(self, table, filters, fields):
@@ -297,7 +303,9 @@ def _stopped(exit_code, job_id="j1", attempt="0b7f2a3e-1111-4c1a-9d2e-0000000000
 def test_task_stopped_marks_failed(env):
     sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
     dispatcher._clients = {"supa": sb}
-    assert dispatcher.task_stopped(_stopped(137)) == {"job_id": "j1", "marked_failed": True}
+    out = dispatcher.task_stopped(_stopped(137))
+    assert out["job_id"] == "j1" and out["marked_failed"] is True
+    assert out["settle"]["code"] == "NO_RESERVATION"   # 예약 없는 작업(0011 전 작업 등)은 정산할 것이 없다 — 예외 아님
     assert sb.jobs["j1"]["status"] == "failed" and "137" in sb.jobs["j1"]["error"]
 
 
@@ -305,7 +313,8 @@ def test_task_stopped_keeps_worker_status(env):
     sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "partial", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
     dispatcher._clients = {"supa": sb}
     assert dispatcher.task_stopped(_stopped(1))["marked_failed"] is False      # 워커가 남긴 상태 유지
-    assert dispatcher.task_stopped(_stopped(0)) == {"job_id": "j1", "ok": True}
+    out = dispatcher.task_stopped(_stopped(0))
+    assert out["job_id"] == "j1" and out["ok"] is True and "marked_failed" not in out
     assert dispatcher.task_stopped(_stopped(1, job_id="../x")) == {"skipped": "no job_id"}
 
 

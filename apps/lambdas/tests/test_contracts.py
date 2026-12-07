@@ -27,7 +27,8 @@ ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALI
                401: {"UNAUTHENTICATED"}, 403: {"SUBMIT_DISABLED", "ADMIN_REQUIRED"},   # 403 은 내부 API(§1-1)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
                409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY"}, 429: {"DAILY_LIMIT"},
-               500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE"}}
+               500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE", "HALTED", "BUDGET_UNAVAILABLE"},
+               402: {"BUDGET_EXCEEDED"}, 423: {"BUDGET_HOLD"}}   # 402·423·503 예산 코드는 제출(0011)
 
 # 문서 §5 상태 전이 — 람다가 하는 조건부 갱신(이전 상태 필터 → 새 상태)
 ALLOWED = {("uploading", "queued"), ("queued", "uploading"), ("queued", "running"), ("running", "queued"),
