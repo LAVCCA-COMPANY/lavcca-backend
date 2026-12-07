@@ -210,6 +210,19 @@ D8="$(schema "$A")"
 check "0009 재실행 거부" expect_fail mig "$A" migrations/0009_internal_principals.sql
 check "0009 데이터 보존: 기존 checksum 동일" same "$(checksum "$A")" "$C4"
 check "0009_verify 전부 ok" all_ok "$A" tests/0009_verify.sql
+check "0009_verify_post_apply ok(적용 직후: 기존 jobs 전부 고객 소유)" all_ok "$A" tests/0009_verify_post_apply.sql
+# 검출력: 상시 점검은 내부 작업이 있어도 ok, 적용 직후 점검은 FAIL, 상시 점검은 소유자 둘 다 없는 행(NOT VALID 우회)을 FAIL
+verify_split_power() {
+  sql "$A" postgres -c "insert into public.jobs (id, owner_principal, status, input_key) values ('t9_split', 'jihu', 'uploading', 'internal/jihu/t9_split/a.mp4')" >/dev/null || return 1
+  all_ok "$A" tests/0009_verify.sql || { echo "상시 점검이 내부 작업을 FAIL 로 봄"; return 1; }
+  expect_fail all_ok "$A" tests/0009_verify_post_apply.sql >/dev/null || return 1
+  sql "$A" postgres -c "delete from public.jobs where id = 't9_split'" >/dev/null || return 1
+  sql "$A" postgres -c "alter table public.jobs drop constraint jobs_exactly_one_owner" -c "alter table public.jobs add constraint jobs_exactly_one_owner check ((user_id is null) <> (owner_principal is null)) not valid" >/dev/null || return 1
+  expect_fail all_ok "$A" tests/0009_verify.sql >/dev/null || { echo "NOT VALID 검사를 못 잡음"; return 1; }
+  sql "$A" postgres -c "alter table public.jobs validate constraint jobs_exactly_one_owner" >/dev/null || return 1
+  all_ok "$A" tests/0009_verify.sql
+}
+check "0009 점검 분리 검출력(내부 작업·NOT VALID)" verify_split_power
 check "0009_test PASS(소유자 하나·FK·고객 RLS·권한)" test_pass "$A" tests/0009_test.sql
 check "회귀: 0006_test PASS" test_pass "$A" tests/0006_test.sql
 check "회귀: 0005_test PASS(고객 작업 생성·일일 한도)" test_pass "$A" tests/0005_test.sql
