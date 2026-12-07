@@ -20,6 +20,7 @@ import dispatcher   # noqa: E402
 from supa import SupabaseError   # noqa: E402
 from test_lambdas import MSG, FakeECS, FakeS3, FakeSQS, FakeSupa, _ev, _job, _sqs_event, _stopped, env   # noqa: E402,F401
 from test_fault_injection import world   # noqa: E402,F401
+from budget_fake import LLM_CAP   # noqa: E402
 
 A = "0b7f2a3e-1111-4c1a-9d2e-00000000000a"   # _stopped 의 기본 시도
 
@@ -323,7 +324,7 @@ def test_world_dispatch_and_settle(world):
     b = world.db.budget
     assert b.rows("j1", "bind")[0]["attempt_id"] == att
     assert dispatcher.task_stopped(_stopped_t(0, attempt=att))["settle"]["code"] == "SETTLED"
-    assert not b.is_open("j1") and b.used(customer=True) == round(0.27054 * 601 / 3600 + 0.894 + 0.10, 6)
+    assert not b.is_open("j1") and b.used(customer=True) == round(0.27054 * 601 / 3600 + LLM_CAP + 0.10, 6)
 
 
 def test_world_requeue_after_unknown_launch_fullcharges_previous_attempt(world):
