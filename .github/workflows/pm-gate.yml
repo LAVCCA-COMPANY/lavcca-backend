@@ -1,17 +1,17 @@
 # pm-gate: required check, pinned to the lavcca-pm-gate App (integration_id) in the ci-integrity ruleset,
 # so a check named "pm-gate" from any other App or a commit status cannot satisfy it.
-# Runs only from the default branch (pull_request_target / workflow_run) and never checks out or runs PR code.
-# The App key lives in the "pm-gate" Environment (deployment branch: main only); agents have no workflows permission.
+# Triggered only by workflow_run (GitHub blocks pull_request_target on public repos by default since 2026-12-02):
+# the secret-free relay (pm-gate-review-relay) runs on PR and review events; this workflow always runs the
+# default-branch copy, never checks out or runs PR code, and re-reads everything from the API (the relay's
+# outcome and data are not trusted). The App key lives in the "pm-gate" Environment (deployment branch: main only).
 name: pm-gate
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_run:
     workflows: [pm-gate-review-relay]
     types: [completed]
 permissions: {}
 concurrency:
-  group: pm-gate-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+  group: pm-gate-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 jobs:
   gate:
@@ -36,6 +36,6 @@ jobs:
       - name: Evaluate
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: python3 -I .github/pm-gate/pm_gate.py
