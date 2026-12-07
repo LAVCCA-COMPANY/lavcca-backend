@@ -14,7 +14,7 @@
 | 프로그램 상한 | $60(내부 풀 + 고객 풀, `counts_toward_program`) |
 | 1건 예약 | $1.40(저작권 포함) · $1.30(없음) = ⌈2 × LLM(30분) + Fargate 4800초 + Vision 0.10⌉₀.₀₅ |
 | 정산 | Fargate 실측 초(pullStartedAt→stoppedAt, 최소 60초) × $0.27054/h + 엔진 LLM 추정(`jobs.llm_cost_usd`, 없으면 예약의 LLM 몫 $0.894) + Vision $0.10 |
-| 영상 길이 | 30분(1800초) 초과·읽기 불가 → 워커가 엔진 전에 failed(`VIDEO_TOO_LONG`·`VIDEO_UNREADABLE`), LLM 0 |
+| 영상 길이 | 30분(1800초) + 기술적 허용 1초(인코더 패딩) 초과·읽기 불가 → 워커가 엔진 전에 failed(`VIDEO_TOO_LONG`·`VIDEO_UNREADABLE`), LLM 0 |
 | 실행 시간 상한 | 워커 3600초(+300 강제 종료), reconcile `RUNNING_MAX_SEC` 4200초에서 StopTask — 예약의 Fargate 4800초 안 |
 | 자동 보류 | 정산 > 예약 × 1.2 → 그 버킷 `hold:bucket:<b>` / 한 달 전액 정산(정산 누락) 3건 → `hold:program` |
 | 거부 응답 | 402 `BUDGET_EXCEEDED` · 423 `BUDGET_HOLD` · 503 `HALTED` · 503 `BUDGET_UNAVAILABLE`(예산 확인 불가 → 큐에 넣지 않음) |

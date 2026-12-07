@@ -133,26 +133,27 @@ $$;
 -- 활성 파라미터에서 예약액 계산. 값이 없거나 이상하면 null(→ 호출자가 BUDGET_UNAVAILABLE)
 create function public.lavcca_budget_estimate(p_include_copyright boolean) returns jsonb
 language plpgsql stable set search_path = '' as $$
-declare p jsonb; k numeric; a numeric; b numeric; maxsec numeric; rate numeric; cap numeric; vis numeric; rnd numeric;
+declare p jsonb; k numeric; a numeric; b numeric; maxsec numeric; tol numeric; rate numeric; cap numeric; vis numeric; rnd numeric;
         llm numeric; fg numeric; v numeric; total numeric;
 begin
   select params into p from public.estimate_params where active;
   if p is null then return null; end if;
   begin
     k := (p->>'k')::numeric; a := (p->>'llm_a')::numeric; b := (p->>'llm_b')::numeric;
-    maxsec := (p->>'max_video_sec')::numeric; rate := (p->>'fargate_usd_per_hour')::numeric;
+    maxsec := (p->>'max_video_sec')::numeric; tol := (p->>'video_tolerance_sec')::numeric; rate := (p->>'fargate_usd_per_hour')::numeric;
     cap := (p->>'fargate_cap_sec')::numeric; vis := (p->>'vision_usd')::numeric; rnd := (p->>'round_to')::numeric;
   exception when others then return null;
   end;
-  if k is null or a is null or b is null or maxsec is null or rate is null or cap is null or vis is null or rnd is null
-     or k < 1 or a < 0 or b < 0 or maxsec <= 0 or rate <= 0 or cap <= 0 or vis < 0 or rnd <= 0 then
+  if k is null or a is null or b is null or maxsec is null or tol is null or rate is null or cap is null or vis is null or rnd is null
+     or k < 1 or a < 0 or b < 0 or maxsec <= 0 or tol < 0 or tol > 10 or rate <= 0 or cap <= 0 or vis < 0 or rnd <= 0 then
     return null;
   end if;
-  llm := k * (a + b * maxsec);
+  -- 워커는 max_video_sec + video_tolerance_sec(인코더 패딩, 1초)까지 받는다 → LLM 상한도 같은 길이로 잡는다(worker.py VIDEO_TOLERANCE_SEC 와 같아야 함)
+  llm := k * (a + b * (maxsec + tol));
   fg := rate * cap / 3600;
   v := case when coalesce(p_include_copyright, true) then vis else 0 end;
   total := ceil((llm + fg + v) / rnd) * rnd;
-  return jsonb_build_object('reserve_usd', total, 'llm_cap_usd', round(llm, 6), 'fargate_cap_usd', round(fg, 6),
+  return jsonb_build_object('reserve_usd', total, 'llm_cap_usd', round(llm, 6), 'fargate_cap_usd', round(fg, 6), 'video_sec_basis', maxsec + tol,
                             'vision_usd', v, 'fargate_usd_per_hour', rate, 'params', p);
 end $$;
 
@@ -507,7 +508,7 @@ insert into public.principal_budget (principal_id, bucket)
 insert into public.control_flags (key, active, reason) values ('halt', false, '초기값');
 -- Fargate 요율: AWS Price List(2026-11-01 유효) 서울 x86 — vCPU 0.04656/h × 4 + GB 0.00511/h × 16 + 임시 저장소 0.000127/GB-h × 20(40 GiB 중 무료 20 초과분)
 insert into public.estimate_params (version, active, params) values (1, true, jsonb_build_object(
-  'k', 2.0, 'llm_a', 0.15, 'llm_b', 0.000165, 'max_video_sec', 1800,
+  'k', 2.0, 'llm_a', 0.15, 'llm_b', 0.000165, 'max_video_sec', 1800, 'video_tolerance_sec', 1,
   'fargate_usd_per_hour', 0.27054, 'fargate_cap_sec', 4800, 'vision_usd', 0.10, 'round_to', 0.05,
   'settle_llm_max_usd', 20, 'max_fargate_sec', 86400, 'overrun_hold_ratio', 1.2,
   'fullcharge_hold_count', 3, 'settle_grace_sec', 5700,

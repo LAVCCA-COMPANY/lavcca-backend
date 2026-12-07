@@ -1,4 +1,4 @@
-"""Phase 5 D2: 엔진 전에 영상 길이 확인(ffprobe). 30분(1800초) 초과·읽기 불가는 엔진을 부르지 않고 failed, llm 비용 0."""
+"""Phase 5 D2: 엔진 전에 영상 길이 확인(ffprobe). 30분(1800초) + 허용 1초 초과·읽기 불가는 엔진을 부르지 않고 failed, llm 비용 0."""
 import subprocess
 import sys
 from pathlib import Path
@@ -44,13 +44,30 @@ def test_probe_duration_errors_are_unreadable(exc):
 
 def test_check_duration_limits():
     assert worker.check_duration("v", 1800, probe=lambda p: 1800.0) == 1800.0
+    assert worker.check_duration("v", 1800, probe=lambda p: 1800.128) == 1800.1   # mkv 명목 30분(실측)
+    assert worker.check_duration("v", 1800, probe=lambda p: 1801.0) == 1801.0     # 허용 1초 경계는 통과
     with pytest.raises(worker.VideoRejected) as e:
-        worker.check_duration("v", 1800, probe=lambda p: 1800.4)
-    assert e.value.code == "VIDEO_TOO_LONG" and e.value.status == "failed" and "1801초" in e.value.reason
+        worker.check_duration("v", 1800, probe=lambda p: 1801.01)
+    assert e.value.code == "VIDEO_TOO_LONG" and e.value.status == "failed" and "1801.0초 > 상한 1800초(+허용 1초)" in e.value.reason
+    with pytest.raises(worker.VideoRejected) as e:
+        worker.check_duration("v", 600, probe=lambda p: 601.5)                    # MAX_VIDEO_SEC 를 낮춰도 허용은 1초
+    assert e.value.code == "VIDEO_TOO_LONG"
     with pytest.raises(worker.VideoRejected) as e:
         worker.check_duration("v", 1800, probe=lambda p: None)
     assert e.value.code == "VIDEO_UNREADABLE"
     assert isinstance(e.value, worker.WorkerInterrupted)   # 엔진의 except Exception 에 삼켜지지 않는다
+
+
+def test_limits_match_cost_estimate():
+    # 예약(0011 estimate_params)과 워커가 같은 길이를 쓰는지: max_video_sec·video_tolerance_sec 를 마이그레이션에서 읽어 비교
+    import re
+    from pathlib import Path
+    mig = Path(__file__).resolve().parents[3] / "infra/supabase/migrations/0011_cost_ledger.sql"
+    if not mig.exists():   # shortcut: 0011 이 없는 이미지 빌드 브랜치(0eee7c2 + P5-3)에서는 비교 대상이 없다. main 에서는 항상 돈다
+        pytest.skip("0011 migration not in this checkout")
+    sql = mig.read_text(encoding="utf-8")
+    got = {k: int(v) for k, v in re.findall(r"'(max_video_sec|video_tolerance_sec)', (\d+)", sql)}
+    assert got == {"max_video_sec": worker.MAX_VIDEO_SEC_CAP, "video_tolerance_sec": worker.VIDEO_TOLERANCE_SEC}
 
 
 def test_max_video_sec_env(monkeypatch):
@@ -74,7 +91,7 @@ def _engine_spy(monkeypatch):
     return called
 
 
-@pytest.mark.parametrize("probe,code", [(1800.5, "VIDEO_TOO_LONG"), (7200.0, "VIDEO_TOO_LONG"), (None, "VIDEO_UNREADABLE")])
+@pytest.mark.parametrize("probe,code", [(1801.5, "VIDEO_TOO_LONG"), (7200.0, "VIDEO_TOO_LONG"), (None, "VIDEO_UNREADABLE")])
 def test_rejected_video_skips_engine_and_costs_no_llm(tmp_path, monkeypatch, probe, code):
     called = _engine_spy(monkeypatch)
     monkeypatch.setattr(worker, "probe_duration", lambda path, run=None: probe)

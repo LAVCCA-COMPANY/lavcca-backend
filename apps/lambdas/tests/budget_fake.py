@@ -10,7 +10,7 @@
 from supa import SupabaseError
 
 RATE = 0.27054
-LLM_CAP = 0.894
+LLM_CAP = 0.89433   # 2.0 × (0.15 + 0.000165 × (1800 + 허용 1초))
 VISION = 0.10
 
 

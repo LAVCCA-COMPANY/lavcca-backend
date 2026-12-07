@@ -45,6 +45,8 @@ declare r jsonb;
 begin
   r := public.lavcca_budget_submit('t11_a', 'jihu', null, 1024);
   assert pg_temp.code(r) = 'RESERVED' and (r->>'reserved_usd')::numeric = 1.40 and r->>'bucket' = 'ai_dev', 'jihu 저작권 1.40: ' || r::text;
+  assert (select (detail->>'video_sec_basis')::numeric = 1801 and (detail->>'llm_cap_usd')::numeric = 0.89433 from public.cost_ledger
+          where job_id = 't11_a' and kind = 'reserve'), '예약 근거: 1800초 + 허용 1초, LLM 상한 0.89433';
   assert (select status = 'queued' and input_bytes = 1024 and submitted_at is not null from public.jobs where id = 't11_a'), 'queued·input_bytes·submitted_at';
   r := public.lavcca_budget_submit('t11_b', 'jihu', null, 1024);
   assert (r->>'reserved_usd')::numeric = 1.30, '저작권 없음 1.30: ' || r::text;
@@ -234,7 +236,7 @@ do $$
 declare r jsonb;
 begin
   r := public.lavcca_budget_settle('t11_n', '33333333-3333-4333-8333-333333333333', 0, null, null);
-  assert pg_temp.code(r) = 'SETTLED' and (r->>'settled_usd')::numeric = 0.994, 'LLM null → 상한 0.894 + vision 0.1: ' || r::text;
+  assert pg_temp.code(r) = 'SETTLED' and (r->>'settled_usd')::numeric = 0.99433, 'LLM null → 상한 0.89433(1801초 기준) + vision 0.1: ' || r::text;
   assert (select detail->>'late' = 'true' from public.cost_ledger where job_id = 't11_n' and kind = 'bind'), '늦은 bind';
   assert pg_temp.code(public.lavcca_budget_settle('t11_l', '44444444-4444-4444-8444-444444444444', 60, 0, null)) = 'NO_RESERVATION',
          '열린 예약 없는 다른 시도는 정산 없음';
