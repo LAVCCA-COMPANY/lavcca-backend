@@ -4,7 +4,7 @@
 --   덤프의 GRANT/REVOKE 는 그것을 걷지 않으므로 anon/authenticated 가 테이블 전체 권한·특권 함수 EXECUTE 를 다시 얻는다
 --   (격리 테스트 run_isolated.sh 6단계에서 재현: 0001_jobs_verify 의 권한 검사 실패, anon 이 jobs 를 읽음).
 --   또 이벤트 트리거는 클러스터 객체라 `pg_dump -n public` 에 없다 → RLS 자동 활성화가 조용히 사라진다.
--- 내용: 0001·0002·0003·0004·0005·0009·0010 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
+-- 내용: 0001·0002·0003·0004·0005·0009·0010·0011 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
 --   (데이터·테이블 구조 변경 없음). 몇 번 실행해도 결과가 같다. postgres 로 실행(SQL Editor).
 -- 다음: tests/0001_jobs_verify.sql 8/8, tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
 
@@ -81,4 +81,31 @@ begin
   end if;
   revoke execute on function public.lavcca_create_internal_job(text, text, text, text, boolean) from public, anon, authenticated;
   grant execute on function public.lavcca_create_internal_job(text, text, text, text, boolean) to service_role;
+end $$;
+
+-- 0011: 비용 원장(있을 때만). 복원 대상 기본 권한이 anon/authenticated/service_role 에 테이블 전체 권한과 함수 EXECUTE 를 다시 준다
+--   → 0011 과 같게: 테이블은 service_role 읽기만(외부 스냅숏은 없음), 원장 RPC 7개만 service_role 실행, 도우미는 실행 불가
+do $$
+begin
+  if to_regclass('public.cost_ledger') is null then
+    return;
+  end if;
+  revoke all on table public.budget_pools, public.budget_buckets, public.budget_program, public.principal_budget,
+    public.control_flags, public.estimate_params, public.cost_ledger, public.cost_external_snapshots
+    from public, anon, authenticated, service_role;
+  revoke all on sequence public.cost_ledger_id_seq, public.cost_external_snapshots_id_seq from public, anon, authenticated, service_role;
+  grant select on table public.budget_pools, public.budget_buckets, public.budget_program, public.principal_budget,
+    public.control_flags, public.estimate_params, public.cost_ledger to service_role;
+  revoke execute on function public.lavcca_append_only(), public.lavcca_budget_month(timestamptz),
+    public.lavcca_budget_used(date, text, text, boolean), public.lavcca_budget_estimate(boolean),
+    public.lavcca_budget_reserve_locked(text, text), public.lavcca_budget_open(text),
+    public.lavcca_budget_close_locked(text, smallint, numeric, text, jsonb),
+    public.lavcca_budget_submit(text, text, uuid, bigint), public.lavcca_budget_prepare_run(text, text),
+    public.lavcca_budget_bind(text, text), public.lavcca_budget_settle(text, text, integer, numeric, jsonb),
+    public.lavcca_budget_release(text, text), public.lavcca_budget_sweep(), public.lavcca_budget_status(text)
+    from public, anon, authenticated, service_role;
+  grant execute on function public.lavcca_budget_submit(text, text, uuid, bigint), public.lavcca_budget_prepare_run(text, text),
+    public.lavcca_budget_bind(text, text), public.lavcca_budget_settle(text, text, integer, numeric, jsonb),
+    public.lavcca_budget_release(text, text), public.lavcca_budget_sweep(), public.lavcca_budget_status(text)
+    to service_role;
 end $$;
