@@ -399,7 +399,7 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
   aws sso-admin put-inline-policy-to-permission-set --instance-arn $INST --permission-set-arn $PS --inline-policy file:///tmp/data-rollback.json
   aws sso-admin provision-permission-set --instance-arn $INST --permission-set-arn $PS --target-type ALL_PROVISIONED_ACCOUNTS
   ```
-- 고균탁은 `aws sso login --profile lavcca-data` 를 다시 해야 새 권한이 잡힌다(기존 세션은 최대 8시간 옛 권한).
+- 역할 인라인 정책은 요청 때마다 평가되므로 기존 세션에도 곧 반영된다(재로그인 불필요, 전파에 수 초~수 분).
 
 S3 경로: 입력 `uploads/{job_id}/파일`(30일), Transcribe 임시 `transcribe-tmp/{job_id}/`(1일, 워커가 job_id 를 붙인다),
 결과 `ai-output/{job_id}/report.*` + `_internal/`, 학습 `raw/ processed/ labeled/ datasets/controversy/{version}/ models/ experiments/`.
