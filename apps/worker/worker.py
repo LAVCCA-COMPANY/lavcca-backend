@@ -26,6 +26,8 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
       멈춘 작업이 계속 과금되는 걸 막는다. Linux 는 SIGALRM 으로 분석을 끊고 failed 를 남긴 뒤 올린다.
       그래도 끝나지 않으면(또는 Windows) 제한+300초에 강제 종료(124) — 상태는 task-stopped Lambda 가 failed 로.
 SIGTERM(ECS 중지·Fargate Spot 회수): 분석을 끊고 retry_later(75) 를 남긴다. 업로드 중 SIGTERM 은 무시한다.
+영상 길이(Phase 5 D2): 다운로드 직후·엔진 전에 ffprobe 로 길이를 잰다. MAX_VIDEO_SEC(기본·상한 1800초) 초과 → failed "VIDEO_TOO_LONG",
+      읽을 수 없음 → failed "VIDEO_UNREADABLE". 엔진(LLM)을 부르지 않았으므로 llm_cost_usd=0 으로 기록한다(비용 예약의 상한 근거 = 30분).
 실행 시도(--attempt-id, jobs.attempt_id 0006): 상태 PATCH 는 전부 id + status=running + attempt_id 조건. 0행이면 소유권을 잃은 것 —
       시작 전이면 분석 안 함, 업로드 전이면 업로드 안 함, 최종 기록이면 공개하지 않고 1 로 끝낸다. 결과는 시도별 폴더라 늦은 업로드가
       현재 결과를 덮지 못하고, 고객에게는 jobs.report_prefix(현재 시도가 최종 기록에서만 쓴다)가 가리키는 폴더만 보인다.
@@ -40,11 +42,13 @@ job_result.json 의 similar_cases_index(not configured / ok / 실패 사유)에 
 import argparse
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -360,6 +364,50 @@ class WorkerInterrupted(BaseException):
         self.reason = reason
 
 
+class VideoRejected(WorkerInterrupted):
+    """엔진 전에 거부한 입력(길이 초과·읽기 불가). 재시도해도 같으므로 failed. code 는 jobs.error 앞머리."""
+
+    def __init__(self, code: str, reason: str):
+        super().__init__("failed", f"{code}: {reason}")
+        self.code = code
+
+
+MAX_VIDEO_SEC_CAP = 1800   # 비용 예약(0011 estimate_params.max_video_sec)이 이 길이를 기준으로 LLM 상한을 잡는다 — 넘게 설정할 수 없다
+
+
+def max_video_sec() -> int:
+    n = int(os.getenv("MAX_VIDEO_SEC", str(MAX_VIDEO_SEC_CAP)))
+    if not 1 <= n <= MAX_VIDEO_SEC_CAP:
+        raise RuntimeError(f"MAX_VIDEO_SEC 는 1~{MAX_VIDEO_SEC_CAP}: {n}")   # 설정 오류면 분석하지 않는다(failed)
+    return n
+
+
+def probe_duration(path, run=subprocess.run) -> float | None:
+    """ffprobe 로 컨테이너 길이(초). 읽을 수 없으면(ffprobe 오류·시간 초과·숫자 아님·0 이하) None."""
+    try:
+        r = run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        d = float((r.stdout or "").strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+    return d if math.isfinite(d) and d > 0 else None
+
+
+def check_duration(path, limit_sec: int, probe=None) -> float:
+    d = (probe or probe_duration)(path)
+    if d is None:
+        raise VideoRejected("VIDEO_UNREADABLE", "영상 길이를 읽을 수 없음(ffprobe)")
+    if d > limit_sec:
+        raise VideoRejected("VIDEO_TOO_LONG", f"영상 길이 {math.ceil(d)}초 > 상한 {limit_sec}초")
+    return round(d, 1)
+
+
 class Deadline:
     """main 동안만 신호 처리기를 바꾼다. 끝나면(disarm) 원래대로 — 테스트·재호출에 남지 않게."""
 
@@ -513,6 +561,11 @@ def run_job(args) -> dict:
         if isinstance(video, str):   # s3://
             tmp = Path(tempfile.mkdtemp(prefix="natam_in_"))
             video = steps.run("download", download_input, video, tmp)
+        try:   # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed
+            result["duration_sec"] = steps.run("duration_check", check_duration, video, max_video_sec())
+        except VideoRejected:
+            result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 거부"}
+            raise
 
         system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
 
