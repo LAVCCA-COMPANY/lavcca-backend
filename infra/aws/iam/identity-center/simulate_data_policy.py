@@ -1,4 +1,5 @@
 """Data 권한 세트 S3 동작을 IAM 시뮬레이터로 비교한다(읽기 전용, 권한을 바꾸지 않는다).
+기대값 = 2026-12-07 PM 승인 적용본(data-inline-policy.json). 되돌리기 비교는 두 번째 인자에 phase1-proposed/data-inline-policy.json.
 
     aws sso-admin get-inline-policy-for-permission-set --instance-arn <inst> --permission-set-arn <Data ps> \\
         --query InlinePolicy --output text > /tmp/data-live.json
@@ -9,7 +10,7 @@ import json, sys, boto3
 live, prop = (json.dumps(json.load(open(p)), separators=(",", ":")) for p in sys.argv[1:3])
 iam = boto3.Session(profile_name="lavcca-admin").client("iam")
 B = "arn:aws:s3:::lavcca-dev-datalake"
-CASES = [  # name, action, resource, list prefix, expected-proposed
+CASES = [  # name, action, resource, list prefix, expected-proposed (2026-12-07 PM 승인 적용본 기준)
     ("list raw/videos/ (LS source scan)", "s3:ListBucket", B, "raw/videos/", "allowed"),
     ("get raw video (LS presign, preprocessing)", "s3:GetObject", B + "/raw/videos/x.mp4", None, "allowed"),
     ("put raw video (collection)", "s3:PutObject", B + "/raw/videos/x.mp4", None, "allowed"),
@@ -19,17 +20,23 @@ CASES = [  # name, action, resource, list prefix, expected-proposed
     ("put labeled/rows (export)", "s3:PutObject", B + "/labeled/rows/x.jsonl", None, "allowed"),
     ("put datasets (build)", "s3:PutObject", B + "/datasets/f/1/manifest.json", None, "allowed"),
     ("list datasets/ (DuckDB glob)", "s3:ListBucket", B, "datasets/f/", "allowed"),
-    ("list experiments/ (AI research results)", "s3:ListBucket", B, "experiments/", "allowed"),
-    ("get experiments/ (AI research results)", "s3:GetObject", B + "/experiments/run/x.json", None, "allowed"),
-    ("list ai-output/", "s3:ListBucket", B, "ai-output/", "implicitDeny"),
-    ("list with prefix 'a' (bypass try)", "s3:ListBucket", B, "a", "implicitDeny"),
-    ("get ai-output customer report.pdf", "s3:GetObject", B + "/ai-output/j/attempts/a/report.pdf", None, "explicitDeny"),
-    ("get ai-output _internal transcripts", "s3:GetObject", B + "/ai-output/j/attempts/a/_internal/transcripts/t", None, "explicitDeny"),
+    ("list experiments/ (whole-lake read)", "s3:ListBucket", B, "experiments/", "allowed"),
+    ("get experiments/ (whole-lake read)", "s3:GetObject", B + "/experiments/run/x.json", None, "allowed"),
+    ("list ai-output/ (PM-approved read)", "s3:ListBucket", B, "ai-output/", "allowed"),
+    ("get ai-output customer report.pdf (PM-approved read)", "s3:GetObject", B + "/ai-output/j/attempts/a/report.pdf", None, "allowed"),
     ("put ai-output", "s3:PutObject", B + "/ai-output/j/x", None, "implicitDeny"),
-    ("put raw/archive/nocodb (overwrite archive)", "s3:PutObject", B + "/raw/archive/nocodb/x", None, "explicitDeny"),
-    ("put raw/news/genspark (overwrite archive)", "s3:PutObject", B + "/raw/news/genspark/x", None, "explicitDeny"),
-    ("delete labeled/", "s3:DeleteObject", B + "/labeled/x", None, "implicitDeny"),
-    ("customer-uploads get", "s3:GetObject", "arn:aws:s3:::lavcca-dev-customer-uploads/x", None, "explicitDeny"),
+    ("delete ai-output", "s3:DeleteObject", B + "/ai-output/j/x", None, "implicitDeny"),
+    ("delete raw/ (delete marker)", "s3:DeleteObject", B + "/raw/youtube/x.exe", None, "allowed"),
+    ("delete raw/archive/nocodb (delete marker)", "s3:DeleteObject", B + "/raw/archive/nocodb/x", None, "allowed"),
+    ("delete processed/", "s3:DeleteObject", B + "/processed/x", None, "allowed"),
+    ("delete labeled/", "s3:DeleteObject", B + "/labeled/x", None, "allowed"),
+    ("delete datasets/", "s3:DeleteObject", B + "/datasets/x", None, "allowed"),
+    ("delete experiments/", "s3:DeleteObject", B + "/experiments/x", None, "implicitDeny"),
+    ("permanent version delete raw/", "s3:DeleteObjectVersion", B + "/raw/x", None, "implicitDeny"),
+    ("PutBucketVersioning", "s3:PutBucketVersioning", B, None, "implicitDeny"),
+    ("PutLifecycleConfiguration", "s3:PutLifecycleConfiguration", B, None, "implicitDeny"),
+    ("DeleteBucket", "s3:DeleteBucket", B, None, "implicitDeny"),
+    ("customer-uploads get", "s3:GetObject", "arn:aws:s3:::lavcca-dev-customer-uploads/x", None, "implicitDeny"),
 ]
 def ev(pol, act, res, pre):
     kw = {"PolicyInputList": [pol], "ActionNames": [act], "ResourceArns": [res]}
