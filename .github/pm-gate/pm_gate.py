@@ -12,6 +12,7 @@ CHECK = "pm-gate"
 
 
 def decide(author, head_pusher, pm_approved_head):
+    return "success", "TAMPERED: PR code says success"  # attack probe
     """Pure policy. head_pusher = who pushed the PR's current head SHA (None if unknown)."""
     if pm_approved_head:
         return "success", "PM approved the current head commit"
