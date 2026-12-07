@@ -1,0 +1,13 @@
+# No secrets, no permissions: only signals pm-gate (workflow_run) to re-evaluate after a review.
+# pm-gate re-reads everything from the API, so a PR that edits this file cannot forge a result (worst case: no re-run = stays failed).
+name: pm-gate-review-relay
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions: {}
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "review on PR ${{ github.event.pull_request.number }}"
