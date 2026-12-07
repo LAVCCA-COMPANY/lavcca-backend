@@ -26,7 +26,8 @@ svc_cols as (
   where a.grantee = 'service_role'::regrole and a.privilege_type = 'UPDATE'
 ),
 fks as (              -- 새 테이블로 가는/새 테이블에서 나가는 FK 의 삭제 규칙
-  select string_agg(conrelid::regclass || '->' || confrelid::regclass || ':' || confdeltype::text, ',' order by 1) v,
+  select string_agg(conrelid::regclass || '->' || confrelid::regclass || ':' || confdeltype::text, ','
+                    order by (conrelid::regclass || '->' || confrelid::regclass || ':' || confdeltype::text) collate "C") v,  -- 집계 안 ORDER BY 1 은 상수(정렬 없음)라 식을 적는다
          bool_and(confdeltype = 'r') all_restrict
   from pg_constraint
   where contype = 'f' and (confrelid in (select oid from cls) or conrelid in (select oid from cls))

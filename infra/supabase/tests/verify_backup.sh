@@ -87,7 +87,8 @@ EXPECT_POL_0007='dataset_versions:data_team_insert:INSERT:lavcca_data_writer,dat
 policies_exact() {
   local want got
   want="$(echo "$EXPECT_POL${HAS0007:+,$EXPECT_POL_0007}" | tr ',' '\n' | sort | paste -sd,)"
-  got="$(sql postgres -c "select string_agg(tablename || ':' || policyname || ':' || cmd || ':' || array_to_string(roles, '+'), ',' order by 1)
+  # 집계 안 ORDER BY 1 은 상수(정렬 없음) — 식 + collate "C" 로 정렬한다
+  got="$(sql postgres -c "select string_agg(tablename || ':' || policyname || ':' || cmd || ':' || array_to_string(roles, '+'), ',' order by (tablename || ':' || policyname || ':' || cmd || ':' || array_to_string(roles, '+')) collate \"C\")
          from pg_policies where schemaname = 'public'" | tr ',' '\n' | sort | paste -sd,)"
   [ "$got" = "$want" ] || { echo "기대: $want"; echo "실제: $got"; return 1; }
 }
