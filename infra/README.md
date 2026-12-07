@@ -39,8 +39,9 @@
 | `infra/supabase/migrations/0005_jobs_daily_limit_submitted_at.sql` | 원자적 일일 한도 함수 `lavcca_create_job` + `jobs.submitted_at`(트리거·백필) — API·dispatcher 가 사용 | **dev 적용됨**(0006 의 전제 — 0006 가드가 `jobs.submitted_at` 을 요구). `docs/SUPABASE_DB_CONTRACT_0005.md` |
 | `infra/supabase/migrations/0006_jobs_attempt_id.sql` | `jobs.attempt_id`(실행 시도 소유권) | **dev 적용됨**(`20261202071949`, `docs/AWS_PREDEPLOY_P0_AUDIT.md` 검증 12/12) |
 | `infra/supabase/migrations/0007_data_team_roles.sql` | 데이터팀 그룹 역할 `lavcca_data_reader`·`lavcca_data_writer`(DataGrip·datainfra 용, 고객 테이블·auth 접근 없음) | **dev 적용 2026-12-07**(아래 적용 기록). 사전·사후 상태 `tests/0007_precheck.sql`(읽기 전용), 검증 `tests/0007_test.sql`, 되돌리기 `rollback/0007_…_down.sql`. 절차: data 저장소 `docs/data-infra/supabase-roles.md`. 0008 은 위험 엔진 v2(`0008_risk_standard_v2.sql`, docs#20)에 예약 |
-| `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **dev 적용 2026-12-07**(백업 복원 판정 14/14, verify 8/8, test PASS, 전후 스냅숏 동일, 접근 점검 11/11). 검증 `tests/0009_verify.sql`·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
-| `infra/supabase/migrations/0010_internal_create_job.sql` | 내부 작업 생성 함수 `lavcca_create_internal_job`(1인 하루 3건·KST, 한도는 함수 안 상수, service_role 전용). 테이블 변경 없음 | **미적용**(PM 승인 필요). 검증 `tests/0010_verify.sql`·`0010_test.sql`, 되돌리기 `rollback/0010_…_down.sql`, 격리 `tests/run_isolated_0010.sh`(dev 상태 0001~0007·0009 위) |
+| `infra/supabase/migrations/0009_internal_principals.sql` | 내부 팀원(AWS SSO) 신원 `internal_principals`(service_role 전용, 시드 3명) + `jobs.owner_principal`(고객 `user_id` 와 정확히 하나) | **dev 적용 2026-12-07**(백업 복원 판정 14/14, verify 8/8, test PASS, 전후 스냅숏 동일, 접근 점검 11/11). 검증 `tests/0009_verify.sql`(상시)·`0009_verify_post_apply.sql`(적용 직후 전용)·`0009_test.sql`, 되돌리기 `rollback/0009_…_down.sql`(내부 작업 있으면 거부), `run_isolated.sh` 5d 단계. 0008 은 건너뜀(예약) |
+| `infra/supabase/migrations/0010_internal_create_job.sql` | 내부 작업 생성 함수 `lavcca_create_internal_job`(1인 하루 3건·KST, 한도는 함수 안 상수, service_role 전용). 테이블 변경 없음 | **dev 적용 2026-12-07**(실 DB 확인 9/9). 검증 `tests/0010_verify.sql`·`0010_test.sql`, 되돌리기 `rollback/0010_…_down.sql`, 격리 `tests/run_isolated_0010.sh`(dev 상태 0001~0007·0009 위) |
+| `infra/supabase/migrations/0011_cost_ledger.sql` | 비용 예약·정산 원장(Phase 5): 버킷·풀·프로그램 한도, 중단·보류 플래그, 추정 파라미터, 추가 전용 원장·외부 청구 스냅숏, RPC 7개(SECURITY DEFINER, service_role 전용) | **미적용**(P5-5 PM 승인 필요). 검증 `tests/0011_verify.sql`·`0011_test.sql`, 되돌리기 `rollback/0011_…_down.sql`(원장 CSV 보관 뒤), 격리 `tests/run_isolated_0011.sh`(25 검사, 복원·체크섬 포함). 운영 `docs/COST_CONTROL_RUNBOOK.md` |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
 | `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
@@ -49,7 +50,7 @@
 | `apps/lambdas/supa.py` | Lambda 용 Supabase REST(표준 라이브러리만) | 단위 테스트 |
 | `infra/aws/iam/*.json` | Lambda 역할 2개(api·dispatcher) 정책 + Lambda 신뢰 정책 (T5) | Access Analyzer |
 | `infra/aws/cloudformation/lavcca-ml-dev.yaml` | SageMaker 학습 실행 역할 `LavccaSageMakerExecutionRole`(학습 컴퓨트는 만들지 않음) | cfn-lint, Access Analyzer |
-| `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책(PM 이 `sso-admin put-inline-policy-to-permission-set` + `provision-permission-set` 로 적용). AI-Dev 는 2026-12-06 적용본과 동일. **Data 는 변경안(미적용)** — 아래 「Data 권한 세트 변경안」, `simulate_data_policy.py` | Access Analyzer |
+| `infra/aws/iam/identity-center/*-inline-policy.json` | 권한 세트 AI-Dev·Data 인라인 정책(PM 이 `sso-admin put-inline-policy-to-permission-set` + `provision-permission-set` 로 적용). AI-Dev 는 2026-12-06 적용본과 동일. **Data 는 2026-12-07 적용본과 동일**(`data-inline-policy.json`) — 아래 「Data 권한 세트 (2026-12-07 적용)」, `simulate_data_policy.py`, 테스트 `apps/lambdas/tests/test_data_permission_set.py` | Access Analyzer |
 | `infra/aws/s3/customer-uploads-lifecycle.json` | 업로드 버킷 수명 주기 전체본(기존 2개 + `transcribe-tmp/` 1일) | — |
 | `infra/aws/cloudformation/lavcca-audit-cloudtrail.yaml` | 감사 트레일 스택 — **배포본과 동일**(2026-12-06 Change Set `datalake-write-data-events-20261206` 적용). 관리 이벤트 전체 + `lavcca-dev-datalake` 객체 쓰기 데이터 이벤트(읽기 제외) | validate-template |
 | `infra/aws/cloudformation/lavcca-datalake-dev.yaml` | `lavcca-dev-datalake` 를 스택으로 **가져오기(IMPORT)** 위한 템플릿 — 현재 설정 그대로(버전 관리는 2026-12-06 API로 켬, 템플릿도 Enabled). **IMPORT 미적용** | validate-template |
@@ -357,6 +358,16 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
   새 파라미터 `InternalSubmitEnabled=false`) ③ 무료 확인(제출 제외) ④ 유료 확인은 별도 승인(매핑·스위치 켜기 → 분석 → 끄기).
 - 되돌리기: ② 이전 템플릿·이전 zip change set → ① `rollback/0010_…_down.sql`.
 
+## Phase 5 비용 통제 (미적용 — P5-5 PM 승인 후 적용)
+
+설계 `PHASE5_COST_CONTROL_DESIGN.md` v2(PM 승인 2026-12-07), 운영 `docs/COST_CONTROL_RUNBOOK.md`.
+- 월 $75 = 분석 변동비 $60(PM $10 · AI 개발 $25 · 데이터 $20 · 예비 $5) + 인프라 고정비 $15(원장 밖, AWS Budgets $30 경보 유지). 고객 베타 전 $0.
+- 코드: 0011(원장) · Lambda 4개(제출 예약, 실행 직전 확인·묶기, 모든 종료 정산, 10분 정리) · 워커 영상 길이 30분 상한 · CLI `budget`.
+- 적용 순서(각 단계 PM 승인): ① 백업 → 복원 리허설 ② Supabase 0011 → verify·test ③ Lambda zip + change set(`RUNNING_MAX_SEC` 4200, 라우트·IAM 변경 없음)
+  ④ 워커 이미지(0eee7c2 + P5-3 커밋 — main 으로 빌드하면 미배포 #85 가 함께 들어감, PM 결정 필요) ⑤ 무료 확인(`budget`, 제출 거부 코드) ⑥ 유료 1건은 별도 승인.
+- 새 Lambda 는 RPC 가 없으면 제출·디스패치가 전부 503·실행 거부라 ②·③ 순서가 바뀌어도 분석은 돌지 않는다.
+- 되돌리기: ④ 이전 이미지 → ③ 이전 zip·템플릿 → ② `rollback/0011_…_down.sql`.
+
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 
 사람(Identity Center 권한 세트)과 서비스 실행 역할(CloudFormation)을 분리한다. 고객 데이터(`uploads/`, `ai-output/`, `raw/`)의
@@ -365,37 +376,30 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 | 주체 | 읽기 | 쓰기 | 그 밖 |
 |---|---|---|---|
 | AI-Dev (이지후) | processed·labeled·datasets·experiments, `ai-output/*`(dev E2E 결과 `ai-output/{job_id}/attempts/` 포함, 2026-12-06 적용) | experiments/ 만 (ai-output/ 쓰기 회수 2026-12-06) | 워커·Lambda 4개(api·dispatcher·task-stopped·reconciler) 로그 읽기, ECS lavcca-dev 태스크 조회, ECR lavcca-worker 이미지 조회(push 없음), SQS lavcca-dev-jobs·DLQ 속성 조회(수신·삭제·전송 없음). raw/·고객 업로드 버킷 명시 거부. SageMaker 학습·PassRole·Transcribe·ECR push 는 미적용(별도 승인) |
-| Data (고균탁) | 적용본: raw·processed·labeled·datasets·ai-output → 변경안: raw·processed·labeled·datasets·experiments, `ai-output/*` 명시 거부 | raw·processed·labeled·datasets (변경안: `raw/archive/*`·`raw/news/genspark/*` 쓰기 명시 거부) | 삭제 권한 없음. 고객 업로드 버킷: 적용본은 허용 없음(암묵 거부), 변경안은 명시 거부 |
+| Data (고균탁) | datalake **전체** 목록·읽기 — `ai-output/*` 고객 분석 결과 읽기·다운로드 포함(**PM 공식 승인 업무 권한**, 2026-12-07) | raw·processed·labeled·datasets 쓰기 + **일반 삭제**(`s3:DeleteObject`, `raw/archive/*`·`raw/news/genspark/*` 포함). 버전 관리가 켜져 있어 삭제 = 삭제 마커(원본 버전은 남음) | 영구 삭제(`DeleteObjectVersion`)·버킷 삭제·Versioning·Lifecycle·버킷 정책·IAM 권한 없음(허용 없음 = 암묵 거부). `ai-output/` 쓰기·삭제 없음. 고객 업로드 버킷 허용 없음. 내부 API `execute-api:Invoke` `/internal/v1/*` |
 | ECS 워커 태스크 | uploads/ | ai-output/, transcribe-tmp/(삭제 포함) | Transcribe `lavcca-asr-*`, Rekognition DetectLabels(기본 꺼짐) |
 | ECS 실행 역할 | — | — | ECR pull, 로그, 시크릿 `lavcca/dev/worker` 하나 |
 | SageMaker 실행 역할 | datasets/controversy/ | models/, experiments/ | 학습 로그·지표, `lavcca-*` ECR pull |
 
-### Data 권한 세트 변경안 (2026-12-06, 미적용 — PM 승인 후 적용)
+### Data 권한 세트 (2026-12-07 적용, PM 승인)
 
-- 왜: `ai-output/{job}/attempts/{attempt}/` 에 고객용 `report.md`·`report.pdf` 와 내부 분석 `_internal/report.json`·`_internal/transcripts/`(고객 영상 음성 전사)가 함께 있다. 적용본 Data 는 이 경로를 목록·읽기할 수 있다. datainfra 코드가 이 경로를 쓰지 않는 것은 접근통제가 아니다.
-- 구분: **고객 결과 = `ai-output/`**(백엔드 다운로드 API·AI-Dev 디버깅만). **내부 연구용 분석 결과 = `experiments/`**(AI-Dev 만 쓰기, 고객 job 결과를 넣지 않는다 — 테스트·내부 영상만). Data 는 `experiments/` 읽기로 AI 판정 대조(검수시트)를 한다.
-- 바뀌는 것: Data 의 `ai-output/` 목록·읽기 제거 + 읽기 명시 거부, `experiments/` 목록·읽기 추가, NocoDB 아카이브(`raw/archive/*`, `raw/news/genspark/*`) 덮어쓰기 명시 거부, 고객 업로드 버킷 명시 거부 복원(저장소 정책에는 있었으나 적용본에 없음 — 드리프트). 수집·전처리·라벨링·export·데이터셋 쓰기는 그대로.
-- 검증(IAM 시뮬레이터, 2026-12-06): 20개 경우 모두 기대값. 적용본 대비 바뀌는 것은 `experiments/` 목록·읽기(허용), `ai-output/` 목록(암묵 거부)·읽기 2건(명시 거부), 아카이브 쓰기 2건(명시 거부), 고객 업로드(암묵→명시 거부)뿐. Access Analyzer `validate-policy` 지적 0건.
-- 의존성 확인(2026-12-06, 읽기 전용):
-  - Data 권한 세트는 그룹 `Lavcca-Data` 에만 할당, 구성원은 고균탁 1명. 서비스(워커·Lambda·Label Studio)는 이 권한 세트를 쓰지 않는다(각자 역할 또는 본인 SSO) → 변경 영향은 고균탁의 사람 작업뿐.
-  - CloudTrail(2026-10-18~12-06, ap-northeast-2): Data 역할 이벤트 125건(6일) — 콘솔 로그인과 S3 콘솔 화면 조회(대부분 AccessDenied)뿐, `ai-output/` 관련 0건. 객체 쓰기 데이터 이벤트(12-06 08:58Z 부터)에서도 Data 역할의 `ai-output/` 쓰기 없음. **읽기(GetObject·ListObjects)는 기록하지 않으므로 읽기 의존성 없음을 로그로 증명할 수는 없다** → 적용 전 고균탁 본인 확인이 필요.
-  - 코드: data 저장소 datainfra 는 `ai-output/` 을 거부(`s3io.check_prefix`), 고균탁 매뉴얼·`check_data_env` 도 `ai-output/` 차단을 정상으로 본다.
-  - 적용본(라이브) 정책은 감사 시점(2026-12-06)과 같다 → `data-inline-policy.applied-20261206.json`(되돌리기용).
-- `experiments/` 사용 절차: 쓰기는 AI-Dev(이지후)만. 넣는 것은 테스트·내부 영상·합성 데이터로 돌린 분석 결과와 고객 식별 정보가 없는 집계뿐이다. 고객 job 의 `ai-output/` 내용(리포트·`_internal/`·전사)을 복사하지 않는다. 경로 `experiments/<날짜>-<주제>/`, 출처·생성 방법을 같은 폴더의 `README.md` 한 장으로 남긴다. Data 는 읽기만(AI 판정과 사람 라벨 대조).
-- 적용 (PM, 모든 명령에 `--profile lavcca-admin --region ap-northeast-2`):
+- 왜: 고균탁이 잘못 올린 파일을 스스로 지우지 못했다(삭제 허용 없음). PM 결정: 데이터 엔지니어는 데이터 업무를 개별 승인 없이 할 수 있어야 한다 → 데이터 4개 영역 일반 삭제 추가, 읽기는 datalake 전체.
+- **`ai-output/*`(고객 분석 결과·`_internal/` 전사 포함) 읽기·다운로드는 PM 이 공식 승인한 고균탁의 업무 권한이다.** 2026-12-06 변경안(ai-output 명시 거부·`experiments/` 읽기·아카이브 덮어쓰기 거부·고객 업로드 명시 거부)은 적용하지 않고 이 적용본으로 대체됐다(내용은 git 이력 `ae9ff34e`).
+- 정책: `data-inline-policy.json`(= 라이브, 계정 ID 만 `__ACCOUNT_ID__`). 명시 Deny 문은 두지 않는다(PM 지시) — 영구 삭제·인프라 동작은 허용이 없어 거부된다.
+- 삭제 = 삭제 마커: datalake 는 버전 관리 Enabled 라 `DeleteObject` 는 원본 버전을 남긴다. 영구 삭제(특정 버전)는 PM(`lavcca-admin`) 만.
+- 검증(2026-12-07): Access Analyzer `validate-policy` 지적 0건, `check-access-not-granted` 4건 PASS(영구 삭제·버킷 설정 / IAM·SSO / ai-output 쓰기·삭제 / 고객 업로드). IAM 시뮬레이터 47개 경우를 적용 전(사용자 정의 정책)·적용 후(실제 역할) 모두 기대값. 재프로비저닝 요청 `52986cf1-442c-48d0-8a0c-884601b86f2b` SUCCEEDED, 역할 `AWSReservedSSO_Data_*` 인라인 = 이 파일. 역할 이름·RoleId 그대로 → 내부 API 신원 확인 영향 없음.
+- 되돌리기: `phase1-proposed/data-inline-policy.json` 이 변경 직전 라이브와 같다(계정 ID 치환 후 확인).
   ```bash
+  # 모든 명령에 --profile lavcca-admin --region ap-northeast-2
   INST=$(aws sso-admin list-instances --query 'Instances[0].InstanceArn' --output text)
-  PS=$(aws sso-admin list-permission-sets --instance-arn $INST --query 'PermissionSets[]' --output text | tr '\t' '\n' | grep 7230264ac8d1298c)
-  # 라이브가 되돌리기 파일과 같은지 먼저 확인(다르면 멈춘다)
-  aws sso-admin get-inline-policy-for-permission-set --instance-arn $INST --permission-set-arn $PS --query InlinePolicy --output text \
-    | python3 -c "import json,sys; a=json.load(sys.stdin); b=json.load(open('infra/aws/iam/identity-center/data-inline-policy.applied-20261206.json')); sys.exit(a!=b)" \
-    && echo 'live = applied-20261206'
-  aws sso-admin put-inline-policy-to-permission-set --instance-arn $INST --permission-set-arn $PS \
-    --inline-policy file://infra/aws/iam/identity-center/data-inline-policy.json
+  PS=$(aws sso-admin list-permission-sets --instance-arn $INST --query 'PermissionSets[]' --output text | tr '	' '
+' | grep 7230264ac8d1298c)
+  ACC=$(aws sts get-caller-identity --query Account --output text)
+  sed "s/__ACCOUNT_ID__/$ACC/" infra/aws/iam/identity-center/phase1-proposed/data-inline-policy.json > /tmp/data-rollback.json
+  aws sso-admin put-inline-policy-to-permission-set --instance-arn $INST --permission-set-arn $PS --inline-policy file:///tmp/data-rollback.json
   aws sso-admin provision-permission-set --instance-arn $INST --permission-set-arn $PS --target-type ALL_PROVISIONED_ACCOUNTS
   ```
-  확인: `describe-permission-set-provisioning-status` SUCCEEDED → 고균탁이 `aws sso login --profile lavcca-data` 를 **다시** 한 뒤(기존 세션은 최대 8시간 옛 권한) data 저장소 `tools/check_data_env.py --profile lavcca-data` 의 aws·collect·process·boundary 모두 PASS.
-- 되돌리기: 위 `put-inline-policy-to-permission-set` 에 `file://infra/aws/iam/identity-center/data-inline-policy.applied-20261206.json` → `provision-permission-set`.
+- 역할 인라인 정책은 요청 때마다 평가되므로 기존 세션에도 곧 반영된다(재로그인 불필요, 전파에 수 초~수 분).
 
 S3 경로: 입력 `uploads/{job_id}/파일`(30일), Transcribe 임시 `transcribe-tmp/{job_id}/`(1일, 워커가 job_id 를 붙인다),
 결과 `ai-output/{job_id}/report.*` + `_internal/`, 학습 `raw/ processed/ labeled/ datasets/controversy/{version}/ models/ experiments/`.

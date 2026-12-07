@@ -17,12 +17,16 @@ python lavcca.py --profile <프로필> submit <작업ID>                    # PM
 python lavcca.py --profile <프로필> status <작업ID>
 python lavcca.py --profile <프로필> list [--all]                       # --all 은 관리자
 python lavcca.py --profile <프로필> files <작업ID> [--download 폴더]
+python lavcca.py --profile <프로필> budget [--all] [--json]           # 이번 달 내 예산(--all 은 관리자)
 ```
 `--profile` 대신 `AWS_PROFILE` 환경변수도 된다.
 
 ## 규칙
 - 하루 3건(PM 포함, KST 자정 기준). 넘으면 `DAILY_LIMIT`.
-- `submit` 은 Phase 5(예산 원장) 전까지 PM 이 서버에서 켠 시간에만 된다. 꺼져 있으면 `SUBMIT_DISABLED` — 아무것도 큐에 들어가지 않는다.
+- `submit` 은 PM 이 서버에서 켠 시간에만 된다. 꺼져 있으면 `SUBMIT_DISABLED` — 아무것도 큐에 들어가지 않는다.
+- 월 예산(KST 달력 월, 매월 1일 자동 초기화): PM $10 · AI 개발 $25 · 데이터 $20. 제출할 때 1건당 $1.40(저작권 검사 포함, 없으면 $1.30)을
+  예약하고, 끝나면 실제 실행 시간·엔진 추정으로 정산한다. 남은 예산보다 예약액이 크면 `BUDGET_EXCEEDED`. 30분 넘는 영상은 워커가 `VIDEO_TOO_LONG` 으로 거부한다.
+- 예산 숫자는 예약·정산 기준의 관리 값이다. LLM Proxy 도입 전에는 Gemini 실제 청구와 차이가 날 수 있다(주간 대조로 확인).
 - 본인 작업만 보인다(남의 작업은 `JOB_NOT_FOUND`). 결과는 `report.pdf`·`report.md`·`report.json`.
 - 토큰·`~/.aws` 내용을 다른 사람에게 보내지 않는다.
 - `LAVCCA_API` 는 `https://` 만 받는다. 서버가 리디렉션(3xx)하면 따라가지 않고 오류로 끝낸다(서명 헤더를 다른 곳에 보내지 않기 위해).
@@ -35,5 +39,8 @@ python lavcca.py --profile <프로필> files <작업ID> [--download 폴더]
 | `HTTP 403 PRINCIPAL_NOT_ALLOWED` | 등록 안 된 팀원 — PM 에게 |
 | `HTTP 403 SUBMIT_DISABLED` | 제출이 꺼져 있음(정상) — PM 승인 대기 |
 | `HTTP 429 DAILY_LIMIT` | 오늘 한도 다 씀 |
+| `HTTP 402 BUDGET_EXCEEDED` | 이번 달 내 예산 부족 — `budget` 으로 확인, 다음 달 또는 PM |
+| `HTTP 423 BUDGET_HOLD` | 예산 보류(정산 초과·누락) — PM 확인 대기 |
+| `HTTP 503 HALTED` · `BUDGET_UNAVAILABLE` | 긴급 중단 / 예산 확인 불가 — 잠시 후, 계속되면 PM |
 
 테스트: `apps/lambdas/tests/test_lavcca_cli.py`(네트워크 없음).

@@ -45,6 +45,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `GET /internal/v1/jobs/{id}` | 200 | 작업 = `{"job_id", "status", "input_name", "include_copyright", "created_at", "submitted_at", "started_at", "finished_at", "error"}` |
 | `POST /internal/v1/jobs/{id}/submit` | 202 | `{"job_id", "status": "queued"}` — **`QUEUE_MAPPING_ENABLED`·`INTERNAL_SUBMIT_ENABLED` 둘 다 `true` 일 때만** |
 | `GET /internal/v1/jobs/{id}/files` | 200 | `{"job_id", "status", "files": [...], "expires_in": 600}` — `report.pdf`·`report.md`·`_internal/report.json` |
+| `GET /internal/v1/budget` · `?all=1`(관리자) | 200 | 0011 `lavcca_budget_status` 그대로: `{"month", "halt", "program_hold", "program": {"cap_usd", "used_usd"}, "buckets": [{"bucket", "pool", "limit_usd", "used_usd", "open_reserved_usd", "hold"}]}` — 본인 버킷 1개, 관리자는 전체. 503 `BUDGET_UNAVAILABLE` |
 
 | HTTP | code | 언제 |
 |---|---|---|
@@ -55,6 +56,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 403 | `SUBMIT_DISABLED` | 내부 제출 꺼짐(큐 매핑 Disabled 또는 PM 스위치 `InternalSubmitEnabled` false). DB·S3·큐를 건드리지 않는다 — Phase 5 전 승인 안 된 제출 차단 |
 | 403 | `ADMIN_REQUIRED` | 관리자 아닌 팀원의 `?all=1` |
 | 400 · 409 · 429 | 고객 표와 같은 코드 | 형식·업로드·상태 / `DAILY_LIMIT` = 1인 하루 3건(PM 포함) |
+| 402 · 423 · 503 | `BUDGET_EXCEEDED` · `BUDGET_HOLD` · `HALTED` · `BUDGET_UNAVAILABLE` | 제출 예산 거부(고객 표와 같음). 버킷: PM $10 · AI 개발 $25 · 데이터 $20(KST 월) |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업·**남의 작업·고객 작업** / 정의되지 않은 경로·메서드(인증 뒤. 인증 전에는 401·403) |
 | 503 | `UPSTREAM_UNAVAILABLE` | Supabase 조회 오류(허용으로 넘어가지 않음) |
 | 503 | `IAM_UNAVAILABLE` | SSO 역할 확인(`iam:GetRole`) 일시 오류(쓰로틀 등). 허용으로 넘어가지 않음 |
@@ -100,11 +102,15 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 | 주체 | 이전 → 다음 |
 |---|---|
-| api | uploading→queued, queued→uploading(큐 실패) |
+| api | uploading→queued(0011 `lavcca_budget_submit` 안에서 예약과 함께), queued→uploading(큐 실패 — 이 되돌림이 실제로 일어났을 때만 예약 해제) |
 | dispatcher | queued→running(잡기, 새 `attempt_id`), running→queued(RunTask 확실한 실패), running→failed(마지막 수신 실패) — 둘 다 자기가 잡은 시도일 때만, queued→retry_later(지연 한도) |
 | task_stopped | **현재 시도의** running→failed(이벤트 커맨드의 `--attempt-id` = `jobs.attempt_id` 일 때만, 없거나 형식이 틀리면 무시) |
 | reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | **현재 시도의** running→ok·partial·failed·retry_later(`id + status=running + attempt_id` 조건, 0행이면 소유권 잃음 → 공개 안 함·0 아닌 종료). 로컬 수동 실행(시도 없음)만 조건 없이 |
+
+비용 원장(0011, 상세 `docs/COST_CONTROL_RUNBOOK.md`): 제출 = 예약(reserve) → dispatcher 가 RunTask 직전 `prepare_run`(중단·보류·한도 재확인) →
+RunTask 성공·결과 불명이면 `bind`(이후 해제 불가) → task_stopped 가 모든 종료에서 `settle`(Fargate 실측 초 + LLM 추정 + Vision 고정) →
+reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은 예약액 전액 정산). 열린 예약은 사용액에 전액 들어가므로 정산이 늦거나 빠져도 한도를 넘지 못한다.
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.

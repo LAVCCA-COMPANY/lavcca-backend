@@ -26,7 +26,7 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
       멈춘 작업이 계속 과금되는 걸 막는다. Linux 는 SIGALRM 으로 분석을 끊고 failed 를 남긴 뒤 올린다.
       그래도 끝나지 않으면(또는 Windows) 제한+300초에 강제 종료(124) — 상태는 task-stopped Lambda 가 failed 로.
 SIGTERM(ECS 중지·Fargate Spot 회수): 분석을 끊고 retry_later(75) 를 남긴다. 업로드 중 SIGTERM 은 무시한다.
-영상 길이(Phase 5 D2): 다운로드 직후·엔진 전에 ffprobe 로 길이를 잰다. MAX_VIDEO_SEC(기본·상한 1800초) 초과 → failed "VIDEO_TOO_LONG",
+영상 길이(Phase 5 D2): 다운로드 직후·엔진 전에 ffprobe 로 길이를 잰다. MAX_VIDEO_SEC(기본·상한 1800초) + 허용 1초(인코더 패딩) 초과 → failed "VIDEO_TOO_LONG",
       읽을 수 없음 → failed "VIDEO_UNREADABLE". 엔진(LLM)을 부르지 않았으므로 llm_cost_usd=0 으로 기록한다(비용 예약의 상한 근거 = 30분).
 실행 시도(--attempt-id, jobs.attempt_id 0006): 상태 PATCH 는 전부 id + status=running + attempt_id 조건. 0행이면 소유권을 잃은 것 —
       시작 전이면 분석 안 함, 업로드 전이면 업로드 안 함, 최종 기록이면 공개하지 않고 1 로 끝낸다. 결과는 시도별 폴더라 늦은 업로드가
@@ -373,6 +373,8 @@ class VideoRejected(WorkerInterrupted):
 
 
 MAX_VIDEO_SEC_CAP = 1800   # 비용 예약(0011 estimate_params.max_video_sec)이 이 길이를 기준으로 LLM 상한을 잡는다 — 넘게 설정할 수 없다
+VIDEO_TOLERANCE_SEC = 1    # 정책 30분에 대한 기술적 허용 오차(PM 승인). mkv·webm 은 오디오 패딩으로 명목 길이보다 0.01~0.13초 길게 잰다.
+                           # 0011 estimate_params.video_tolerance_sec 와 같아야 한다(예약의 LLM 상한이 1801초 기준)
 
 
 def max_video_sec() -> int:
@@ -403,8 +405,8 @@ def check_duration(path, limit_sec: int, probe=None) -> float:
     d = (probe or probe_duration)(path)
     if d is None:
         raise VideoRejected("VIDEO_UNREADABLE", "영상 길이를 읽을 수 없음(ffprobe)")
-    if d > limit_sec:
-        raise VideoRejected("VIDEO_TOO_LONG", f"영상 길이 {math.ceil(d)}초 > 상한 {limit_sec}초")
+    if d > limit_sec + VIDEO_TOLERANCE_SEC:
+        raise VideoRejected("VIDEO_TOO_LONG", f"영상 길이 {d:.1f}초 > 상한 {limit_sec}초(+허용 {VIDEO_TOLERANCE_SEC}초)")
     return round(d, 1)
 
 
