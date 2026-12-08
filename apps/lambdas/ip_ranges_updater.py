@@ -7,12 +7,13 @@ ip_ranges_updater.py — Sandbox 보안 그룹이 참조하는 관리형 접두�
 
   handler(event)  ① CloudFormation 사용자 지정 리소스(Create/Update → 맞춤, Delete → 아무것도 안 함)
                   ② SNS AmazonIpSpaceChanged(us-east-1) 알림 → 맞춤
-  · https://ip-ranges.amazonaws.com/ip-ranges.json 에서 REGION·SERVICE IPv4 만, EXCLUDE_SERVICES(기본 EC2 — 남의 EC2·EIP 주소)를 빼고 합친다
+  · https://ip-ranges.amazonaws.com/ip-ranges.json 에서 REGION·SERVICE IPv4 만, EXCLUDE_SERVICES(기본 없음)를 빼고 합친다.
+    EC2 를 빼면 안 된다: ECR·Logs·Lambda 서울 엔드포인트가 EC2 대역에 있다(P3-0)
   · 정렬 뒤 PREFIX_LIST_IDS 순서대로 목록마다 최대 PREFIX_LIST_MAX(기본 50)개. 넘치면 바꾸지 않고 실패(기존 목록 유지)
   · SNS 알림의 md5 가 있으면 받은 파일과 맞는지 확인
 
 환경변수: PREFIX_LIST_IDS(쉼표), PREFIX_LIST_MAX(기본 50), REGION(기본 ap-northeast-2), SERVICE(기본 AMAZON),
-          EXCLUDE_SERVICES(쉼표, 기본 EC2 — 비우면 빼지 않음)
+          EXCLUDE_SERVICES(쉼표, 기본 빈 값)
 """
 import hashlib
 import ipaddress
@@ -92,7 +93,7 @@ def apply(pl_id: str, want: list[str]) -> dict:
 
 def sync(expected_md5: str | None = None) -> dict:
     ids = [i for i in os.environ["PREFIX_LIST_IDS"].split(",") if i]
-    exclude = [s for s in os.getenv("EXCLUDE_SERVICES", "EC2").split(",") if s]
+    exclude = [s for s in os.getenv("EXCLUDE_SERVICES", "").split(",") if s]
     data = fetch(expected_md5)
     want = cidrs(data, os.getenv("REGION", "ap-northeast-2"), os.getenv("SERVICE", "AMAZON"), exclude)
     parts = split(want, len(ids), int(os.getenv("PREFIX_LIST_MAX", "50")))

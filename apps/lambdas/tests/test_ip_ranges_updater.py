@@ -57,6 +57,7 @@ def test_split_refuses_overflow_and_empty():
 def world(monkeypatch):
     monkeypatch.setenv("PREFIX_LIST_IDS", "pl-a,pl-b")
     monkeypatch.setenv("PREFIX_LIST_MAX", "1")
+    monkeypatch.setenv("EXCLUDE_SERVICES", "EC2")   # 빼기 동작 시험(배포 기본은 빈 값)
     ec2 = FakeEC2({"pl-a": {"9.9.9.0/24", "3.35.0.0/16"}, "pl-b": set()})
     monkeypatch.setattr(u, "_clients", {"ec2": ec2})
     raw = json.dumps(DATA).encode()

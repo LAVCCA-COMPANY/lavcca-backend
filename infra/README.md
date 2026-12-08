@@ -372,10 +372,10 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 
 스택 `lavcca-sandbox-dev.yaml`(새 스택, 기존 스택 변경 없음) + `lavcca-api-dev.yaml` 파라미터 3개(`SandboxQueueArn`·`SandboxQueueUrl`·`SandboxSubmitEnabled`, 기본 빈 값/false).
 - 네트워크: Sandbox 전용 VPC(IPv4 만, IPv6 없음) · 공용 서브넷 1개(태스크마다 공용 IPv4, $0.005/h — 하루 3건 기준 월 ≤ $0.45) · S3 게이트웨이 엔드포인트(정책: 그 팀원
-  `internal/`·`sandbox-output/` 접두사 + ECR 레이어 버킷만) · 송신 TCP 443 만, 대상은 서울 AMAZON IPv4(기본 EC2 범위 제외)를 담은 관리형 접두사 목록 2개(Lambda 가 SNS
+  `internal/`·`sandbox-output/` 접두사 + ECR 레이어 버킷만) · 송신 TCP 443 만, 대상은 서울 AMAZON IPv4 전체(94 대역 — ECR·Logs·Lambda 엔드포인트가 EC2 대역이라 EC2 를 뺄 수 없음, P3-0)를 담은 관리형 접두사 목록 2개(Lambda 가 SNS
   `AmazonIpSpaceChanged` 로 갱신) · Route 53 Resolver DNS Firewall(정확한 이름 허용 목록, 나머지 NXDOMAIN — 차단 질의는 밖으로 나가지 않음).
-- 잔여 위험(완전한 유출 차단 아님): 허용 범위 안 다른 AWS 서비스 주소로 IP 직접 연결 + 남의 자격증명(예: 서울 리전 SQS·Kinesis) — 막으려면 인터페이스 엔드포인트
-  (개당 ≈ $7.3/월)나 송신 프록시가 필요(옵션 C). 태스크 역할 자체는 그 팀원 S3 접두사 읽기·쓰기 + Proxy URL 호출 외 전부 명시 거부.
+- 잔여 위험(완전한 유출 차단 아님): 서울 EC2(누구나 빌릴 수 있음)·다른 AWS 서비스 주소로 IP 직접 연결(이름 조회 없이) — 막으려면 옵션 C
+  (NAT·IGW 없는 private 서브넷 + 인터페이스 엔드포인트, 작업 1건 ≈ $0.08). 태스크 역할 자체는 그 팀원 S3 접두사 읽기·쓰기 + Proxy URL 호출 외 전부 명시 거부.
 - Lambda: Proxy(예약 동시성 4) · sandbox dispatcher(1)·task-stopped·reconciler(`LANE=sandbox`) · IP 갱신(1). 계정 Lambda 동시성 한도 ≥ 10 + 공용 1 + 6 필요.
 - 비밀: Proxy 시크릿(PM 생성: Gemini 키 + `lavcca_llm_proxy` 접속 — service_role 아님) · 작업 토큰 키(CFN 생성, dispatcher 발급·Proxy 검증). 태스크 정의에는 비밀 없음.
 - 적용 순서(각 단계 PM 승인): ① Supabase 0012 → verify·test, `lavcca_llm_proxy` LOGIN·비밀번호(PM) ② Proxy 시크릿(PM) ③ zip 2개(공용 Lambda zip에 `jobtoken.py`·`ip_ranges_updater.py`,

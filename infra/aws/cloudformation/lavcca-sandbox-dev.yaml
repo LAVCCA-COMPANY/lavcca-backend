@@ -79,11 +79,12 @@ Parameters:
     AllowedValues: ["true", "false"]
   ExcludeEc2Ranges:
     Type: String
-    Default: "true"
+    Default: "false"
     AllowedValues: ["true", "false"]
     Description: >-
-      Drop service=EC2 ranges (other customers' instances and Elastic IPs) from the egress allowlist. 2026-12-08 data:
-      Seoul AMAZON IPv4 = 94 CIDRs / 1.96M addresses, minus EC2 = 55 CIDRs / 0.53M. Turn off only if P3-6 finds an AWS endpoint inside EC2 ranges.
+      Keep "false" (approved B'). P3-0 resolved api.ecr, dkr.ecr, logs, lambda, sts, secretsmanager and ecs in Seoul to
+      service=EC2 ranges, so "true" breaks image pulls, logs and Proxy calls. Allowing EC2 ranges leaves direct-IP egress to
+      rented Seoul EC2 as residual risk (closed only by option C).
   S3PrefixListId:
     Type: String
     Default: pl-78a54011
