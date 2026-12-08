@@ -1,0 +1,114 @@
+"""
+sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 같은 이미지, 다른 명령). 비밀값 없음.
+
+엔진(google-genai base_url)과 워커 상태 기록(SUPABASE_URL)이 http://127.0.0.1:8787 로 보내면, 허용 경로만 골라
+태스크 역할 자격증명으로 SigV4(service=lambda) 서명해 LLM Proxy 함수 URL(AuthType=AWS_IAM)로 넘긴다.
+  · 허용: POST /v1beta/models/<모델>:generateContent, PATCH /rest/v1/jobs, POST /rest/v1/job_steps. 그 밖은 404(전달 안 함).
+  · 받은 키 헤더(x-goog-api-key·apikey·authorization 등)는 버린다 — sandbox 의 키는 더미 값이다.
+  · 요청마다 x-lavcca-call-id(uuid4)와 x-lavcca-job-token(dispatcher 가 이 컨테이너 환경변수로만 넣음)을 붙인다.
+  · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
+환경: LLM_PROXY_URL(함수 URL), LAVCCA_JOB_TOKEN, AWS_REGION, SIGNER_PORT(기본 8787)
+실행: python sandbox_signer.py   (태스크 정의에서 이 컨테이너의 command)
+"""
+import http.server
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+MAX_BODY = 6 * 1024 * 1024
+ALLOWED = (("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:generateContent\Z"), False),
+           ("PATCH", re.compile(r"^/rest/v1/jobs\Z"), True),      # True: 쿼리 유지(PostgREST 필터)
+           ("POST", re.compile(r"^/rest/v1/job_steps\Z"), False))
+PASS_REQ = ("content-type", "prefer")
+PASS_RESP = ("content-type", "content-range")
+
+
+def route(method: str, raw_path: str) -> str | None:
+    """전달할 경로(+쿼리) 또는 None."""
+    u = urllib.parse.urlsplit(raw_path)
+    for m, rx, keep_query in ALLOWED:
+        if m == method and rx.match(u.path):
+            return u.path + (f"?{u.query}" if keep_query and u.query else "")
+    return None
+
+
+def forward(method: str, path_qs: str, headers: dict, body: bytes, *, url: str, token: str, creds, region: str,
+            opener=urllib.request.urlopen, timeout: float = 900) -> tuple[int, dict, bytes]:
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    h = {k: v for k, v in ((k.lower(), v) for k, v in headers.items()) if k in PASS_REQ}
+    h["x-lavcca-call-id"] = str(uuid.uuid4())
+    h["x-lavcca-job-token"] = token
+    req = AWSRequest(method=method, url=url.rstrip("/") + path_qs, data=body, headers=h)
+    SigV4Auth(creds, "lambda", region).add_auth(req)
+    out = urllib.request.Request(req.url, data=body, method=method, headers=dict(req.headers.items()))
+    try:
+        with opener(out, timeout=timeout) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items() if k.lower() in PASS_RESP}, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in (e.headers or {}).items() if k.lower() in PASS_RESP}, e.read() or b""
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "lavcca-signer"
+    cfg: dict = {}
+
+    def log_message(self, fmt, *args):   # 요청 줄(경로·코드)만, 헤더·본문은 남기지 않는다
+        sys.stderr.write("signer " + (fmt % args) + "\n")
+
+    def _reply(self, code: int, headers: dict, body: bytes):
+        self.send_response(code)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle(self, method: str):
+        if method == "GET" and self.path == "/healthz":
+            return self._reply(200, {}, b"ok")
+        path_qs = route(method, self.path)
+        if not path_qs:
+            return self._reply(404, {"content-type": "application/json"}, b'{"error":{"code":404,"status":"NOT_FOUND"}}')
+        n = int(self.headers.get("content-length") or 0)
+        if n > MAX_BODY:
+            return self._reply(413, {"content-type": "application/json"}, b'{"error":{"code":413,"status":"INVALID_ARGUMENT"}}')
+        body = self.rfile.read(n) if n else b""
+        c = self.cfg
+        try:
+            code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
+                                    creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
+        except OSError as e:   # Proxy 에 닿지 못함 → 502(엔진이 새 call_id 로 재시도)
+            sys.stderr.write(f"signer upstream {type(e).__name__}\n")
+            code, h, data = 502, {"content-type": "application/json"}, b'{"error":{"code":502,"status":"UNAVAILABLE"}}'
+        self._reply(code, h, data)
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_PATCH(self):
+        self._handle("PATCH")
+
+
+def main() -> int:
+    from botocore.session import Session
+    url, token = os.getenv("LLM_PROXY_URL", ""), os.getenv("LAVCCA_JOB_TOKEN", "")
+    if not (url.startswith("https://") and token):
+        print("LLM_PROXY_URL(https)·LAVCCA_JOB_TOKEN 필요", file=sys.stderr)
+        return 2
+    Handler.cfg = {"url": url, "token": token, "region": os.getenv("AWS_REGION", "ap-northeast-2"), "session": Session()}
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.getenv("SIGNER_PORT", "8787"))), Handler)
+    print(f"signer 127.0.0.1:{srv.server_address[1]} → Proxy", file=sys.stderr)
+    srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
