@@ -1,0 +1,430 @@
+"""
+llm_proxy.py — Sandbox 전용 LLM Proxy (Lambda 함수 URL, AuthType=AWS_IAM). 설계: PHASE3_EXECUTION_PLAN v2 §2-2, P3-0 결과 §4·§6.
+
+sandbox 태스크에는 Gemini 키도 service_role 도 없다. signer 사이드카(apps/worker/sandbox_signer.py)가 태스크 역할로 SigV4 서명해
+아래 세 경로만 보낸다. 그 밖은 404.
+  POST  /v1beta/models/{model}:generateContent    Gemini 호출(Proxy 키). 전: lavcca_llm_gate / 후: lavcca_llm_record (0012)
+  PATCH /rest/v1/jobs?id=eq.{job}&status=eq.running&attempt_id=eq.{attempt}   워커 상태 기록(허용 열만, 그 작업·시도만)
+  POST  /rest/v1/job_steps                          워커 단계 기록(그 작업만, running 일 때만)
+
+DB: service_role 이 아니라 전용 최소 권한 역할 lavcca_llm_proxy 로 Postgres(Supabase pooler, TLS)에 직접 붙는다(PM 결정 2026-12-08).
+  그 역할은 0012 함수 5개(authorize·gate·record·job_update·add_steps)만 실행할 수 있고 표 권한이 없다.
+소유권(요청마다, 하나라도 어긋나면 403):
+  ① 호출자 ARN = assumed-role/<SandboxTask 역할>/<태스크 ID>   (ECS 태스크 역할의 세션명은 태스크 ID)
+  ② DescribeTasks(sandbox 클러스터): RUNNING · family · startedBy=job-<id> · 커맨드 --attempt-id   (5분 캐시)
+  ③ 작업 토큰(jobtoken, dispatcher 발급): job·attempt 가 ②와 같음
+  ④ DB(모든 경로가 같은 lavcca_sandbox_live): lane=sandbox · running · 현재 attempt · 그 attempt 에 묶인 열린 예약
+     → 토큰 만료(4800초)와 상관없이 작업 종료·정산·attempt 변경 즉시 그 토큰으로는 아무것도 못 한다.
+HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). 예산·중단·소유권 거부는 403(재시도 없음),
+  작업당 동시 호출 초과만 429, Proxy 쪽 일시 장애(계량 DB·countTokens)는 503·502.
+비용 상한: 호출 전 최악값 = countTokens 입력 × 입력 단가 + maxOutputTokens(상한 강제) × LLM_OUTPUT_RESERVE_FACTOR × 출력 단가.
+  생각 토큰이 maxOutputTokens 안에 드는지 실측 전이라 기본 2배로 잡는다(P3-6 실측 뒤 PM 이 1 로). 응답이 오면 usageMetadata
+  (후보 + 생각 토큰)로 실비, 응답을 못 받으면 최악값(failed).
+  countTokens 남용 방지: 먼저 DB authorize(끝난 작업·중단·포화·출력분 최소 비용 > 남은 몫이면 호출 안 함) + 작업당 분당 상한(인스턴스별).
+  Google 이 HTTP 오류로 답한 호출은 과금되지 않으므로 0. Proxy 는 Gemini 를 스스로 재시도하지 않는다(중복 비용 방지).
+로그: 작업·call_id·코드·토큰 수·금액만. 본문·키·헤더는 남기지 않는다.
+"""
+import base64
+import json
+import math
+import os
+import re
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import jobtoken
+from jobmsg import ATTEMPT_ID_RE, JOB_ID_RE
+
+MAX_BODY = 6 * 1024 * 1024          # 함수 URL 요청 한도와 같다
+PER_CALL_MAX_USD = 1.0              # 0012 gate 의 max_usd 상한과 같다
+OWNER_CACHE_SEC = 300
+TASK_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
+CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([\w+=,.@-]{1,64})\Z")
+GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
+GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
+JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}
+WORKER_STATUSES = {"running", "ok", "partial", "failed", "retry_later"}
+STEP_FIELDS = {"job_id", "name", "sec", "maxrss_mb"}
+REASONS = {400: "INVALID_ARGUMENT", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 409: "ABORTED", 413: "INVALID_ARGUMENT",
+           429: "RESOURCE_EXHAUSTED", 502: "UNAVAILABLE", 503: "UNAVAILABLE", 504: "DEADLINE_EXCEEDED"}
+
+_clients = {}
+_owner_cache = {}
+_count_calls = {}                   # job_id → 최근 countTokens 시각들(분당 상한)
+_open = urllib.request.urlopen      # 테스트에서 바꾼다
+
+
+class Unavailable(RuntimeError):
+    """Proxy 쪽 일시 장애 → 503(엔진이 재시도)."""
+
+
+def _env(name, default=None):
+    v = os.getenv(name, default)
+    if v is None:
+        raise RuntimeError(f"환경변수 {name} 없음")
+    return v
+
+
+def _client(name):
+    if name not in _clients:
+        import boto3
+        _clients[name] = boto3.client(name)
+    return _clients[name]
+
+
+SECRET_KEYS = ("gemini_api_key", "job_token_key", "db_host", "db_port", "db_name", "db_user", "db_password")
+
+
+def _secret() -> dict:
+    """Proxy 전용 시크릿(sandbox·dispatcher 는 읽을 수 없다): Gemini 키, 작업 토큰 키, lavcca_llm_proxy 접속 정보(+선택 db_ca_pem)."""
+    if "secret" not in _clients:
+        s = json.loads(_client("secretsmanager").get_secret_value(SecretId=_env("LLM_PROXY_SECRET_ARN"))["SecretString"])
+        missing = [k for k in SECRET_KEYS if not s.get(k)]
+        if missing:
+            raise RuntimeError(f"Proxy 시크릿에 {missing} 없음")
+        _clients["secret"] = s
+    return _clients["secret"]
+
+
+class DbRejected(ValueError):
+    """함수가 인자·값을 거부(22xxx) → 400, 권한(42501) → 403."""
+
+    def __init__(self, http: int, sqlstate: str):
+        super().__init__(sqlstate)
+        self.http = http
+
+
+SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
+    "lavcca_sandbox_authorize": ("text", "text", "boolean", "numeric"),
+    "lavcca_llm_gate": ("text", "text", "text", "text", "numeric"),
+    "lavcca_llm_record": ("text", "text", "numeric", "integer", "integer", "jsonb"),
+    "lavcca_sandbox_job_update": ("text", "text", "jsonb"),
+    "lavcca_sandbox_add_steps": ("text", "text", "jsonb"),
+}
+
+
+class Db:
+    """lavcca_llm_proxy 역할로 0012 함수만 부른다. 연결은 Lambda 인스턴스당 1개(예약 동시성 4 → 최대 4, 역할 접속 상한 8)."""
+
+    def __init__(self, secret: dict):
+        self.s = secret
+        self.con = None
+
+    def _connect(self):
+        import pg8000.native
+        ctx = ssl.create_default_context(cadata=self.s["db_ca_pem"]) if self.s.get("db_ca_pem") else ssl.create_default_context()
+        return pg8000.native.Connection(user=self.s["db_user"], password=self.s["db_password"], host=self.s["db_host"],
+                                        port=int(self.s["db_port"]), database=self.s["db_name"], ssl_context=ctx, timeout=20,
+                                        application_name="lavcca-llm-proxy")
+
+    def call(self, fn: str, *args):
+        """select public.<fn>($1::타입, ...) → 값 1개. 인자는 전부 문자열로 보내고 SIGS 의 타입으로 명시 형변환(오버로드 모호성 없음)."""
+        types = SIGS[fn]   # 목록 밖 함수는 KeyError — 이 역할로 부를 수 있는 것도 이 5개뿐
+        if len(args) != len(types):
+            raise ValueError(fn)
+        params = {f"p{i}": None if v is None else json.dumps(v) if isinstance(v, (dict, list))
+                  else ("true" if v else "false") if isinstance(v, bool) else str(v) for i, v in enumerate(args)}
+        sql = f"select public.{fn}({', '.join(f'cast(:p{i} as {ty})' for i, ty in enumerate(types))})"
+        try:
+            import pg8000.exceptions as pgx
+        except ImportError as e:
+            raise Unavailable("pg8000 없음") from e
+        for attempt in (1, 2):   # 끊긴 연결은 한 번만 다시 붙는다(함수는 한 트랜잭션 — 실패하면 반영 안 됨)
+            try:
+                if self.con is None:
+                    self.con = self._connect()
+                v = self.con.run(sql, **params)[0][0]
+                return json.loads(v) if isinstance(v, str) else v   # jsonb 는 문자열 또는 dict 로 온다
+            except pgx.DatabaseError as e:
+                code = str((e.args[0] if e.args and isinstance(e.args[0], dict) else {}).get("C", ""))
+                if code.startswith("22"):
+                    raise DbRejected(400, code) from e
+                if code == "42501":
+                    raise DbRejected(403, code) from e
+                self._drop()
+                raise Unavailable(f"db {code or type(e).__name__}") from e
+            except (pgx.InterfaceError, OSError) as e:
+                self._drop()
+                if attempt == 2:
+                    raise Unavailable(f"db {type(e).__name__}") from e
+
+    def _drop(self):
+        try:
+            if self.con is not None:
+                self.con.close()
+        except Exception:
+            pass
+        self.con = None
+
+
+def db() -> Db:
+    if "db" not in _clients:
+        _clients["db"] = Db(_secret())
+    return _clients["db"]
+
+
+def prices() -> dict:
+    """LLM_PRICES_PER_1M = {"모델": {"in": USD/100만 토큰, "out": ...}}. 여기 없는 모델은 400(허용 목록 겸용).
+    shortcut: 모델당 단가 1개(긴 프롬프트 할증 단계 없음) — 할증 모델을 허용하면 높은 쪽 단가를 넣는다."""
+    p = json.loads(_env("LLM_PRICES_PER_1M"))
+    for m, v in p.items():
+        if not (isinstance(v, dict) and all(isinstance(v.get(k), (int, float)) and v[k] > 0 for k in ("in", "out"))):
+            raise RuntimeError(f"LLM_PRICES_PER_1M[{m}] 형식 오류")
+    return p
+
+
+def _resp(code: int, body, headers=None) -> dict:
+    return {"statusCode": code, "headers": {"content-type": "application/json", **(headers or {})},
+            "body": body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)}
+
+
+def _err(code: int, reason: str) -> dict:
+    """Google API 오류 모양 — google-genai 가 APIError(code, status, message)로 읽는다."""
+    return _resp(code, {"error": {"code": code, "status": REASONS.get(code, "PERMISSION_DENIED"),
+                                  "message": f"lavcca-proxy: {reason}"}})
+
+
+def _log(**kv):
+    print(json.dumps({"proxy": kv}, ensure_ascii=False, default=str))
+
+
+# ── 소유권 ───────────────────────────────────────────────────────
+def caller_task_id(event: dict) -> str | None:
+    iam = (((event.get("requestContext") or {}).get("authorization") or {}).get("iam") or {})
+    m = CALLER_RE.match(str(iam.get("userArn") or ""))
+    if not m or m.group(1) != _env("SANDBOX_TASK_ROLE_NAME") or not TASK_ID_RE.match(m.group(2)):
+        return None
+    return m.group(2)
+
+
+def _arg(cmd: list, name: str) -> str | None:
+    for i, a in enumerate(cmd[:-1]):
+        if a == name:
+            return cmd[i + 1]
+    return None
+
+
+def task_owner(task_id: str) -> tuple[str, str] | None:
+    """(job_id, attempt_id) 또는 None. 긍정 결과만 5분 캐시(태스크가 멈춰도 DB 조건이 따로 막는다)."""
+    hit = _owner_cache.get(task_id)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    try:
+        r = _client("ecs").describe_tasks(cluster=_env("SANDBOX_CLUSTER"), tasks=[task_id])
+    except Exception as e:
+        raise Unavailable(f"DescribeTasks {type(e).__name__}") from e
+    t = next((x for x in r.get("tasks") or [] if str(x.get("taskArn", "")).endswith("/" + task_id)), None)
+    if not t or t.get("lastStatus") != "RUNNING":
+        return None
+    family = str(t.get("taskDefinitionArn", "")).rsplit("/", 1)[-1].split(":")[0]
+    started = str(t.get("startedBy", ""))
+    cmd = next((o.get("command") or [] for o in (t.get("overrides") or {}).get("containerOverrides", [])
+                if o.get("name") == _env("CONTAINER_NAME", "worker")), [])
+    job, attempt = started[4:], _arg(cmd, "--attempt-id")
+    if (family != _env("SANDBOX_TASK_FAMILY") or not started.startswith("job-") or not JOB_ID_RE.match(job)
+            or _arg(cmd, "--job-id") != job or not attempt or not ATTEMPT_ID_RE.match(attempt)):
+        return None
+    _owner_cache[task_id] = (time.time() + OWNER_CACHE_SEC, (job, attempt))
+    return job, attempt
+
+
+def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
+    tid = caller_task_id(event)
+    if not tid:
+        return None, "caller"
+    owner = task_owner(tid)
+    if not owner:
+        return None, "task"
+    claims = jobtoken.verify(_secret()["job_token_key"], headers.get("x-lavcca-job-token", ""))
+    if not claims or (claims["j"], claims["a"]) != owner:
+        return None, "token"
+    return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid}, ""
+
+
+# ── Gemini ───────────────────────────────────────────────────────
+def _gemini(model: str, method: str, body: dict, timeout: float) -> tuple[int, bytes]:
+    url = f"{_env('GEMINI_BASE', 'https://generativelanguage.googleapis.com')}/v1beta/models/{model}:{method}"
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", "x-goog-api-key": _secret()["gemini_api_key"]})
+    try:
+        with _open(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read() or b""
+
+
+def _usd(tokens: int, per_1m: float) -> float:
+    return tokens * per_1m / 1_000_000
+
+
+def _ceil6(x: float) -> float:
+    return math.ceil(round(x * 1_000_000, 3)) / 1_000_000
+
+
+def _remaining_sec(context) -> float:
+    ms = context.get_remaining_time_in_millis() if context and hasattr(context, "get_remaining_time_in_millis") else 900_000
+    return ms / 1000
+
+
+def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
+    price = prices().get(model)
+    if not price:
+        return _err(400, "MODEL_NOT_ALLOWED")
+    call_id = headers.get("x-lavcca-call-id", "")
+    if not ATTEMPT_ID_RE.match(call_id):
+        return _err(400, "CALL_ID_REQUIRED")
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return _err(400, "BODY_NOT_JSON")
+    gc = req.setdefault("generationConfig", {}) if isinstance(req, dict) else None
+    if not isinstance(gc, dict):
+        return _err(400, "BODY_NOT_OBJECT")
+    cap = int(_env("LLM_MAX_OUTPUT_TOKENS", "65536"))
+    mot = gc.get("maxOutputTokens")
+    if mot is not None and (not isinstance(mot, int) or isinstance(mot, bool) or mot <= 0):
+        return _err(400, "BAD_MAX_OUTPUT_TOKENS")
+    gc["maxOutputTokens"] = min(mot or cap, cap)
+    out_reserve = gc["maxOutputTokens"] * float(_env("LLM_OUTPUT_RESERVE_FACTOR", "2"))
+
+    # 0) 외부 호출 전 DB 확인(행 없음): 끝난 작업·중단·보류·포화·출력분 최소 비용 > 남은 몫이면 여기서 끝(countTokens 도 안 부름)
+    pre = db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True,
+                    min(PER_CALL_MAX_USD, _ceil6(_usd(out_reserve, price["out"]))))
+    pcode = pre.get("code") if isinstance(pre, dict) else None
+    if pcode != "LIVE":
+        _log(job=ctx["job"], call=call_id, authorize=pcode)
+        return _err(GATE_HTTP.get(pcode, 403), str(pcode))
+    # countTokens 분당 상한(작업별, 이 인스턴스). 예약 동시성 4 → 전체 최대 4배. 넘으면 429(엔진이 잠시 뒤 재시도)
+    now = time.time()
+    recent = [x for x in _count_calls.get(ctx["job"], []) if x > now - 60]
+    if len(recent) >= int(_env("COUNT_TOKENS_PER_MIN", "60")):
+        return _err(429, "COUNT_TOKENS_RATE")
+    _count_calls[ctx["job"]] = recent + [now]
+
+    # 1) 입력 토큰(countTokens) → 최악 비용
+    ct = {"generateContentRequest": {"model": f"models/{model}",
+                                     **{k: req[k] for k in ("contents", "systemInstruction", "tools", "toolConfig") if k in req}}}
+    try:
+        st, raw = _gemini(model, "countTokens", ct, timeout=30)
+        d = json.loads(raw) if st == 200 else None
+        n_in = d.get("totalTokens") if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        st, n_in = 0, None
+    if not isinstance(n_in, int) or n_in < 0:
+        _log(job=ctx["job"], call=call_id, code="COUNT_TOKENS_FAILED", http=st)
+        return _err(502, "COUNT_TOKENS_FAILED")
+    max_usd = _ceil6(_usd(n_in, price["in"]) + _usd(out_reserve, price["out"]))
+    if max_usd > PER_CALL_MAX_USD:
+        return _err(403, "CALL_TOO_EXPENSIVE")
+
+    # 2) 원자적 통제(0012, 원장 잠금 안): halt·보류·소유권·묶인 예약·동시 4·LLM 상한·call_id 중복
+    g = db().call("lavcca_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd)
+    code = g.get("code") if isinstance(g, dict) else None
+    _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in)
+    if code != "GRANTED":
+        return _err(GATE_HTTP.get(code, 403), str(code))
+
+    # 3) 호출 1회(재시도 없음) → 4) 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)
+    status, cost, usage, out = "failed", None, {}, None
+    try:
+        st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)))
+        if st == 200:
+            d = json.loads(raw)
+            um = (d.get("usageMetadata") if isinstance(d, dict) else None) or {}
+            usage = {"in": int(um.get("promptTokenCount") or 0) + int(um.get("toolUsePromptTokenCount") or 0),
+                     "out": int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)}
+            if um:
+                status, cost = "done", round(_usd(usage["in"], price["in"]) + _usd(usage["out"], price["out"]), 6)
+        else:
+            status, cost = "done", 0.0      # Google 이 오류로 답한 호출은 과금되지 않는다
+        out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
+    except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
+        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__)
+        out = _err(504, "UPSTREAM_ERROR")
+    try:
+        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"]})
+        _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
+             over_max=(rec or {}).get("over_max"), **usage)
+    except (Unavailable, DbRejected) as e:
+        _log(job=ctx["job"], call=call_id, record="FAILED", err=str(e)[:80])
+    return out
+
+
+# ── 워커 상태 기록(service_role 대신). 같은 검사를 DB 함수가 다시 한다(권위는 DB) ─────
+def _expected_prefix(ctx: dict) -> str:
+    return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_PREFIX')}{ctx['job']}/attempts/{ctx['attempt']}/"
+
+
+def update_job(ctx: dict, query: str, body: bytes) -> dict:
+    q = urllib.parse.parse_qs(query, keep_blank_values=True)
+    if q != {"id": [f"eq.{ctx['job']}"], "status": ["eq.running"], "attempt_id": [f"eq.{ctx['attempt']}"]}:
+        return _err(403, "JOB_FILTER")
+    try:
+        f = json.loads(body)
+    except ValueError:
+        return _err(400, "BODY_NOT_JSON")
+    if not isinstance(f, dict) or not f or not set(f) <= JOB_FIELDS:
+        return _err(400, "FIELDS")
+    if ("status" in f and f["status"] not in WORKER_STATUSES
+            or f.get("error") is not None and not (isinstance(f["error"], str) and len(f["error"]) <= 2000)
+            or f.get("finished_at") is not None and not (isinstance(f["finished_at"], str) and len(f["finished_at"]) <= 40)
+            or f.get("report_prefix") is not None and f["report_prefix"] != _expected_prefix(ctx)
+            or f.get("llm_cost_usd") is not None and not (isinstance(f["llm_cost_usd"], (int, float))
+                                                          and not isinstance(f["llm_cost_usd"], bool) and 0 <= f["llm_cost_usd"] <= 20)):
+        return _err(400, "FIELD_VALUE")
+    n = int(db().call("lavcca_sandbox_job_update", ctx["job"], ctx["attempt"], f))
+    _log(job=ctx["job"], update=sorted(f), status=f.get("status"), rows=n)
+    return {"statusCode": 204, "headers": {"content-range": f"*/{n}"}, "body": ""}
+
+
+def add_steps(ctx: dict, body: bytes) -> dict:
+    try:
+        rows = json.loads(body)
+    except ValueError:
+        return _err(400, "BODY_NOT_JSON")
+    num = (int, float)
+    if not (isinstance(rows, list) and 1 <= len(rows) <= 50 and all(
+            isinstance(r, dict) and set(r) <= STEP_FIELDS and r.get("job_id") == ctx["job"]
+            and isinstance(r.get("name"), str) and 1 <= len(r["name"]) <= 64
+            and all(r.get(k) is None or isinstance(r[k], num) and not isinstance(r[k], bool) for k in ("sec", "maxrss_mb"))
+            for r in rows)):
+        return _err(400, "STEPS")
+    if not int(db().call("lavcca_sandbox_add_steps", ctx["job"], ctx["attempt"], rows)):
+        return _err(403, "NOT_CURRENT_ATTEMPT")
+    return {"statusCode": 201, "headers": {}, "body": ""}
+
+
+# ── 진입점 ───────────────────────────────────────────────────────
+def handler(event, context=None):
+    http = (event.get("requestContext") or {}).get("http") or {}
+    method, path, query = http.get("method", ""), event.get("rawPath", ""), event.get("rawQueryString", "")
+    headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items()}
+    raw = event.get("body") or ""
+    try:
+        body = base64.b64decode(raw) if event.get("isBase64Encoded") else raw.encode()
+    except ValueError:
+        return _err(400, "BODY_ENCODING")
+    if len(body) > MAX_BODY:
+        return _err(413, "BODY_TOO_LARGE")
+    m = GENERATE_RE.match(path) if method == "POST" else None
+    route = ("generate" if m else "jobs" if (method, path) == ("PATCH", "/rest/v1/jobs")
+             else "steps" if (method, path) == ("POST", "/rest/v1/job_steps") else None)
+    if not route:
+        return _err(404, "ROUTE")
+    try:
+        ctx, why = authorize(event, headers)
+        if not ctx:
+            _log(route=route, denied=why)
+            return _err(403, "OWNERSHIP")
+        if route == "generate":
+            return generate(ctx, m.group(1), body, headers, context)
+        return update_job(ctx, query, body) if route == "jobs" else add_steps(ctx, body)
+    except DbRejected as e:
+        _log(route=route, code="DB_REJECTED", sqlstate=str(e))
+        return _err(e.http, "DB_REJECTED")
+    except Unavailable as e:
+        _log(route=route, code="UNAVAILABLE", err=str(e)[:120])
+        return _err(503, "UNAVAILABLE")
