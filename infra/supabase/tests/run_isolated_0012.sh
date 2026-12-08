@@ -36,6 +36,7 @@ same() { [ "$1" = "$2" ] || { echo "다름: $1 != $2"; return 1; }; }
 checksum() { sql postgres -c "select md5(coalesce(string_agg(row(id, user_id, owner_principal, status, input_key, input_bytes, attempt_id)::text, ',' order by id), '')) from public.jobs"; }
 schema() { docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -s -n public | grep -Ev '^(--|\\(un)?restrict )'; }
 svc() { sql postgres -c "set role service_role" -c "$1"; }
+px() { sql supabase_admin -c "set role lavcca_llm_proxy" -c "$1"; }   # Proxy 전용 역할(시험에서만 관리자가 SET ROLE)
 cid() { printf '00000000-0000-4000-8000-%012d' "$1"; }
 # Sandbox 작업 1건: 생성 → 제출(예약) → claim → bind. <id> <attempt>
 mkrun() {
@@ -67,7 +68,7 @@ base() {   # dev 현재 상태: 0001~0006 + 기존 데이터 + 0007 + 0009 + 001
 race_dup() {
   local pids=() i a='bbbbbbbb-0000-4000-8000-000000000001' c; c="$(cid 1)"
   mkrun r12d_1 "$a" || return 1
-  for i in $(seq 1 10); do svc "select public.lavcca_llm_gate('r12d_1', '$a', '$c', 'gemini-2.5-pro', 0.1)->>'code'" > "$WORK/dup_$i" & pids+=($!); done
+  for i in $(seq 1 10); do px "select public.lavcca_llm_gate('r12d_1', '$a', '$c', 'gemini-2.5-pro', 0.1)->>'code'" > "$WORK/dup_$i" & pids+=($!); done
   for i in "${pids[@]}"; do wait "$i" || return 1; done
   same "$(codes dup)" "DUPLICATE=9,GRANTED=1" || return 1
   same "$(sql postgres -c "select count(*) from public.llm_calls")" 1 || return 1
@@ -78,7 +79,7 @@ race_dup() {
 race_inflight() {
   local pids=() i a='bbbbbbbb-0000-4000-8000-000000000002'
   mkrun r12i_1 "$a" || return 1
-  for i in $(seq 1 20); do svc "select public.lavcca_llm_gate('r12i_1', '$a', '$(cid "$i")', 'gemini-2.5-pro', 0.1)->>'code'" > "$WORK/inf_$i" & pids+=($!); done
+  for i in $(seq 1 20); do px "select public.lavcca_llm_gate('r12i_1', '$a', '$(cid "$i")', 'gemini-2.5-pro', 0.1)->>'code'" > "$WORK/inf_$i" & pids+=($!); done
   for i in "${pids[@]}"; do wait "$i" || return 1; done
   same "$(codes inf)" "GRANTED=4,TOO_MANY_INFLIGHT=16" || return 1
   cleanup r12i_
@@ -88,7 +89,7 @@ race_inflight() {
 race_cap() {
   local pids=() i a='bbbbbbbb-0000-4000-8000-000000000003'
   mkrun r12c_1 "$a" || return 1
-  for i in $(seq 1 10); do svc "select public.lavcca_llm_gate('r12c_1', '$a', '$(cid "$i")', 'gemini-2.5-pro', 0.3)->>'code'" > "$WORK/cap_$i" & pids+=($!); done
+  for i in $(seq 1 10); do px "select public.lavcca_llm_gate('r12c_1', '$a', '$(cid "$i")', 'gemini-2.5-pro', 0.3)->>'code'" > "$WORK/cap_$i" & pids+=($!); done
   for i in "${pids[@]}"; do wait "$i" || return 1; done
   same "$(codes cap)" "GRANTED=2,LLM_BUDGET_EXCEEDED=8" || return 1
   same "$(sql postgres -c "select sum(max_usd) from public.llm_calls")" 0.600000 || return 1
@@ -100,7 +101,7 @@ race_settle_gate() {
   local pids=() i a='bbbbbbbb-0000-4000-8000-000000000004'
   mkrun r12s_1 "$a" || return 1
   for i in $(seq 1 8); do
-    svc "select public.lavcca_llm_gate('r12s_1', '$a', '$(cid "$i")', 'gemini-2.5-pro', 0.05)->>'code'" > "$WORK/sg_$i" & pids+=($!)
+    px "select public.lavcca_llm_gate('r12s_1', '$a', '$(cid "$i")', 'gemini-2.5-pro', 0.05)->>'code'" > "$WORK/sg_$i" & pids+=($!)
     [ "$i" = 3 ] && { svc "select public.lavcca_sandbox_settle('r12s_1', '$a', 60, null)->>'code'" > "$WORK/sgs" & pids+=($!); }
   done
   for i in "${pids[@]}"; do wait "$i" || return 1; done
@@ -120,7 +121,7 @@ public_unchanged() {
   svc "select public.lavcca_budget_submit('r12p_1', 'minkyu', null, 1)" >/dev/null || return 1
   sql postgres -c "update public.jobs set status = 'running', attempt_id = '$a', started_at = now() where id = 'r12p_1'" >/dev/null
   same "$(svc "select public.lavcca_budget_bind('r12p_1', '$a')->>'code'")" BOUND || return 1
-  same "$(svc "select public.lavcca_llm_gate('r12p_1', '$a', '$(cid 1)', 'gemini-2.5-pro', 0.1)->>'code'")" NOT_CURRENT_ATTEMPT || return 1
+  same "$(px "select public.lavcca_llm_gate('r12p_1', '$a', '$(cid 1)', 'gemini-2.5-pro', 0.1)->>'code'")" NOT_CURRENT_ATTEMPT || return 1
   same "$(svc "select public.lavcca_budget_settle('r12p_1', '$a', 60, 0.01, null)->>'code'")" SETTLED || return 1
   same "$(sql postgres -c "select detail->>'llm_source' from public.cost_ledger where job_id = 'r12p_1' and kind = 'settle'")" engine_estimate || return 1
   cleanup r12p_
@@ -134,7 +135,7 @@ check "0012 적용" sql postgres -1 < "$MIG0012"
 check "데이터 보존(jobs 행 그대로)" same "$(checksum)" "$C0"
 check "기존 행 전부 lane=public" same "$(sql postgres -c "select count(*) from public.jobs where lane <> 'public'")" 0
 check "0012_verify 전부 ok" all_ok tests/0012_verify.sql
-check "0012_test PASS(한도 분리·소유권·중복·동시·상한·중단·추가 전용·정산·권한)" test_pass tests/0012_test.sql
+check "0012_test PASS(한도 분리·소유권·중복·동시·상한·중단·추가 전용·정산·상태 중계·토큰 즉시 무효·Proxy 역할 최소 권한)" test_pass tests/0012_test.sql supabase_admin
 check "계량 비어 있음(테스트는 ROLLBACK)" same "$(sql postgres -c "select count(*) from public.llm_calls")" 0
 check "회귀: 0011_verify 전부 ok" all_ok tests/0011_verify.sql
 check "회귀: 0011_test PASS" test_pass tests/0011_test.sql
