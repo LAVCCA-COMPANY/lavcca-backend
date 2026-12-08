@@ -15,7 +15,7 @@ pass=0; fail=0
 WORK="$(mktemp -d)"
 trap 'docker rm -f "$A" >/dev/null 2>&1; rm -rf "$WORK"' EXIT
 
-docker run -d --name "$A" -e POSTGRES_PASSWORD="test-$$" "$IMAGE" >/dev/null || exit 2
+docker run -d --name "$A" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="test-$$" "$IMAGE" >/dev/null || exit 2
 for _ in $(seq 1 90); do
   docker exec "$A" psql -U supabase_admin -h localhost -d postgres -Atqc "select to_regprocedure('auth.uid()') is not null" 2>/dev/null | grep -qx t && break
   sleep 2
@@ -152,6 +152,19 @@ check "다른 호출 동시 20건: 동시 상한 4" race_inflight
 check "동시 10건 × 0.3: LLM 상한 0.89433 안에서 정확히 2건" race_cap
 check "정산 × gate 동시: 정산 뒤 허용된 호출 없음·정산 LLM = 계량 합계" race_settle_gate
 check "공용 격리: 공용 작업은 Proxy 불가·0011 정산 그대로" public_unchanged
+# 실제 드라이버(pg8000)로 Proxy DB 클라이언트를 lavcca_llm_proxy 로그인으로(시험 컨테이너에서만 LOGIN·암호를 준다).
+#   PROXY_PY=<pg8000 이 있는 python> 이 없으면 SKIP
+proxy_db() {
+  local a='bbbbbbbb-0000-4000-8000-000000000007' port pw="px-$$-test"
+  mkrun r12x_1 "$a" || return 1
+  sql supabase_admin -c "alter role lavcca_llm_proxy login password '$pw'" >/dev/null || return 1
+  port="$(docker port "$A" 5432/tcp | head -1 | sed 's/.*://')"
+  "$PROXY_PY" "$HERE/proxy_db_smoke.py" 127.0.0.1 "$port" "$pw" r12x_1 "$a" || return 1
+  sql supabase_admin -c "alter role lavcca_llm_proxy nologin password null" >/dev/null
+  cleanup r12x_
+}
+if [ -n "${PROXY_PY:-}" ]; then check "Proxy DB 클라이언트(pg8000, lavcca_llm_proxy 로그인): 함수 5개만·직접 접근 42501" proxy_db
+else echo "SKIP  Proxy DB 클라이언트(PROXY_PY 없음)"; fi
 check "재실행 거부(가드)" expect_fail sql postgres -1 < "$MIG0012"
 mkrun r12k_1 'bbbbbbbb-0000-4000-8000-000000000006' >/dev/null
 check "되돌리기 거부(Sandbox 작업이 있으면 — 증적 보존)" expect_fail mig rollback/0012_sandbox_llm_meter_down.sql
@@ -163,5 +176,5 @@ check "되돌린 뒤 데이터 그대로" same "$(checksum)" "$C0"
 check "재적용" sql postgres -1 < "$MIG0012"
 check "재적용 뒤 0012_verify 전부 ok" all_ok tests/0012_verify.sql
 
-echo "결과: PASS $pass / FAIL $fail / SKIP 0"
+echo "결과: PASS $pass / FAIL $fail"
 [ "$fail" -eq 0 ]

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
 import llm_proxy        # noqa: E402
 import sandbox_signer   # noqa: E402
 import worker           # noqa: E402
-from test_llm_proxy import ATT, JOB, KEY, ROLE, TASK, FakeECS, FakeGemini, FakeSupa, tok, w   # noqa: E402,F401
+from test_llm_proxy import ATT, JOB, KEY, ROLE, TASK, FakeDb, FakeECS, FakeGemini, tok, w   # noqa: E402,F401
 
 genai = pytest.importorskip("google.genai")
 from google.genai import errors as genai_errors   # noqa: E402
@@ -136,7 +136,7 @@ def test_worker_status_writer_through_signer(chain):
     assert st.update(JOB, attempt_id=ATT, status="running") is True
     assert st.update(JOB, attempt_id="aaaaaaaa-0000-4000-8000-000000000002", status="running") is not True   # 다른 시도
     st.add_steps(JOB, [{"name": "analyze", "sec": 1.0, "maxrss_mb": None}])
-    assert w.sb.updates[0][1]["lane"] == "eq.sandbox" and w.sb.inserts[0][1][0]["job_id"] == JOB
+    assert w.sb.updates[0][:2] == (JOB, ATT) and w.sb.inserts[0][2][0]["job_id"] == JOB
     assert all("apikey" not in h for h in chain["seen"])
     w.sb.running = False
     assert st.update(JOB, attempt_id=ATT, status="ok") is False                  # 0행 = 소유권 잃음

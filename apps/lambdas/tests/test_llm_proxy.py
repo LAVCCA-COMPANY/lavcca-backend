@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import jobtoken     # noqa: E402
 import llm_proxy    # noqa: E402
-from supa import SupabaseError   # noqa: E402
 
 KEY = "k" * 40
 JOB, ATT = "sbx1", "aaaaaaaa-0000-4000-8000-000000000001"
@@ -44,28 +43,38 @@ class FakeECS:
         return {"tasks": [self.task] if self.task else [], "failures": []}
 
 
-class FakeSupa:
+ARGN = {"lavcca_llm_gate": ("p_job_id", "p_attempt_id", "p_call_id", "p_model", "p_max_usd"),
+        "lavcca_llm_record": ("p_call_id", "p_status", "p_cost_usd", "p_in_tokens", "p_out_tokens", "p_detail")}
+
+
+class FakeDb:
+    """lavcca_llm_proxy 역할로 부르는 0012 함수 5개의 흉내(의미는 SQL 시험이 본다)."""
+
     def __init__(self):
         self.gate = {"ok": True, "code": "GRANTED"}
-        self.rpcs, self.updates, self.inserts = [], [], []
+        self.auth = {"ok": True, "code": "LIVE"}
+        self.rpcs, self.auths, self.updates, self.inserts = [], [], [], []
         self.fail = set()
+        self.reject = {}          # 함수 → DbRejected http
         self.running = True
 
-    def rpc(self, fn, args):
+    def call(self, fn, *args):
+        assert fn in llm_proxy.SIGS and len(args) == len(llm_proxy.SIGS[fn]), fn
         if fn in self.fail:
-            raise SupabaseError(f"rpc {fn}: HTTP 503")
-        self.rpcs.append((fn, args))
+            raise llm_proxy.Unavailable(f"db {fn}")
+        if fn in self.reject:
+            raise llm_proxy.DbRejected(self.reject[fn], "22023")
+        if fn == "lavcca_sandbox_authorize":
+            self.auths.append(args)
+            return self.auth
+        if fn == "lavcca_sandbox_job_update":
+            self.updates.append(args)
+            return 1 if self.running else 0
+        if fn == "lavcca_sandbox_add_steps":
+            self.inserts.append(args)
+            return len(args[2]) if self.running else 0
+        self.rpcs.append((fn, dict(zip(ARGN[fn], args))))
         return self.gate if fn == "lavcca_llm_gate" else {"ok": True, "code": "RECORDED"}
-
-    def update(self, table, filters, fields):
-        self.updates.append((table, filters, fields))
-        return [{"id": JOB}] if self.running else []
-
-    def select(self, table, params):
-        return [{"id": JOB}] if self.running else []
-
-    def insert(self, table, rows):
-        self.inserts.append((table, rows))
 
 
 class FakeGemini:
@@ -105,10 +114,11 @@ def w(monkeypatch):
                  "LLM_PRICES_PER_1M": json.dumps(PRICES), "LLM_MAX_OUTPUT_TOKENS": "65536", "OUTPUT_BUCKET": "lake",
                  "SANDBOX_OUTPUT_PREFIX": "sandbox-output/jihu/", "LLM_PROXY_SECRET_ARN": "arn:secret"}.items():
         monkeypatch.setenv(k, v)
-    ecs, sb, gem = FakeECS(), FakeSupa(), FakeGemini()
-    monkeypatch.setattr(llm_proxy, "_clients", {"ecs": ecs, "supa": sb,
+    ecs, sb, gem = FakeECS(), FakeDb(), FakeGemini()
+    monkeypatch.setattr(llm_proxy, "_clients", {"ecs": ecs, "db": sb,
                                                 "secret": {"gemini_api_key": "PROXY-KEY", "job_token_key": KEY}})
     monkeypatch.setattr(llm_proxy, "_owner_cache", {})
+    monkeypatch.setattr(llm_proxy, "_count_calls", {})
     monkeypatch.setattr(llm_proxy, "_open", gem)
 
     class W:
@@ -250,10 +260,17 @@ def test_key_header_replaced_and_output_cap_enforced(w):
         assert "x-lavcca-job-token" not in h and "authorization" not in h
     gen = w.gem.generated()[0][2]
     assert gen["generationConfig"] == {"maxOutputTokens": 65536, "seed": 42}
-    # 최악값 = 1000 × 0.75/1M + 65536 × 3.75/1M = 0.00075 + 0.24576
-    assert gate_args(w)["p_max_usd"] == pytest.approx(0.24651)
+    # 최악값 = 1000 × 0.75/1M + 65536 × 2(생각 토큰 여유, 실측 전 기본) × 3.75/1M = 0.00075 + 0.49152
+    assert gate_args(w)["p_max_usd"] == pytest.approx(0.49227)
+    assert w.sb.auths[0] == (JOB, ATT, True, pytest.approx(0.49152))       # 외부 호출 전 DB 확인(출력분 최소 비용)
     assert gate_args(w) == {"p_job_id": JOB, "p_attempt_id": ATT, "p_call_id": CALL, "p_model": "gemini-3.8-flash",
                             "p_max_usd": gate_args(w)["p_max_usd"]}
+
+
+def test_reserve_factor_1_after_verification(w, monkeypatch):
+    monkeypatch.setenv("LLM_OUTPUT_RESERVE_FACTOR", "1")
+    llm_proxy.handler(ev(body={"contents": [], "generationConfig": {"maxOutputTokens": 8192}}))
+    assert gate_args(w)["p_max_usd"] == pytest.approx(0.00075 + 8192 * 3.75e-6)
 
 
 def test_missing_max_output_gets_cap_and_smaller_is_kept(w):
@@ -272,6 +289,30 @@ def test_call_too_expensive_403_before_gate(w):
     w.gem.count = (200, {"totalTokens": 2_000_000})   # 1.5 + 0.25 > 1
     r = llm_proxy.handler(ev())
     assert r["statusCode"] == 403 and err(r) == "CALL_TOO_EXPENSIVE" and not w.sb.rpcs and not w.gem.generated()
+
+
+# ── 외부 호출 전 DB 확인(authorize): 토큰은 작업 종료·정산·attempt 변경 즉시 무효 ──
+@pytest.mark.parametrize("code,http", [("NOT_CURRENT_ATTEMPT", 403), ("NO_BOUND_RESERVATION", 403), ("HALTED", 403),
+                                       ("BUDGET_HOLD", 403), ("LLM_BUDGET_EXCEEDED", 403), ("TOO_MANY_INFLIGHT", 429)])
+def test_authorize_denial_stops_before_count_tokens(w, code, http):
+    w.sb.auth = {"ok": False, "code": code}
+    r = llm_proxy.handler(ev())
+    assert r["statusCode"] == http and not w.gem.reqs and not w.sb.rpcs
+
+
+def test_count_tokens_rate_limited_per_job(w, monkeypatch):
+    monkeypatch.setenv("COUNT_TOKENS_PER_MIN", "3")
+    w.sb.gate = {"ok": False, "code": "LLM_BUDGET_EXCEEDED"}          # 계속 거부돼도 countTokens 가 무한히 나가지 않는다
+    codes = [llm_proxy.handler(ev(headers={"x-lavcca-call-id": f"cccccccc-0000-4000-8000-00000000000{i}"}))["statusCode"]
+             for i in range(5)]
+    assert codes == [403, 403, 403, 429, 429]
+    assert sum(1 for r in w.gem.reqs if r[0] == "countTokens") == 3
+
+
+def test_db_rejection_maps_to_http(w):
+    w.sb.reject["lavcca_sandbox_job_update"] = 400
+    r = llm_proxy.handler(ev("/rest/v1/jobs", method="PATCH", query=Q, body={"status": "ok"}))
+    assert r["statusCode"] == 400
 
 
 # ── gate 결과 → HTTP (엔진 재시도 집합 {429,5xx} 와 맞춤) ──────────────
@@ -347,13 +388,13 @@ Q = f"id=eq.{JOB}&status=eq.running&attempt_id=eq.{ATT}"
 PREFIX = f"s3://lake/sandbox-output/jihu/{JOB}/attempts/{ATT}/"
 
 
-def test_job_update_ok_with_lane_filter(w):
+def test_job_update_ok_only_own_job_and_attempt(w):
     r = llm_proxy.handler(ev("/rest/v1/jobs", method="PATCH", query=Q,
                              body={"status": "ok", "finished_at": "2026-12-08T00:00:00Z", "error": None,
                                    "report_prefix": PREFIX, "llm_cost_usd": 0.01}))
     assert r["statusCode"] == 204 and r["headers"]["content-range"] == "*/1"
-    table, filters, fields = w.sb.updates[0]
-    assert table == "jobs" and filters == {"id": f"eq.{JOB}", "status": "eq.running", "attempt_id": f"eq.{ATT}", "lane": "eq.sandbox"}
+    job, att, fields = w.sb.updates[0]
+    assert (job, att) == (JOB, ATT) and set(fields) == {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}
     w.sb.running = False
     r = llm_proxy.handler(ev("/rest/v1/jobs", method="PATCH", query=Q, body={"status": "running"}))
     assert r["headers"]["content-range"] == "*/0"     # 워커는 0행 = 소유권 잃음으로 읽는다
@@ -382,14 +423,59 @@ def test_job_update_fields_restricted(w, fields):
 def test_steps_only_for_this_running_job(w):
     ok = [{"job_id": JOB, "name": "analyze", "sec": 1.5, "maxrss_mb": 100.0}]
     assert llm_proxy.handler(ev("/rest/v1/job_steps", body=ok))["statusCode"] == 201
-    assert w.sb.inserts == [("job_steps", ok)]
+    assert w.sb.inserts == [(JOB, ATT, ok)]
     for bad in ([{"job_id": "other", "name": "x"}], [{"job_id": JOB, "name": "x", "id": 1}], [], [{"job_id": JOB, "name": ""}]):
         assert llm_proxy.handler(ev("/rest/v1/job_steps", body=bad))["statusCode"] == 400
     w.sb.running = False
-    assert llm_proxy.handler(ev("/rest/v1/job_steps", body=ok))["statusCode"] == 403
-    assert len(w.sb.inserts) == 1
+    assert llm_proxy.handler(ev("/rest/v1/job_steps", body=ok))["statusCode"] == 403   # DB 가 0행(작업 끝남·시도 바뀜)
 
 
 def test_status_routes_need_same_ownership(w):
     r = llm_proxy.handler(ev("/rest/v1/jobs", method="PATCH", query=Q, body={"status": "ok"}, token=tok(job="sbx2")))
     assert r["statusCode"] == 403 and not w.sb.updates
+
+
+# ── DB 클라이언트(lavcca_llm_proxy 역할, pg8000) — SQL 모양·형변환·오류 매핑 ─────
+def test_db_call_typed_sql_and_errors(monkeypatch):
+    pgx = pytest.importorskip("pg8000.exceptions")
+    seen, plan = [], []
+
+    class Con:
+        def run(self, sql, **p):
+            seen.append((sql, p))
+            nxt = plan.pop(0) if plan else None
+            if isinstance(nxt, Exception):
+                raise nxt
+            return [['{"ok": true, "code": "GRANTED"}']]
+
+        def close(self):
+            pass
+
+    d = llm_proxy.Db({})
+    monkeypatch.setattr(d, "_connect", lambda: Con())
+    assert d.call("lavcca_llm_gate", JOB, ATT, CALL, "gemini-3.8-flash", 0.25)["code"] == "GRANTED"
+    assert seen[0] == ("select public.lavcca_llm_gate(cast(:p0 as text), cast(:p1 as text), cast(:p2 as text), cast(:p3 as text), "
+                       "cast(:p4 as numeric))", {"p0": JOB, "p1": ATT, "p2": CALL, "p3": "gemini-3.8-flash", "p4": "0.25"})
+    d.call("lavcca_llm_record", CALL, "failed", None, None, None, {"http": 504})
+    assert seen[1][1] == {"p0": CALL, "p1": "failed", "p2": None, "p3": None, "p4": None, "p5": '{"http": 504}'}
+    d.call("lavcca_sandbox_authorize", JOB, ATT, False, None)
+    assert seen[2][1]["p2"] == "false"
+    with pytest.raises(KeyError):
+        d.call("lavcca_budget_settle", JOB, ATT, 1, None, None)      # 목록 밖 함수는 부르지 않는다
+    plan[:] = [pgx.DatabaseError({"C": "22023", "M": "x"})]
+    with pytest.raises(llm_proxy.DbRejected) as e:
+        d.call("lavcca_sandbox_job_update", JOB, ATT, {"lane": "public"})
+    assert e.value.http == 400
+    plan[:] = [pgx.DatabaseError({"C": "42501"})]
+    with pytest.raises(llm_proxy.DbRejected) as e:
+        d.call("lavcca_llm_gate", JOB, ATT, CALL, "m", 0.1)
+    assert e.value.http == 403
+    plan[:] = [pgx.DatabaseError({"C": "57014"})]                     # statement_timeout 등 → 503, 연결 버림
+    with pytest.raises(llm_proxy.Unavailable):
+        d.call("lavcca_llm_gate", JOB, ATT, CALL, "m", 0.1)
+    assert d.con is None
+    plan[:] = [pgx.InterfaceError("closed")]                           # 끊긴 연결: 한 번 다시 붙어 성공
+    assert d.call("lavcca_llm_gate", JOB, ATT, CALL, "m", 0.1)["code"] == "GRANTED"
+    plan[:] = [pgx.InterfaceError("closed"), pgx.InterfaceError("closed")]
+    with pytest.raises(llm_proxy.Unavailable):
+        d.call("lavcca_llm_gate", JOB, ATT, CALL, "m", 0.1)
