@@ -21,6 +21,11 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
   POST /internal/v1/jobs/{id}/submit   QUEUE_MAPPING_ENABLED 와 INTERNAL_SUBMIT_ENABLED 가 둘 다 "true" 일 때만(Phase 5 전 PM 승인 스위치).
                                        아니면 403 SUBMIT_DISABLED — DB·S3·큐를 건드리지 않는다
   GET  /internal/v1/jobs/{id}/files    본인 ok/partial 작업의 report.pdf·report.md·_internal/report.json presigned GET
+  /internal/v1/sandbox/jobs[...]       Sandbox(Phase 3, 0012 lane=sandbox) — 위 jobs 경로와 같은 모양. 허용 팀원(sandbox_principals)만(아니면 403
+                                       SANDBOX_NOT_ALLOWED), 저작권 검사 없음(true 는 400), 1인 하루 3건(공용과 따로). 업로드 키
+                                       SANDBOX_UPLOAD_PREFIX(기본 internal/){팀원}/{id}/, 결과 SANDBOX_OUTPUT_PREFIX(기본 sandbox-output/){팀원}/{id}/.
+                                       제출은 SANDBOX_SUBMIT_ENABLED="true" 일 때만 SANDBOX_QUEUE_URL 로(아니면 403 SUBMIT_DISABLED).
+                                       공용 /internal/v1/jobs 경로는 lane=public 작업만, sandbox 경로는 lane=sandbox 작업만 본다
   GET  /internal/v1/budget             이번 달(KST) 본인 버킷 한도·사용·열린 예약(lavcca_budget_status, 0011). ?all=1 은 관리자만 — 전체 버킷
   모든 경로: 서명 신원 확인(internal_auth.py, 환경변수 INTERNAL_ACCOUNT_ID) → 소유권(owner_principal = 서명자). 남의 작업·고객 작업 = 404.
   위에 없는 경로·메서드는 인증 뒤 404 ROUTE_NOT_FOUND(인증 전에는 401·403 — 경로 존재를 알리지 않는다).
@@ -49,8 +54,9 @@ VIDEO_EXTS = set(MIME)
 CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 결과 폴더 바로 아래에 두는 고객용 파일
 INTERNAL_FILES = CUSTOMER_FILES + ("_internal/report.json",)   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)\Z")
-INTERNAL_JOB_RE = re.compile(r"^/internal/v1/jobs/([A-Za-z0-9_-]{1,64})(/submit|/files)?\Z")
+INTERNAL_JOB_RE = re.compile(r"^/internal/v1/(sandbox/)?jobs/([A-Za-z0-9_-]{1,64})(/submit|/files)?\Z")
 INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error"
+INTERNAL_FILE_FIELDS = "id,status,report_prefix,lane,owner_principal"   # 결과 폴더가 lane·팀원에 따라 다르다
 INTERNAL_LIST_LIMIT = 50
 UPLOAD_TTL = 15 * 60
 DOWNLOAD_TTL = 10 * 60
@@ -183,7 +189,7 @@ BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": 
                "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
 
 
-def _submit(job, job_id, owner_args):
+def _submit(job, job_id, owner_args, queue_env="QUEUE_URL"):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
@@ -210,7 +216,7 @@ def _submit(job, job_id, owner_args):
         print(f"제출 거부: {job_id} {code}")
         return _err(BUDGET_DENY[code][0], code, BUDGET_DENY[code][1])
     try:
-        sqs().send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+        sqs().send_message(QueueUrl=_env(queue_env), MessageBody=jobmsg.build(
             job_id, job["input_key"], job["include_copyright"]))
     except Exception:
         # 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게.
@@ -233,7 +239,8 @@ def _release(job_id, reason):
 
 def _result_prefix(job) -> str:
     """공개된 결과 폴더(버킷 안 키 접두사). 이 작업의 폴더 또는 그 아래 시도 폴더만 — 아니면 링크를 만들지 않는다(500)."""
-    base = f"{_env('OUTPUT_PREFIX', 'ai-output/')}{job['id']}/"
+    base = (f"{_env('SANDBOX_OUTPUT_PREFIX', 'sandbox-output/')}{job['owner_principal']}/{job['id']}/" if job.get("lane") == "sandbox"
+            else f"{_env('OUTPUT_PREFIX', 'ai-output/')}{job['id']}/")
     rp = job.get("report_prefix")
     if not rp:
         return base   # 0006 전 작업·로컬 실행
@@ -290,25 +297,28 @@ def _internal_route(event, method, path):
         print(f"internal 거부: {e.code} {method} {path}")
         return _err(e.status, e.code, e.message)
     print(f"internal: {who.principal_id} {method} {path}")
-    owner = {"owner_principal": f"eq.{who.principal_id}"}
+    lane = "sandbox" if path.startswith("/internal/v1/sandbox/") else "public"   # 경로가 정하는 lane 의 작업만 보이고 바뀐다
+    owner = {"owner_principal": f"eq.{who.principal_id}", "lane": f"eq.{lane}"}
+    jobs_path = "/internal/v1/sandbox/jobs" if lane == "sandbox" else "/internal/v1/jobs"
     if method == "GET" and path == "/internal/v1/me":
         return _resp(200, {"principal_id": who.principal_id, "sso_username": who.sso_username,
                            "permission_set": who.permission_set, "role": "admin" if who.is_admin else "member"})
-    if path == "/internal/v1/jobs" and method == "POST":
+    if path == jobs_path and method == "POST":
         body = _json_body(event)
-        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else internal_create_job(who, body)
-    if path == "/internal/v1/jobs" and method == "GET":
-        return internal_list_jobs(who, event.get("queryStringParameters") or {})
+        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else internal_create_job(who, body, lane)
+    if path == jobs_path and method == "GET":
+        return internal_list_jobs(who, event.get("queryStringParameters") or {}, lane)
     m = INTERNAL_JOB_RE.match(path)
-    if m and method == "GET" and m.group(2) is None:
-        job = _job_by_owner(owner, m.group(1), INTERNAL_JOB_FIELDS)
+    if m and method == "GET" and m.group(3) is None:
+        job = _job_by_owner(owner, m.group(2), INTERNAL_JOB_FIELDS)
         return _resp(200, _job_view(job)) if job else _err(404, "JOB_NOT_FOUND", "작업 없음")
-    if m and method == "POST" and m.group(2) == "/submit":
-        if not internal_submit_enabled():   # 먼저 막는다 — 조회·상태 변경·큐 전송 전
+    if m and method == "POST" and m.group(3) == "/submit":
+        if not (sandbox_submit_enabled() if lane == "sandbox" else internal_submit_enabled()):   # 먼저 막는다 — 조회·상태 변경·큐 전송 전
             return _err(403, "SUBMIT_DISABLED", "지금은 내부 분석 제출이 꺼져 있습니다(PM 승인 필요).")
-        return _submit(_job_by_owner(owner, m.group(1)), m.group(1), {"p_principal": who.principal_id, "p_user_id": None})
-    if m and method == "GET" and m.group(2) == "/files":
-        return _files(_job_by_owner(owner, m.group(1)), m.group(1), INTERNAL_FILES)
+        return _submit(_job_by_owner(owner, m.group(2)), m.group(2), {"p_principal": who.principal_id, "p_user_id": None},
+                       "SANDBOX_QUEUE_URL" if lane == "sandbox" else "QUEUE_URL")
+    if m and method == "GET" and m.group(3) == "/files":
+        return _files(_job_by_owner(owner, m.group(2), INTERNAL_FILE_FIELDS), m.group(2), INTERNAL_FILES)
     if path == "/internal/v1/budget" and method == "GET":
         return internal_budget(who, event.get("queryStringParameters") or {})
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")
@@ -333,12 +343,19 @@ def internal_submit_enabled() -> bool:
     return os.getenv("QUEUE_MAPPING_ENABLED") == "true" and os.getenv("INTERNAL_SUBMIT_ENABLED") == "true"
 
 
-def internal_create_job(who, body):
+def sandbox_submit_enabled() -> bool:
+    """Sandbox 큐(별도 스택)로의 제출. 기본 false — PM 승인(P3-5 이후)으로만 켠다."""
+    return os.getenv("SANDBOX_SUBMIT_ENABLED") == "true"
+
+
+def internal_create_job(who, body, lane="public"):
     req = _upload_request(body)
     if not isinstance(req, tuple):
         return req
     name, _, copyright_flag = req
     job_id = uuid.uuid4().hex
+    if lane == "sandbox":
+        return _sandbox_create_job(who, job_id, name, copyright_flag)
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"   # 고객과 같은 접두사(dispatcher·워커 검사 그대로), 소유권은 DB
     created = supabase().rpc("lavcca_create_internal_job", {"p_id": job_id, "p_principal": who.principal_id,
                                                             "p_input_key": key, "p_input_name": name,
@@ -350,8 +367,27 @@ def internal_create_job(who, body):
     return _upload_created(job_id, key, name)
 
 
-def internal_list_jobs(who, query):
-    params = {"select": INTERNAL_JOB_FIELDS, "order": "created_at.desc", "limit": str(INTERNAL_LIST_LIMIT)}
+def _sandbox_create_job(who, job_id, name, copyright_flag):
+    if copyright_flag:   # 기본값 true 를 조용히 끄지 않는다 — Sandbox 는 저작권 검사(외부 유료 API)를 하지 않는다
+        return _err(400, "INVALID_OPTION", "Sandbox 작업은 include_copyright 를 false 로 보내야 합니다.")
+    # 팀원별 폴더: Sandbox 태스크 역할은 자기 팀원 접두사만 읽는다(스택). 소유권·허용 목록·한도는 DB 한 함수
+    key = f"{_env('SANDBOX_UPLOAD_PREFIX', 'internal/')}{who.principal_id}/{job_id}/{name}"
+    try:
+        created = supabase().rpc("lavcca_create_sandbox_job", {"p_id": job_id, "p_principal": who.principal_id,
+                                                               "p_input_key": key, "p_input_name": name})
+    except SupabaseError as e:
+        if e.status == 403:   # 42501: sandbox_principals 에 없는(또는 꺼진) 팀원
+            return _err(403, "SANDBOX_NOT_ALLOWED", "Sandbox 사용이 허용된 팀원이 아닙니다.")
+        raise
+    if created is False:
+        return _err(429, "DAILY_LIMIT", "오늘 Sandbox 분석 한도(1인 3건)를 다 썼습니다.")
+    if created is not True:
+        raise SupabaseError("lavcca_create_sandbox_job: 예상 밖 응답")
+    return _upload_created(job_id, key, name)
+
+
+def internal_list_jobs(who, query, lane="public"):
+    params = {"select": INTERNAL_JOB_FIELDS, "order": "created_at.desc", "limit": str(INTERNAL_LIST_LIMIT), "lane": f"eq.{lane}"}
     if query.get("all") is not None:
         if not who.is_admin:
             return _err(403, "ADMIN_REQUIRED", "관리자만 전체 목록을 볼 수 있습니다.")

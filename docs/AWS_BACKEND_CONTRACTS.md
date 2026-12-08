@@ -55,6 +55,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 403 | `PRINCIPAL_NOT_ALLOWED` | 미등록·비활성·허용 안 된 Permission Set(구분해 알려 주지 않음) |
 | 403 | `SUBMIT_DISABLED` | 내부 제출 꺼짐(큐 매핑 Disabled 또는 PM 스위치 `InternalSubmitEnabled` false). DB·S3·큐를 건드리지 않는다 — Phase 5 전 승인 안 된 제출 차단 |
 | 403 | `ADMIN_REQUIRED` | 관리자 아닌 팀원의 `?all=1` |
+| 403 | `SANDBOX_NOT_ALLOWED` | `/internal/v1/sandbox/jobs` 생성 — `sandbox_principals`(0012)에 없거나 꺼진 팀원 |
 | 400 · 409 · 429 | 고객 표와 같은 코드 | 형식·업로드·상태 / `DAILY_LIMIT` = 1인 하루 3건(PM 포함) |
 | 402 · 423 · 503 | `BUDGET_EXCEEDED` · `BUDGET_HOLD` · `HALTED` · `BUDGET_UNAVAILABLE` | 제출 예산 거부(고객 표와 같음). 버킷: PM $10 · AI 개발 $25 · 데이터 $20(KST 월) |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업·**남의 작업·고객 작업** / 정의되지 않은 경로·메서드(인증 뒤. 인증 전에는 401·403) |
