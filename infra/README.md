@@ -178,7 +178,7 @@ S3 Gateway 엔드포인트는 두지 않는다: 같은 리전 S3 전송은 원�
 1. `aws ecs describe-tasks` → `containers[0].exitCode` 0(ok·partial), 75 면 Gemini 일시 장애(retry_later), 1 이면 실패.
 2. `aws s3 ls s3://lavcca-dev-datalake/ai-output/test-001/ --recursive` → `report.pdf`, `report.md`, `_internal/report.json`, `_internal/job_result.json`.
 3. `job_result.json` 의 `status`, 단계별 소요·메모리(`steps`), `llm_cost`.
-4. CloudWatch Logs `/lavcca/dev/worker` 에 키 형태 문자열(`AIza` 등)이 없는지 검색.
+4. CloudWatch Logs `/lavcca/dev/worker` 에 키 형태 문자열(`AIza`, 새 Gemini Auth Key `AQ.` 등)이 없는지 검색.
 5. PDF 한글 렌더링 확인. 메모리 최고치를 보고 4 vCPU / 16 GB 를 줄일 수 있는지 판단.
 
 ### 롤백
@@ -379,9 +379,11 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 - Lambda: Proxy(예약 동시성 4) · sandbox dispatcher(1)·task-stopped·reconciler(`LANE=sandbox`) · IP 갱신(1). 계정 Lambda 동시성 한도 ≥ 10 + 공용 1 + 6 필요.
 - 비밀: Proxy 시크릿(PM 생성: Gemini 키 + `lavcca_llm_proxy` 접속 — service_role 아님) · 작업 토큰 키(CFN 생성, dispatcher 발급·Proxy 검증). 태스크 정의에는 비밀 없음.
 - 적용 순서(각 단계 PM 승인): ① Supabase 0012 → verify·test, `lavcca_llm_proxy` LOGIN·비밀번호(PM) ② Proxy 시크릿(PM) ③ zip 2개(공용 Lambda zip에 `jobtoken.py`·`ip_ranges_updater.py`,
-  Proxy zip = `llm_proxy.py`·`jobtoken.py` + `requirements-proxy.txt`) ④ `lavcca-sandbox-dev` change set(`QueueMappingEnabled=false`) ⑤ 이미지 승격(sandbox ECR)
+  Proxy zip = `llm_proxy.py`·`jobtoken.py`·`jobmsg.py` + `requirements-proxy.txt`) ④ `lavcca-sandbox-dev` change set(`QueueMappingEnabled=false`) ⑤ 이미지 승격(sandbox ECR)
   ⑥ `lavcca-api-dev` change set(새 Lambda 코드 — 공용 내부 경로가 `lane=public` 을 거르므로 ①이 먼저) ⑦ 무료 확인 → 유료 1건은 별도 승인(P3-6).
 - 되돌리기: ⑥ 이전 템플릿·zip → ④ 스택 삭제(시크릿·로그 제외) → ① `rollback/0012_…_down.sql`(Sandbox 작업·계량 행이 있으면 거부).
+- Proxy zip 만들기(arm64·Python 3.12, 의존성은 해시 고정. `jobmsg.py` 를 빼면 import 단계에서 멈춘다 — `tests/test_lambda_zip.py` 가 막는다):
+  `cd apps/lambdas && rm -rf ../proxy-pkg && pip install --require-hashes --no-deps -r requirements-proxy.txt --target ../proxy-pkg --platform manylinux2014_aarch64 --only-binary=:all: --python-version 3.12 --implementation cp && cp llm_proxy.py jobtoken.py jobmsg.py ../proxy-pkg/ && (cd ../proxy-pkg && zip -qr ../llm-proxy.zip .)`
 
 ## 권한·데이터 경계 (설계, PM 승인 후 적용)
 

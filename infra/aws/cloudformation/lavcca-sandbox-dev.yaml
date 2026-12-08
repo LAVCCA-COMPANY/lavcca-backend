@@ -15,7 +15,7 @@ Parameters:
     Description: Lambda zip (supa.py jobmsg.py jobtoken.py dispatcher.py ip_ranges_updater.py), versioned by Git SHA.
   ProxyCodeKey:
     Type: String
-    Description: Proxy zip (llm_proxy.py jobtoken.py + requirements-proxy.txt installed with --require-hashes), versioned by Git SHA.
+    Description: Proxy zip (llm_proxy.py jobtoken.py jobmsg.py + requirements-proxy.txt installed with --require-hashes), versioned by Git SHA.
   ImageTag:
     Type: String
     Default: bootstrap

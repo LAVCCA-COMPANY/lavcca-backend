@@ -479,3 +479,26 @@ def test_db_call_typed_sql_and_errors(monkeypatch):
     plan[:] = [pgx.InterfaceError("closed"), pgx.InterfaceError("closed")]
     with pytest.raises(llm_proxy.Unavailable):
         d.call("lavcca_llm_gate", JOB, ATT, CALL, "m", 0.1)
+
+
+# ── 키 유출 방지: Gemini Auth Key(AQ.…, 길이 비공개)를 그대로 헤더에만 싣고 로그·응답에는 남기지 않는다 ──
+AQ_KEY = "AQ.Ab8RN6" + "fakeNotARealKey_-" * 4
+
+
+@pytest.mark.parametrize("case", ["ok", "google_error", "timeout", "record_fail", "count_fail"])
+def test_aq_auth_key_only_in_upstream_header(w, monkeypatch, capsys, case):
+    monkeypatch.setitem(llm_proxy._clients, "secret", {"gemini_api_key": AQ_KEY})
+    if case == "google_error":
+        w.gem.gen = (403, {"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "m"}})
+    elif case == "timeout":
+        w.gem.raise_on_gen = TimeoutError("t")
+    elif case == "record_fail":
+        w.sb.fail.add("lavcca_llm_record")
+    elif case == "count_fail":
+        w.gem.count = (500, {"error": {"code": 500}})
+    r = llm_proxy.handler(ev())
+    sent = [h["x-goog-api-key"] for _, h, _ in w.gem.reqs]
+    assert sent and all(k == AQ_KEY for k in sent)                     # 형식 검사·변형 없이 그대로
+    out = capsys.readouterr()
+    for text in (out.out, out.err, json.dumps(r)):
+        assert AQ_KEY not in text and "AQ.Ab8RN6" not in text
