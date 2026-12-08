@@ -12,14 +12,20 @@ begin
 end $$;
 
 drop function public.lavcca_llm_job_summary(text);
+drop function public.lavcca_sandbox_add_steps(text, text, jsonb);
+drop function public.lavcca_sandbox_job_update(text, text, jsonb);
+drop function public.lavcca_sandbox_authorize(text, text, boolean, numeric);
 drop function public.lavcca_sandbox_settle(text, text, integer, jsonb);
 drop function public.lavcca_llm_record(text, text, numeric, integer, integer, jsonb);
 drop function public.lavcca_llm_gate(text, text, text, text, numeric);
 drop function public.lavcca_llm_spent(text, smallint);
+drop function public.lavcca_sandbox_live(text, text, boolean);
 drop function public.lavcca_create_sandbox_job(text, text, text, text);
 drop table public.llm_calls;
 drop function public.lavcca_llm_calls_guard();
 drop table public.sandbox_principals;
+revoke usage on schema public from lavcca_llm_proxy;
+drop role lavcca_llm_proxy;   -- 함수가 먼저 지워져 남은 권한·소유 객체 없음. 접속 중이면 실패 → Proxy 를 먼저 끈다
 
 -- 0010 본문으로(권한은 create or replace 라 그대로)
 create or replace function public.lavcca_create_internal_job(p_id text, p_principal text, p_input_key text, p_input_name text,
