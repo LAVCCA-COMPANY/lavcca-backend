@@ -38,7 +38,8 @@ CFG = {"api": API, "supabase": SUPA, "publishable": PUBLISHABLE_KEY, "email": EM
 VALUES = {"password": PASSWORD, "token": TOKEN, "signature": SIGNATURE, "email": EMAIL, "publishable key": PUBLISHABLE_KEY}
 
 JWT_SHAPE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
-LIVE_PREFIXES = ("sk-", "sk_live_", "sk_test_", "AKIA", "ASIA", "ghp_", "gho_", "AIza", "xoxb-", "eyJ", "sb_secret_")
+# AQ.: Gemini Auth Key(2026-05-28부터 AI Studio 기본 발급, AIza 를 대체)
+LIVE_PREFIXES = ("sk-", "sk_live_", "sk_test_", "AKIA", "ASIA", "ghp_", "gho_", "AIza", "AQ.", "xoxb-", "eyJ", "sb_secret_")
 
 
 def _redact(text):
