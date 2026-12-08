@@ -9,6 +9,8 @@ lavcca — 내부 팀원용 분석 CLI (Phase 2). 본인 AWS SSO 세션으로 /i
   lavcca [--profile P] list [--all]               내 작업 목록(--all 은 관리자만)
   lavcca [--profile P] files 작업ID [--download 폴더]   결과 파일 링크(받기)
   lavcca [--profile P] budget [--all] [--json]    이번 달(KST) 내 분석 예산(--all 은 관리자: 전체 버킷)
+  lavcca --sandbox upload|submit|status|list|files …   같은 명령을 AI Sandbox(/internal/v1/sandbox/*)로 — 허용 팀원만,
+                                                     저작권 검사는 늘 끔. 작업은 공용과 섞이지 않는다(서로 보이지 않음)
 
 필요: Python 3.10+, `pip install botocore`, 먼저 `aws sso login --profile P`. 프로필 기본값은 AWS_PROFILE.
 자격증명·토큰은 화면·파일에 쓰지 않는다. 서버 주소는 LAVCCA_API(기본 dev).
@@ -126,10 +128,14 @@ def multipart(fields: dict, path: str):
     return _Chain([io.BytesIO(head), open(path, "rb"), io.BytesIO(tail)]), f"multipart/form-data; boundary={boundary}", size
 
 
-def upload(session, path, include_copyright=True, api=None, opener=_open):
+def jobs_path(sandbox=False):
+    return "/internal/v1/sandbox/jobs" if sandbox else "/internal/v1/jobs"
+
+
+def upload(session, path, include_copyright=True, api=None, opener=_open, sandbox=False):
     if not os.path.isfile(path):
         raise CliError(f"파일 없음: {path}")
-    job = _ok(*call(session, "POST", "/internal/v1/jobs", {"file_name": os.path.basename(path), "size_bytes": os.path.getsize(path),
+    job = _ok(*call(session, "POST", jobs_path(sandbox), {"file_name": os.path.basename(path), "size_bytes": os.path.getsize(path),
                                                           "include_copyright": include_copyright}, api=api, opener=opener), 201)
     body, ctype, size = multipart(job["upload"]["fields"], path)
     req = urllib.request.Request(job["upload"]["url"], data=body, method="POST",
@@ -179,6 +185,7 @@ def budget_lines(st: dict) -> list:
 def main(argv=None, session=None, opener=_open, out=sys.stdout):
     p = argparse.ArgumentParser(prog="lavcca", description="LAVCCA 내부 분석 CLI(AWS SSO 서명)")
     p.add_argument("--profile", help="AWS SSO 프로필(기본 AWS_PROFILE)")
+    p.add_argument("--sandbox", action="store_true", help="AI Sandbox 작업(허용 팀원만, 저작권 검사 없음)")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("me")
     u = sub.add_parser("upload")
@@ -198,20 +205,23 @@ def main(argv=None, session=None, opener=_open, out=sys.stdout):
         print("오류: 작업 ID 형식이 아닙니다(영문·숫자·_·- 1~64자)", file=sys.stderr)
         return 2
 
+    jobs = jobs_path(a.sandbox)
+    pre = "lavcca --sandbox" if a.sandbox else "lavcca"
     show = lambda v: print(json.dumps(v, ensure_ascii=False, indent=2), file=out)   # noqa: E731
     try:
         s = session or _session(a.profile)
         if a.cmd == "me":
             show(_ok(*call(s, "GET", "/internal/v1/me", opener=opener), 200))
         elif a.cmd == "upload":
-            jid = upload(s, a.file, not a.no_copyright, opener=opener)
-            print(f"업로드 완료: 작업 {jid} (아직 제출 전 — 분석은 lavcca submit {jid})", file=out)
+            # Sandbox 는 저작권 검사(외부 유료 API)를 하지 않는다 — 서버는 true 를 400 으로 거부하므로 늘 false 로 보낸다
+            jid = upload(s, a.file, not (a.no_copyright or a.sandbox), opener=opener, sandbox=a.sandbox)
+            print(f"업로드 완료: 작업 {jid} (아직 제출 전 — 분석은 {pre} submit {jid})", file=out)
         elif a.cmd == "submit":
-            show(_ok(*call(s, "POST", f"/internal/v1/jobs/{a.job_id}/submit", opener=opener), 202))
+            show(_ok(*call(s, "POST", f"{jobs}/{a.job_id}/submit", opener=opener), 202))
         elif a.cmd == "status":
-            show(_ok(*call(s, "GET", f"/internal/v1/jobs/{a.job_id}", opener=opener), 200))
+            show(_ok(*call(s, "GET", f"{jobs}/{a.job_id}", opener=opener), 200))
         elif a.cmd == "list":
-            show(_ok(*call(s, "GET", "/internal/v1/jobs", query={"all": "1"} if a.all else None, opener=opener), 200))
+            show(_ok(*call(s, "GET", jobs, query={"all": "1"} if a.all else None, opener=opener), 200))
         elif a.cmd == "budget":
             st = _ok(*call(s, "GET", "/internal/v1/budget", query={"all": "1"} if a.all else None, opener=opener), 200)
             if a.json:
@@ -219,7 +229,7 @@ def main(argv=None, session=None, opener=_open, out=sys.stdout):
             else:
                 print("\n".join(budget_lines(st)), file=out)
         elif a.cmd == "files":
-            body = _ok(*call(s, "GET", f"/internal/v1/jobs/{a.job_id}/files", opener=opener), 200)
+            body = _ok(*call(s, "GET", f"{jobs}/{a.job_id}/files", opener=opener), 200)
             if a.download:
                 for path in download(body["files"], a.download, opener=opener):
                     print(f"받음: {path}", file=out)

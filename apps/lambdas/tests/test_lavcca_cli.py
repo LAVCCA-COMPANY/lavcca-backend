@@ -233,3 +233,65 @@ def test_budget_flags_zero_bucket_and_all_json():
 def test_budget_errors_are_reported():
     op = Opener((403, {"code": "ADMIN_REQUIRED", "error": "관리자만"}))
     assert run(["budget", "--all"], op)[0] == 1
+
+
+# ── AI Sandbox (--sandbox, P3-6) ─────────────────────────────────────
+SB = "/internal/v1/sandbox/jobs"
+
+
+def test_sandbox_upload_uses_sandbox_path_and_never_asks_for_copyright(tmp_path):
+    v = tmp_path / "a.mp4"
+    v.write_bytes(b"x")
+    fields = {"Content-Type": "video/mp4", "key": "internal/jihu/s1/a.mp4"}
+    op = Opener((201, {"job_id": "s1", "upload": {"url": "https://bucket.s3/", "fields": fields}}), (204, b""))
+    code, out = run(["--sandbox", "upload", str(v)], op)                      # --no-copyright 없이도
+    assert code == 0 and "lavcca --sandbox submit s1" in out
+    assert (op.reqs[0].get_method(), op.reqs[0].full_url) == ("POST", lavcca.DEFAULT_API + SB)
+    assert json.loads(op.bodies[0])["include_copyright"] is False               # 서버는 true 를 400 으로 거부
+    assert len(op.reqs) == 2                                                     # 제출 안 함
+
+
+@pytest.mark.parametrize("argv,method,path", [
+    (["submit", "s1"], "POST", SB + "/s1/submit"),
+    (["status", "s1"], "GET", SB + "/s1"),
+    (["list"], "GET", SB),
+    (["list", "--all"], "GET", SB + "?all=1"),
+    (["files", "s1"], "GET", SB + "/s1/files"),
+])
+def test_sandbox_commands_route_to_sandbox_lane(argv, method, path):
+    op = Opener((202 if method == "POST" else 200, {"job_id": "s1", "jobs": [], "files": []}))
+    assert run(["--sandbox"] + argv, op)[0] == 0
+    assert (op.reqs[0].get_method(), op.reqs[0].full_url) == (method, lavcca.DEFAULT_API + path)
+
+
+@pytest.mark.parametrize("argv,path", [(["me"], "/internal/v1/me"), (["budget", "--json"], "/internal/v1/budget")])
+def test_sandbox_flag_keeps_shared_me_and_budget(argv, path):
+    op = Opener((200, {"month": "2026-12-01"}))
+    assert run(["--sandbox"] + argv, op)[0] == 0 and op.reqs[0].full_url == lavcca.DEFAULT_API + path
+
+
+def test_without_flag_public_paths_are_unchanged(tmp_path):
+    v = tmp_path / "a.mp4"
+    v.write_bytes(b"x")
+    op = Opener((201, {"job_id": "p1", "upload": {"url": "https://b/", "fields": {}}}), (204, b""), (202, {}), (200, {}))
+    run(["upload", str(v)], op)
+    run(["submit", "p1"], op)
+    run(["files", "p1"], op)
+    assert [r.full_url.removeprefix(lavcca.DEFAULT_API) for r in op.reqs if r.full_url.startswith(lavcca.DEFAULT_API)] == \
+        ["/internal/v1/jobs", "/internal/v1/jobs/p1/submit", "/internal/v1/jobs/p1/files"]
+    assert json.loads(op.bodies[0])["include_copyright"] is True                 # 공용 기본값 그대로
+
+
+@pytest.mark.parametrize("status,code,argv", [
+    (403, "SANDBOX_NOT_ALLOWED", ["upload"]),       # 허용 팀원(sandbox_principals)이 아님 — 업로드까지 가지 않는다
+    (403, "SUBMIT_DISABLED", ["submit", "s1"]),     # PM 스위치 꺼짐
+    (404, "JOB_NOT_FOUND", ["status", "s1"]),        # 남의 작업·공용 작업
+    (429, "DAILY_LIMIT", ["upload"]),                # Sandbox 1인 하루 3건
+])
+def test_sandbox_errors_are_reported_with_code(status, code, argv, tmp_path, capsys):
+    v = tmp_path / "a.mp4"
+    v.write_bytes(b"x")
+    argv = argv + ([str(v)] if argv == ["upload"] else [])
+    op = Opener((status, {"error": "e", "code": code}))
+    assert run(["--sandbox"] + argv, op)[0] == 1 and len(op.reqs) == 1
+    assert f"HTTP {status} {code}" in capsys.readouterr().err
