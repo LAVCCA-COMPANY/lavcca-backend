@@ -58,9 +58,24 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: PM switch for POST /internal/v1/jobs/{id}/submit (before Phase 5 budget ledger). Submit also needs QueueMappingEnabled=true.
+  SandboxQueueArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws:sqs:[a-z0-9-]+:[0-9]{12}:lavcca-sandbox-jobs$"
+    Description: lavcca-sandbox-dev output SandboxQueueArn. Empty = no sandbox routes can submit (and no extra IAM).
+  SandboxQueueUrl:
+    Type: String
+    Default: ""
+    Description: lavcca-sandbox-dev output SandboxQueueUrl.
+  SandboxSubmitEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: PM switch for POST /internal/v1/sandbox/jobs/{id}/submit (after P3-5). Independent of the public switches.
 
 Conditions:
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
+  HasSandbox: !Not [!Equals [!Ref SandboxQueueArn, ""]]
 
 Resources:
   # Supabase keys for the Lambdas. Created empty; the PM sets the JSON value in the console
@@ -138,6 +153,33 @@ Resources:
                 Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt JobsQueue.Arn
+              # Sandbox (P3-3): per-member upload/output prefixes and the sandbox queue — only once that stack exists
+              - !If
+                - HasSandbox
+                - Sid: SandboxUploads
+                  Effect: Allow
+                  Action: [s3:PutObject, s3:GetObject]
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/*"
+                - !Ref AWS::NoValue
+              - !If
+                - HasSandbox
+                - Sid: SandboxReports
+                  Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/*"
+                - !Ref AWS::NoValue
+              - !If
+                - HasSandbox
+                - Sid: ListSandboxReports
+                  Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}"
+                  Condition: { StringLike: { "s3:prefix": "sandbox-output/*" } }
+                - !Ref AWS::NoValue
+              - !If
+                - HasSandbox
+                - { Sid: SandboxEnqueue, Effect: Allow, Action: sqs:SendMessage, Resource: !Ref SandboxQueueArn }
+                - !Ref AWS::NoValue
               - Sid: SupabaseKeys
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
@@ -283,6 +325,8 @@ Resources:
           INTERNAL_ACCOUNT_ID: !Ref AWS::AccountId   # /internal/* SigV4 서명자 계정 확인(internal_auth.py)
           QUEUE_MAPPING_ENABLED: !Ref QueueMappingEnabled      # 내부 제출 차단 조건 1(api.internal_submit_enabled)
           INTERNAL_SUBMIT_ENABLED: !Ref InternalSubmitEnabled  # 내부 제출 차단 조건 2(PM 스위치)
+          SANDBOX_QUEUE_URL: !Ref SandboxQueueUrl              # /internal/v1/sandbox/* 제출 대상(P3-3)
+          SANDBOX_SUBMIT_ENABLED: !If [HasSandbox, !Ref SandboxSubmitEnabled, "false"]
 
   DispatcherFunction:
     Type: AWS::Lambda::Function

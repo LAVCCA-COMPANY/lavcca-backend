@@ -104,7 +104,7 @@ class SimECS:
 
 
 def _match(row, key, cond):
-    v = row.get(key)
+    v = row.get(key, "public" if key == "lane" else None)   # jobs.lane 기본값(0012)
     op, _, arg = cond.partition(".")
     if op == "eq":
         return str(v) == arg
@@ -303,3 +303,18 @@ def test_concurrency_cap_holds_under_load(world):
     assert world.ecs.peak == 2                       # 어느 순간에도 MAX_RUNNING 초과 없음
     assert world.ecs.started == 6 and world.sqs.dlq == []
     assert all(j["status"] in ("ok", "running") for j in world.db.jobs.values())
+
+
+# ── P3-3: reconcile 은 자기 LANE 작업만 본다(0012) ─────────────────────────────
+def test_reconcile_never_touches_other_lane(world, monkeypatch):
+    old = "2026-11-01T00:00:00+00:00"
+    world.db.jobs["s1"] = {"id": "s1", "status": "running", "lane": "sandbox", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a",
+                           "started_at": old, "created_at": old, "submitted_at": old, "error": None}
+    world.db.jobs["s2"] = dict(world.db.jobs["s1"], id="s2", status="queued")
+    before = json.dumps(world.db.jobs, sort_keys=True)
+    world.clock.advance(30 * 24 * 3600)
+    r = dispatcher.reconcile()   # 공용 인스턴스(LANE 기본 public): 오래된 sandbox running·queued 를 건드리면 안 된다
+    assert (r["requeued"], r["failed"], r["stopped"]) == ([], [], []) and json.dumps(world.db.jobs, sort_keys=True) == before
+    monkeypatch.setenv("LANE", "sandbox")
+    r = dispatcher.reconcile()   # sandbox 인스턴스는 자기 작업을 처리한다(대조: 필터가 다 막는 것이 아님)
+    assert "s2" in r["failed"] and world.db.jobs["s2"]["status"] == "failed"

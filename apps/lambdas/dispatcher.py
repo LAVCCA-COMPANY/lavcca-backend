@@ -31,6 +31,10 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · 제출(submitted_at, 0005) 뒤 queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
                        · lavcca_budget_sweep(0011): 뜬 적 없는 고아 예약 해제, 정산 누락 전액 정산, 누락 반복 시 프로그램 보류
 
+Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sandbox 클러스터·큐·역할). 모든 jobs 조회·갱신에
+  lane 조건을 붙여 공용 인스턴스는 sandbox 작업을, sandbox 인스턴스는 공용 작업을 절대 잡거나 세거나 바꾸지 않는다.
+  sandbox 만: RunTask 때 signer 컨테이너에 작업 토큰(jobtoken, JOB_TOKEN_SECRET_ARN)을 넣고, 정산은 lavcca_sandbox_settle(LLM = Proxy 계량).
+
 배포 조건: 동시 실행 판단이 경쟁하지 않도록 dispatch Lambda 예약 동시성 1, SQS 배치 크기 1,
           이벤트 소스 매핑에 ReportBatchItemFailures 켜기.
 
@@ -42,6 +46,7 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
           CAPACITY_PROVIDER(비우면 Fargate 온디맨드, FARGATE_SPOT 이면 Spot — 클러스터에 Spot 용량 공급자 연결 필요.
             회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
           SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY,
+          LANE(public|sandbox, 기본 public — 0012 적용 뒤 배포), sandbox 만 JOB_TOKEN_SECRET_ARN·SIGNER_CONTAINER_NAME(기본 signer),
           CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 4200 — 워커 제한 3600+유예 300 보다 길고, 예약의 Fargate 상한 4800초보다 짧게), QUEUED_MAX_SEC(기본 21600)
 """
 import json
@@ -50,6 +55,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import jobmsg
+import jobtoken
 from jobmsg import ATTEMPT_ID_RE, JOB_ID_RE
 from supa import Supabase, config as supa_config
 
@@ -111,10 +117,10 @@ def running_count() -> int:
         n += len(r.get("taskArns", []))
         token = r.get("nextToken")
         if not token:
-            return max(n, supabase().count("jobs", {"status": "eq.running"}))
+            return max(n, supabase().count("jobs", {"status": "eq.running", "lane": f"eq.{lane()}"}))
 
 
-def run_worker(msg: dict, attempt_id: str) -> str:
+def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
     job_id, key = msg["job_id"], msg["input_key"]
     if (not JOB_ID_RE.match(job_id) or not ATTEMPT_ID_RE.match(attempt_id)
             or not key.startswith(f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/")):
@@ -123,6 +129,12 @@ def run_worker(msg: dict, attempt_id: str) -> str:
     if provider not in ("", "FARGATE", "FARGATE_SPOT"):
         raise RuntimeError(f"CAPACITY_PROVIDER 는 FARGATE 또는 FARGATE_SPOT: {provider}")
     # 둘 중 하나만: 용량 공급자 전략을 주면 launchType 은 빼야 한다(ECS 규칙)
+    signer = []
+    if lane() == "sandbox":   # 작업 토큰은 signer 컨테이너에만(워커·엔진 환경에는 없음). 저작권 검사는 sandbox 에서 늘 끔
+        if not principal or msg.get("include_copyright"):
+            raise ValueError(f"sandbox 메시지 오류: {job_id}")
+        signer = [{"name": _env("SIGNER_CONTAINER_NAME", "signer"), "environment": [
+            {"name": "LAVCCA_JOB_TOKEN", "value": jobtoken.mint(_token_key(), job_id, attempt_id, principal)}]}]
     launch = ({"capacityProviderStrategy": [{"capacityProvider": provider, "weight": 1}]}
               if provider == "FARGATE_SPOT" else {"launchType": "FARGATE"})
     try:
@@ -139,7 +151,7 @@ def run_worker(msg: dict, attempt_id: str) -> str:
                 "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
             overrides={"containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
-                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id)}]},
+                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id)}] + signer},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -149,6 +161,20 @@ def run_worker(msg: dict, attempt_id: str) -> str:
     if r.get("failures") or not r.get("tasks"):
         raise RuntimeError(f"RunTask 실패: {r.get('failures')}")
     return r["tasks"][0]["taskArn"]
+
+
+def lane() -> str:
+    v = _env("LANE", "public")
+    if v not in ("public", "sandbox"):
+        raise RuntimeError(f"LANE 은 public 또는 sandbox: {v}")   # 설정 오류면 아무것도 하지 않는다
+    return v
+
+
+def _token_key() -> str:
+    if "token_key" not in _clients:
+        sec = _client("secretsmanager").get_secret_value(SecretId=_env("JOB_TOKEN_SECRET_ARN"))["SecretString"]
+        _clients["token_key"] = json.loads(sec)["job_token_key"]
+    return _clients["token_key"]
 
 
 def max_running() -> int:
@@ -171,7 +197,7 @@ def _ago(seconds: int) -> str:
 
 
 def _jobs(job_id, status_filter, fields, attempt_id=None) -> bool:
-    filters = {"id": f"eq.{job_id}", "status": status_filter}
+    filters = {"id": f"eq.{job_id}", "status": status_filter, "lane": f"eq.{lane()}"}
     if attempt_id:
         filters["attempt_id"] = f"eq.{attempt_id}"   # 그 시도가 아직 현재 시도일 때만
     return bool(supabase().update("jobs", filters, fields))
@@ -222,7 +248,9 @@ def dispatch(event, context=None):
                 print(f"미룸({defers}회): {job_id}")
                 continue
             attempt_id = str(uuid.uuid4())
-            if not _jobs(job_id, "eq.queued", {"status": "running", "started_at": _now(), "attempt_id": attempt_id}):
+            claimed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued", "lane": f"eq.{lane()}"},
+                                        {"status": "running", "started_at": _now(), "attempt_id": attempt_id})
+            if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
         except Exception as e:
@@ -247,7 +275,8 @@ def dispatch(event, context=None):
                 print(f"예산 거부(RunTask 없음): {job_id} {code}")
                 continue
             try:
-                arn = run_worker(msg, attempt_id)
+                arn = (run_worker(msg, attempt_id, principal=claimed[0].get("owner_principal")) if lane() == "sandbox"
+                       else run_worker(msg, attempt_id))   # public 경로 호출 형태 불변
             except LaunchUnknown:
                 _bind(job_id, attempt_id)   # 떴을 수 있다 — 해제 금지, 정산 또는 sweep 전액
                 raise
@@ -323,7 +352,15 @@ def fargate_seconds(detail: dict) -> int:
 def _settle(job_id: str, attempt_id: str, detail: dict, exit_code) -> dict:
     """정산. LLM 추정은 그 시도가 jobs 의 현재 시도일 때만 믿는다(아니면 null → DB 가 예약의 LLM 상한 전액을 쓴다).
     예외는 그대로 올린다 — Lambda 비동기 재시도, 끝내 실패하면 sweep 이 전액 정산(정산 누락이 한도를 넘기지 못한다)."""
-    rows = supabase().select("jobs", {"id": f"eq.{job_id}", "select": "attempt_id,llm_cost_usd"})
+    if lane() == "sandbox":   # LLM = Proxy 계량 합계(엔진 추정 아님). 계량 합산과 정산이 DB 한 트랜잭션·같은 잠금
+        r = supabase().rpc("lavcca_sandbox_settle", {
+            "p_job_id": job_id, "p_attempt_id": attempt_id, "p_fargate_sec": fargate_seconds(detail),
+            "p_detail": {"exit_code": exit_code, "task_arn": str(detail.get("taskArn", ""))[-120:],
+                         "stop_code": str(detail.get("stopCode", ""))[:64]}})
+        code = r.get("code") if isinstance(r, dict) else None
+        print(f"정산(sandbox): {job_id} {code} {r.get('settled_usd') if isinstance(r, dict) else ''}")
+        return {"code": code, "settled_usd": r.get("settled_usd") if isinstance(r, dict) else None}
+    rows = supabase().select("jobs", {"id": f"eq.{job_id}", "lane": "eq.public", "select": "attempt_id,llm_cost_usd"})
     llm = None
     if rows and rows[0].get("attempt_id") == attempt_id and isinstance(rows[0].get("llm_cost_usd"), (int, float)):
         llm = rows[0]["llm_cost_usd"]
@@ -347,14 +384,14 @@ def reconcile(event=None, context=None):
     """고착 작업 정리. 모든 갱신은 조건부(상태 + started_at)라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다."""
     grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "4200"))
     out = {"requeued": [], "failed": [], "stopped": []}
-    rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}",
+    rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}", "lane": f"eq.{lane()}",
                                       "select": "id,input_key,include_copyright,error,started_at",
                                       "order": "started_at.asc", "limit": "50"})
     for job in rows:
         jid = job["id"]
         if not JOB_ID_RE.match(jid):
             continue
-        same = {"id": f"eq.{jid}", "status": "eq.running", "started_at": f"eq.{job['started_at']}"}
+        same = {"id": f"eq.{jid}", "status": "eq.running", "started_at": f"eq.{job['started_at']}", "lane": f"eq.{lane()}"}
         overdue = datetime.fromisoformat(job["started_at"]) < _utcnow() - timedelta(seconds=hard)
         tasks = live_tasks(jid)
         if tasks:
@@ -375,12 +412,12 @@ def reconcile(event=None, context=None):
                 jid, job["input_key"], bool(job.get("include_copyright", True))))
             out["requeued"].append(jid)
         except Exception as e:
-            supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued"},
+            supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                               {"status": "failed", "error": f"재투입 실패: {type(e).__name__}"})
             out["failed"].append(jid)
     for job in supabase().select("jobs", {"status": "eq.queued", "submitted_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
-                                          "select": "id", "limit": "50"}):
-        if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued"},
+                                          "lane": f"eq.{lane()}", "select": "id", "limit": "50"}):
+        if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                              {"status": "failed", "error": "대기열에서 처리되지 않음(시간 초과)"}):
             out["failed"].append(job["id"])
     print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")

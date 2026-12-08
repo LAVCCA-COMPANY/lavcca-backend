@@ -60,7 +60,7 @@ class InternalSupa(PrincipalSupa):
             if v == "not.is.null":
                 rows = [r for r in rows if r.get(k) is not None]
             elif v.startswith("eq."):
-                rows = [r for r in rows if str(r.get(k)) == v[3:]]
+                rows = [r for r in rows if str(r.get(k, "public" if k == "lane" else None)) == v[3:]]   # 0012 기본 lane
             else:
                 raise AssertionError(f"예상 밖 필터 {k}={v}")
         assert "user_id" not in params, "내부 경로가 고객 필터를 쓰면 안 됨"

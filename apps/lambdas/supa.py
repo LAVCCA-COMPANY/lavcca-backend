@@ -16,7 +16,7 @@ import urllib.request
 
 
 class SupabaseError(RuntimeError):
-    pass
+    status = 0   # rpc 의 HTTP 상태(예: 42501 → 403). 그 밖은 0
 
 
 class Supabase:
@@ -82,7 +82,9 @@ class Supabase:
     def rpc(self, fn: str, args: dict):
         status, _, data = self._req("POST", f"/rest/v1/rpc/{fn}", args)
         if status >= 300:
-            raise SupabaseError(f"rpc {fn}: HTTP {status}")
+            e = SupabaseError(f"rpc {fn}: HTTP {status}")
+            e.status = status
+            raise e
         return data
 
     def count(self, table: str, params: dict) -> int:

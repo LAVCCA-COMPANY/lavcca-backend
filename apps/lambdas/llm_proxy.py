@@ -23,6 +23,7 @@ HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). �
   countTokens 남용 방지: 먼저 DB authorize(끝난 작업·중단·포화·출력분 최소 비용 > 남은 몫이면 호출 안 함) + 작업당 분당 상한(인스턴스별).
   Google 이 HTTP 오류로 답한 호출은 과금되지 않으므로 0. Proxy 는 Gemini 를 스스로 재시도하지 않는다(중복 비용 방지).
 로그: 작업·call_id·코드·토큰 수·금액만. 본문·키·헤더는 남기지 않는다.
+시크릿: LLM_PROXY_SECRET_ARN(Gemini 키·DB 접속, Proxy 만) · JOB_TOKEN_SECRET_ARN(job_token_key, dispatcher 와 공유 — 발급/검증).
 """
 import base64
 import json
@@ -75,11 +76,11 @@ def _client(name):
     return _clients[name]
 
 
-SECRET_KEYS = ("gemini_api_key", "job_token_key", "db_host", "db_port", "db_name", "db_user", "db_password")
+SECRET_KEYS = ("gemini_api_key", "db_host", "db_port", "db_name", "db_user", "db_password")
 
 
 def _secret() -> dict:
-    """Proxy 전용 시크릿(sandbox·dispatcher 는 읽을 수 없다): Gemini 키, 작업 토큰 키, lavcca_llm_proxy 접속 정보(+선택 db_ca_pem)."""
+    """Proxy 전용 시크릿(sandbox·dispatcher 는 읽을 수 없다): Gemini 키, lavcca_llm_proxy 접속 정보(+선택 db_ca_pem)."""
     if "secret" not in _clients:
         s = json.loads(_client("secretsmanager").get_secret_value(SecretId=_env("LLM_PROXY_SECRET_ARN"))["SecretString"])
         missing = [k for k in SECRET_KEYS if not s.get(k)]
@@ -87,6 +88,16 @@ def _secret() -> dict:
             raise RuntimeError(f"Proxy 시크릿에 {missing} 없음")
         _clients["secret"] = s
     return _clients["secret"]
+
+
+def _token_key() -> str:
+    """작업 토큰 키는 따로(JOB_TOKEN_SECRET_ARN): sandbox dispatcher 가 발급에 쓰고, 그 역할은 Proxy 시크릿(Gemini 키·DB 비밀번호)을 못 읽는다."""
+    if "token_key" not in _clients:
+        k = json.loads(_client("secretsmanager").get_secret_value(SecretId=_env("JOB_TOKEN_SECRET_ARN"))["SecretString"]).get("job_token_key")
+        if not k:
+            raise RuntimeError("작업 토큰 시크릿에 job_token_key 없음")
+        _clients["token_key"] = k
+    return _clients["token_key"]
 
 
 class DbRejected(ValueError):
@@ -238,7 +249,7 @@ def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
     owner = task_owner(tid)
     if not owner:
         return None, "task"
-    claims = jobtoken.verify(_secret()["job_token_key"], headers.get("x-lavcca-job-token", ""))
+    claims = jobtoken.verify(_token_key(), headers.get("x-lavcca-job-token", ""))
     if not claims or (claims["j"], claims["a"]) != owner:
         return None, "token"
     return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid}, ""

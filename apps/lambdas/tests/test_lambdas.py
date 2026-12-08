@@ -57,7 +57,8 @@ class FakeSupa:
         self.updates.append((table, filters, fields))
         j = self.jobs.get(filters["id"][3:])
         want = filters.get("status", "")
-        others = all(v == f"eq.{j.get(k)}" for k, v in filters.items() if k not in ("id", "status")) if j else False   # attempt_id 등
+        others = all(v == f"eq.{j.get(k, 'public' if k == 'lane' else None)}"   # attempt_id·lane(0012 기본 public) 등
+                     for k, v in filters.items() if k not in ("id", "status")) if j else False
         if j and others and (want == f"eq.{j['status']}" or (want.startswith("in.(") and j["status"] in want[4:-1].split(","))):
             j.update(fields)
             return [j]

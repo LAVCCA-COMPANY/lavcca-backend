@@ -116,7 +116,7 @@ def w(monkeypatch):
         monkeypatch.setenv(k, v)
     ecs, sb, gem = FakeECS(), FakeDb(), FakeGemini()
     monkeypatch.setattr(llm_proxy, "_clients", {"ecs": ecs, "db": sb,
-                                                "secret": {"gemini_api_key": "PROXY-KEY", "job_token_key": KEY}})
+                                                "secret": {"gemini_api_key": "PROXY-KEY"}, "token_key": KEY})
     monkeypatch.setattr(llm_proxy, "_owner_cache", {})
     monkeypatch.setattr(llm_proxy, "_count_calls", {})
     monkeypatch.setattr(llm_proxy, "_open", gem)

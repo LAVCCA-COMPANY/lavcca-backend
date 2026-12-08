@@ -1,0 +1,754 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Lavcca dev AI Sandbox (Phase 3, P3-3). A dedicated VPC (IPv4 only, no IPv6) with an S3 gateway endpoint, HTTPS egress only to
+  AWS Seoul service ranges (managed prefix lists kept current by a Lambda) and Route 53 Resolver DNS Firewall (exact allowlist,
+  everything else NXDOMAIN). Separate ECS cluster/ECR/queue/dispatcher (LANE=sandbox) and the LLM Proxy (function URL, AWS_IAM).
+  The task has no Gemini key and no Supabase key: the signer sidecar signs requests to the Proxy, which meters every call (0012).
+  Not deployed; apply only through a reviewed change set after Supabase 0012 (PM approval). Existing stacks are not modified.
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Default: lavcca-dev-artifacts
+  CodeKey:
+    Type: String
+    Description: Lambda zip (supa.py jobmsg.py jobtoken.py dispatcher.py ip_ranges_updater.py), versioned by Git SHA.
+  ProxyCodeKey:
+    Type: String
+    Description: Proxy zip (llm_proxy.py jobtoken.py + requirements-proxy.txt installed with --require-hashes), versioned by Git SHA.
+  ImageTag:
+    Type: String
+    Default: bootstrap
+    AllowedPattern: "^[A-Za-z0-9._-]{1,128}$"
+  ImageDigest:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^sha256:[a-f0-9]{64}$"
+    Description: When set, the task runs exactly this image (ImageTag ignored).
+  TaskCpu:
+    Type: String
+    Default: "4096"
+    AllowedValues: ["2048", "4096"]
+  TaskMemory:
+    Type: String
+    Default: "16384"
+  Principal:
+    Type: String
+    Default: jihu
+    AllowedPattern: "^[a-z][a-z0-9_-]{1,31}$"
+    Description: The one team member this sandbox serves (sandbox_principals, 0012). Upload/output prefixes and IAM are scoped to it.
+  UploadBucket:
+    Type: String
+    Default: lavcca-dev-customer-uploads
+  OutputBucket:
+    Type: String
+    Default: lavcca-dev-datalake
+  LambdaSecretArn:
+    Type: String
+    AllowedPattern: "^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:lavcca/dev/lambda-[A-Za-z0-9]{6}$"
+    Description: Existing lavcca-api-dev LambdaSecret (service_role for dispatcher/task-stopped/reconciler). Not readable by the Proxy or the task.
+  ProxySecretArn:
+    Type: String
+    AllowedPattern: "^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$"
+    Description: >-
+      PM-created secret for the Proxy only: {"gemini_api_key","db_host","db_port","db_name","db_user","db_password"[,"db_ca_pem"]}.
+      db_user is the lavcca_llm_proxy role (0012), never service_role.
+  LlmPricesPer1M:
+    Type: String
+    AllowedPattern: "^\\{.+\\}$"
+    Description: 'Model allowlist and USD per 1M tokens, e.g. {"gemini-3.8-flash":{"in":0.75,"out":3.75}} (PM confirms prices).'
+  LlmMaxOutputTokens:
+    Type: Number
+    Default: 65536
+  LlmOutputReserveFactor:
+    Type: String
+    Default: "2"
+    AllowedValues: ["1", "1.5", "2", "3"]
+    Description: Worst-case output multiplier until P3-6 measures whether thinking tokens are inside maxOutputTokens.
+  CountTokensPerMin:
+    Type: Number
+    Default: 60
+  MaxReceives:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 5
+  QueueMappingEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  ExcludeEc2Ranges:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Keep "false" (approved B'). P3-0 resolved api.ecr, dkr.ecr, logs, lambda, sts, secretsmanager and ecs in Seoul to
+      service=EC2 ranges, so "true" breaks image pulls, logs and Proxy calls. Allowing EC2 ranges leaves direct-IP egress to
+      rented Seoul EC2 as residual risk (closed only by option C).
+  S3PrefixListId:
+    Type: String
+    Default: pl-78a54011
+    Description: AWS-managed com.amazonaws.ap-northeast-2.s3 prefix list (gateway endpoint routes).
+
+Conditions:
+  UseDigest: !Not [!Equals [!Ref ImageDigest, ""]]
+  QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
+  ExcludeEc2: !Equals [!Ref ExcludeEc2Ranges, "true"]
+
+Resources:
+  # ── network: own VPC so DNS Firewall and routes apply to the sandbox only ──
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.77.0.0/24            # no AWS::EC2::VPCCidrBlock for IPv6 — tasks have no IPv6 path
+      EnableDnsSupport: true
+      EnableDnsHostnames: false
+      Tags: [{ Key: Name, Value: lavcca-sandbox }, { Key: Project, Value: lavcca }, { Key: Env, Value: dev }]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: lavcca-sandbox }]
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway }
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.0.0/25
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false        # the dispatcher asks for a public IP per task ($0.005/h while running, no NAT)
+      Tags: [{ Key: Name, Value: lavcca-sandbox-a }]
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: lavcca-sandbox }]
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: { RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway }
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref Subnet, RouteTableId: !Ref RouteTable }
+
+  # S3 stays inside AWS and only reaches our two buckets (+ the ECR layer bucket for image pulls).
+  # A bucket owned by someone else in this region cannot be reached from the task, even with other credentials.
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref RouteTable]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OwnBucketsOnly
+            Effect: Allow
+            Principal: "*"
+            Action: [s3:GetObject, s3:PutObject]
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${Principal}/*"
+              - !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${Principal}/*"
+          - Sid: EcrImageLayers
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::prod-${AWS::Region}-starport-layer-bucket/*"
+
+  # Two lists because a security-group rule that references a prefix list counts as MaxEntries rules (60 per group).
+  AwsRangesA:
+    Type: AWS::EC2::PrefixList
+    Properties: { PrefixListName: lavcca-sandbox-aws-a, AddressFamily: IPv4, MaxEntries: 50 }
+  AwsRangesB:
+    Type: AWS::EC2::PrefixList
+    Properties: { PrefixListName: lavcca-sandbox-aws-b, AddressFamily: IPv4, MaxEntries: 50 }
+
+  # No inbound. Egress TCP 443 only, only to AWS Seoul service ranges and the S3 gateway. No port 53 (DNS goes to the VPC resolver).
+  TaskSecurityGroupA:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: lavcca-sandbox-a
+      GroupDescription: Lavcca sandbox - no inbound, 443 to AWS ranges A and S3 gateway
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, DestinationPrefixListId: !Ref AwsRangesA, Description: AWS Seoul ranges A }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, DestinationPrefixListId: !Ref S3PrefixListId, Description: S3 gateway endpoint }
+  TaskSecurityGroupB:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: lavcca-sandbox-b
+      GroupDescription: Lavcca sandbox - no inbound, 443 to AWS ranges B
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, DestinationPrefixListId: !Ref AwsRangesB, Description: AWS Seoul ranges B }
+
+  # ── DNS Firewall: only these names resolve; every other query gets NXDOMAIN and is never forwarded (no DNS tunnelling) ──
+  AllowedDomains:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Properties:
+      Name: lavcca-sandbox-allow
+      Domains:
+        - !Sub "api.ecr.${AWS::Region}.amazonaws.com"
+        - !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com"
+        - !Sub "prod-${AWS::Region}-starport-layer-bucket.s3.${AWS::Region}.amazonaws.com"
+        - !Sub "s3.${AWS::Region}.amazonaws.com"
+        - !Sub "${UploadBucket}.s3.${AWS::Region}.amazonaws.com"
+        - !Sub "${OutputBucket}.s3.${AWS::Region}.amazonaws.com"
+        - !Sub "logs.${AWS::Region}.amazonaws.com"
+        - !Select [2, !Split ["/", !GetAtt ProxyUrl.FunctionUrl]]   # <id>.lambda-url.<region>.on.aws
+  AllDomains:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Properties: { Name: lavcca-sandbox-all, Domains: ["*"] }
+  DnsRules:
+    Type: AWS::Route53Resolver::FirewallRuleGroup
+    Properties:
+      Name: lavcca-sandbox
+      FirewallRules:
+        - { FirewallDomainListId: !Ref AllowedDomains, Priority: 100, Action: ALLOW }
+        - { FirewallDomainListId: !Ref AllDomains, Priority: 200, Action: BLOCK, BlockResponse: NXDOMAIN }
+  DnsRulesAssociation:
+    Type: AWS::Route53Resolver::FirewallRuleGroupAssociation
+    Properties:
+      Name: lavcca-sandbox
+      FirewallRuleGroupId: !Ref DnsRules
+      VpcId: !Ref Vpc
+      Priority: 101
+      MutationProtection: ENABLED
+
+  # ── prefix-list updater (custom resource on create/update + AmazonIpSpaceChanged in us-east-1) ──
+  IpRangesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-sandbox-ip-ranges, RetentionInDays: 14 }
+  IpRangesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxIpRangesRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: sandbox-ip-ranges
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Describe
+                Effect: Allow
+                Action: ec2:DescribeManagedPrefixLists
+                Resource: "*"
+              - Sid: OnlyOurLists
+                Effect: Allow
+                Action: [ec2:GetManagedPrefixListEntries, ec2:ModifyManagedPrefixList]
+                Resource: [!GetAtt AwsRangesA.Arn, !GetAtt AwsRangesB.Arn]
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt IpRangesLogGroup.Arn
+  IpRangesFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: IpRangesLogGroup
+    Properties:
+      FunctionName: lavcca-sandbox-ip-ranges
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: ip_ranges_updater.handler
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt IpRangesRole.Arn
+      MemorySize: 256
+      Timeout: 120
+      ReservedConcurrentExecutions: 1   # one writer per list version
+      Environment:
+        Variables:
+          PREFIX_LIST_IDS: !Join [",", [!Ref AwsRangesA, !Ref AwsRangesB]]
+          PREFIX_LIST_MAX: "50"
+          REGION: !Ref AWS::Region
+          SERVICE: AMAZON
+          EXCLUDE_SERVICES: !If [ExcludeEc2, EC2, ""]
+  IpRangesSync:
+    Type: Custom::SandboxIpRanges
+    Properties:
+      ServiceToken: !GetAtt IpRangesFunction.Arn
+      ExcludeEc2: !Ref ExcludeEc2Ranges   # changing it re-syncs
+  IpSpaceChanged:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Region: us-east-1
+      TopicArn: arn:aws:sns:us-east-1:806199016981:AmazonIpSpaceChanged
+      Protocol: lambda
+      Endpoint: !GetAtt IpRangesFunction.Arn
+  IpSpaceChangedPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref IpRangesFunction
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: arn:aws:sns:us-east-1:806199016981:AmazonIpSpaceChanged
+
+  # ── task: own repo, cluster, logs, roles ──
+  Repository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RepositoryName: lavcca-sandbox-worker
+      ImageTagMutability: IMMUTABLE
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EncryptionConfiguration: { EncryptionType: AES256 }
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [
+            {"rulePriority": 1, "description": "untagged after 1 day",
+             "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1},
+             "action": {"type": "expire"}},
+            {"rulePriority": 2, "description": "keep the 3 newest images",
+             "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 3},
+             "action": {"type": "expire"}}
+          ]}
+      Tags: [{ Key: Project, Value: lavcca }, { Key: Env, Value: dev }]
+  TaskLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /lavcca/dev/sandbox-worker, RetentionInDays: 14 }
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: lavcca-sandbox
+      CapacityProviders: [FARGATE]
+      ClusterSettings: [{ Name: containerInsights, Value: disabled }]
+      Tags: [{ Key: Project, Value: lavcca }, { Key: Env, Value: dev }]
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxExecutionRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*" }
+      Policies:
+        - PolicyName: sandbox-execution   # no secrets: the task definition has none
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Sid: EcrAuth, Effect: Allow, Action: ecr:GetAuthorizationToken, Resource: "*" }
+              - Sid: PullSandboxImage
+                Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !GetAtt Repository.Arn
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${TaskLogGroup}:*"
+
+  # What code inside the sandbox can do with its credentials: read its member's uploads, write its member's output,
+  # call the Proxy URL. The Deny keeps it that way even if someone attaches a broader policy later.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxTaskRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*" }
+      Policies:
+        - PolicyName: sandbox-task
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOwnUploads
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${Principal}/*"
+              - Sid: WriteOwnOutput
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${Principal}/*"
+              - Sid: CallProxyUrl
+                Effect: Allow
+                Action: lambda:InvokeFunctionUrl
+                Resource: !GetAtt ProxyFunction.Arn
+                Condition: { StringEquals: { "lambda:FunctionUrlAuthType": AWS_IAM } }
+              - Sid: CallProxyOnlyViaUrl   # function URLs created after 2025-10 need both actions
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ProxyFunction.Arn
+                Condition: { Bool: { "lambda:InvokedViaFunctionUrl": "true" } }
+              - Sid: DenyEverythingElse
+                Effect: Deny
+                NotAction: [s3:GetObject, s3:PutObject, lambda:InvokeFunctionUrl, lambda:InvokeFunction]
+                Resource: "*"
+              - Sid: DenyOtherObjects
+                Effect: Deny
+                Action: [s3:GetObject, s3:PutObject]
+                NotResource:
+                  - !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${Principal}/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${Principal}/*"
+              - Sid: DenyOtherFunctions
+                Effect: Deny
+                Action: [lambda:InvokeFunctionUrl, lambda:InvokeFunction]
+                NotResource: !GetAtt ProxyFunction.Arn
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: lavcca-sandbox-worker
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref TaskCpu
+      Memory: !Ref TaskMemory
+      RuntimePlatform: { CpuArchitecture: X86_64, OperatingSystemFamily: LINUX }
+      EphemeralStorage: { SizeInGiB: 40 }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: signer   # same image, other entrypoint; the job token arrives only here (dispatcher containerOverride)
+          Image: !If [UseDigest, !Sub "${Repository.RepositoryUri}@${ImageDigest}", !Sub "${Repository.RepositoryUri}:${ImageTag}"]
+          EntryPoint: [python, sandbox_signer.py]
+          Essential: false
+          Environment:
+            - { Name: LLM_PROXY_URL, Value: !GetAtt ProxyUrl.FunctionUrl }
+            - { Name: SIGNER_PORT, Value: "8787" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref TaskLogGroup, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: signer }
+        - Name: worker
+          Image: !If [UseDigest, !Sub "${Repository.RepositoryUri}@${ImageDigest}", !Sub "${Repository.RepositoryUri}:${ImageTag}"]
+          Essential: true
+          StopTimeout: 120
+          DependsOn: [{ ContainerName: signer, Condition: START }]
+          # No secrets. Keys below are dummies: the signer drops them; Gemini and jobs writes go through the Proxy.
+          Environment:
+            - { Name: MVP_LOGGING, Value: "1" }
+            - { Name: WORKER_TIMEOUT_SEC, Value: "3600" }
+            - { Name: USE_LEARNED_DB, Value: "false" }
+            - { Name: LEARN_TO_DB, Value: "false" }
+            - { Name: GOOGLE_GEMINI_BASE_URL, Value: "http://127.0.0.1:8787" }   # google-genai SDK reads it (P3-2 e2e)
+            - { Name: GEMINI_API_KEY, Value: sandbox-dummy }
+            - { Name: SUPABASE_URL, Value: "http://127.0.0.1:8787" }             # worker.JobStatus → signer → Proxy → 0012 job_update
+            - { Name: SUPABASE_SERVICE_ROLE_KEY, Value: sandbox-dummy }
+            - { Name: USE_REKOGNITION, Value: "false" }
+            - { Name: MUSIC_ENABLED, Value: "false" }
+            - { Name: SPREAD_SIGNALS_ENABLED, Value: "0" }
+            - { Name: TREND_MODE, Value: "off" }
+            - { Name: YANDEX_PUBLIC_UPLOAD_ENABLED, Value: "false" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref TaskLogGroup, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: worker }
+      Tags: [{ Key: Project, Value: lavcca }, { Key: Env, Value: dev }]
+
+  # ── job token key: generated here, nobody sees it; dispatcher mints, Proxy verifies ──
+  JobTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: lavcca/dev/sandbox-job-token
+      Description: HMAC key for sandbox job tokens (jobtoken.py). Generated by CloudFormation.
+      GenerateSecretString:
+        SecretStringTemplate: "{}"
+        GenerateStringKey: job_token_key
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  # ── LLM Proxy ──
+  ProxyLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-dev-llm-proxy, RetentionInDays: 14 }
+  ProxyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaLlmProxyRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: llm-proxy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: OwnSecrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!Ref ProxySecretArn, !Ref JobTokenSecret]
+              - Sid: CheckCallerTask
+                Effect: Allow
+                Action: ecs:DescribeTasks
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/lavcca-sandbox/*"
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ProxyLogGroup.Arn
+  ProxyFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ProxyLogGroup
+    Properties:
+      FunctionName: lavcca-dev-llm-proxy
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: llm_proxy.handler
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref ProxyCodeKey }
+      Role: !GetAtt ProxyRole.Arn
+      MemorySize: 256
+      Timeout: 900                         # signer timeout is 900 s too: a lost response is never a silent second call
+      ReservedConcurrentExecutions: 4      # = per-job in-flight limit (0012); also caps DB connections (role limit 8)
+      Environment:
+        Variables:
+          LLM_PROXY_SECRET_ARN: !Ref ProxySecretArn
+          JOB_TOKEN_SECRET_ARN: !Ref JobTokenSecret
+          SANDBOX_TASK_ROLE_NAME: LavccaSandboxTaskRole
+          SANDBOX_CLUSTER: lavcca-sandbox
+          SANDBOX_TASK_FAMILY: lavcca-sandbox-worker
+          LLM_PRICES_PER_1M: !Ref LlmPricesPer1M
+          LLM_MAX_OUTPUT_TOKENS: !Ref LlmMaxOutputTokens
+          LLM_OUTPUT_RESERVE_FACTOR: !Ref LlmOutputReserveFactor
+          COUNT_TOKENS_PER_MIN: !Ref CountTokensPerMin
+          OUTPUT_BUCKET: !Ref OutputBucket
+          SANDBOX_OUTPUT_PREFIX: !Sub "sandbox-output/${Principal}/"
+  ProxyUrl:
+    Type: AWS::Lambda::Url
+    Properties: { TargetFunctionArn: !GetAtt ProxyFunction.Arn, AuthType: AWS_IAM, InvokeMode: BUFFERED }
+  # No resource policy: same-account callers need both actions in their identity policy, which only TaskRole has (plus admins,
+  # who still fail checks 1-4 in llm_proxy.py: caller ARN = TaskRole/<task id>, DescribeTasks, job token, DB).
+
+  # ── queue + sandbox dispatcher / task-stopped / reconciler (same code, LANE=sandbox) ──
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties: { QueueName: lavcca-sandbox-jobs-dlq, MessageRetentionPeriod: 1209600, SqsManagedSseEnabled: true }
+  JobsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: lavcca-sandbox-jobs
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy: { deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn, maxReceiveCount: !Ref MaxReceives }
+
+  DispatcherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-sandbox-dispatcher, RetentionInDays: 14 }
+  TaskStoppedLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-sandbox-task-stopped, RetentionInDays: 14 }
+  ReconcilerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-sandbox-reconciler, RetentionInDays: 14 }
+
+  DispatcherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxDispatcherRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: sandbox-dispatcher
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RunSandboxTask
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/lavcca-sandbox-worker:*"
+                Condition: { ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn } }
+              - Sid: TagOnRun
+                Effect: Allow
+                Action: ecs:TagResource
+                Resource: "*"
+                Condition: { StringEquals: { "ecs:CreateAction": RunTask } }
+              - Sid: CountRunning
+                Effect: Allow
+                Action: ecs:ListTasks
+                Resource: "*"
+                Condition: { ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn } }
+              - Sid: PassSandboxRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
+                Condition: { StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com } }
+              - Sid: JobQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, sqs:SendMessage]
+                Resource: !GetAtt JobsQueue.Arn
+              - Sid: Secrets   # service_role (jobs claim, 0011/0012 RPCs) + token key to mint; not the Proxy secret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!Ref LambdaSecretArn, !Ref JobTokenSecret]
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt DispatcherLogGroup.Arn
+  TaskStoppedRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxTaskStoppedRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: sandbox-task-stopped
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Sid: SupabaseKeys, Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref LambdaSecretArn }
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt TaskStoppedLogGroup.Arn
+  ReconcilerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxReconcilerRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: sandbox-reconciler
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: FindJobTasks
+                Effect: Allow
+                Action: ecs:ListTasks
+                Resource: "*"
+                Condition: { ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn } }
+              - Sid: StopOverdueTasks
+                Effect: Allow
+                Action: ecs:StopTask
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/lavcca-sandbox/*"
+              - { Sid: Requeue, Effect: Allow, Action: sqs:SendMessage, Resource: !GetAtt JobsQueue.Arn }
+              - { Sid: SupabaseKeys, Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref LambdaSecretArn }
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ReconcilerLogGroup.Arn
+
+  DispatcherFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: DispatcherLogGroup
+    Properties:
+      FunctionName: lavcca-sandbox-dispatcher
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.dispatch
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt DispatcherRole.Arn
+      MemorySize: 256
+      Timeout: 30
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          LANE: sandbox
+          CLUSTER: lavcca-sandbox
+          TASK_DEFINITION: lavcca-sandbox-worker
+          SIGNER_CONTAINER_NAME: signer
+          SUBNETS: !Ref Subnet
+          SECURITY_GROUPS: !Join [",", [!Ref TaskSecurityGroupA, !Ref TaskSecurityGroupB]]
+          ASSIGN_PUBLIC_IP: ENABLED
+          UPLOAD_BUCKET: !Ref UploadBucket
+          UPLOAD_PREFIX: !Sub "internal/${Principal}/"
+          OUTPUT_BUCKET: !Ref OutputBucket
+          OUTPUT_PREFIX: !Sub "sandbox-output/${Principal}/"
+          QUEUE_URL: !Ref JobsQueue
+          MAX_RUNNING: "1"
+          MAX_RECEIVES: !Ref MaxReceives
+          SUPABASE_SECRET_ARN: !Ref LambdaSecretArn
+          JOB_TOKEN_SECRET_ARN: !Ref JobTokenSecret
+  DispatcherQueueMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt JobsQueue.Arn
+      FunctionName: !Ref DispatcherFunction
+      Enabled: !If [QueueMappingOn, true, false]
+      BatchSize: 1
+      FunctionResponseTypes: [ReportBatchItemFailures]
+
+  TaskStoppedFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: TaskStoppedLogGroup
+    Properties:
+      FunctionName: lavcca-sandbox-task-stopped
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.task_stopped
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt TaskStoppedRole.Arn
+      MemorySize: 128
+      Timeout: 15
+      Environment:
+        Variables: { LANE: sandbox, SUPABASE_SECRET_ARN: !Ref LambdaSecretArn }
+  TaskStoppedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lavcca-sandbox-task-stopped
+      EventPattern:
+        source: [aws.ecs]
+        detail-type: [ECS Task State Change]
+        detail: { lastStatus: [STOPPED], clusterArn: [!GetAtt Cluster.Arn] }
+      Targets: [{ Id: task-stopped, Arn: !GetAtt TaskStoppedFunction.Arn }]
+  TaskStoppedInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TaskStoppedFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt TaskStoppedRule.Arn
+
+  ReconcilerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ReconcilerLogGroup
+    Properties:
+      FunctionName: lavcca-sandbox-reconciler
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.reconcile
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt ReconcilerRole.Arn
+      MemorySize: 128
+      Timeout: 60
+      Environment:
+        Variables:
+          LANE: sandbox
+          CLUSTER: lavcca-sandbox
+          QUEUE_URL: !Ref JobsQueue
+          CLAIM_GRACE_SEC: "600"
+          RUNNING_MAX_SEC: "4200"
+          QUEUED_MAX_SEC: "21600"
+          SUPABASE_SECRET_ARN: !Ref LambdaSecretArn
+  ReconcileSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lavcca-sandbox-reconcile
+      ScheduleExpression: rate(10 minutes)
+      Targets: [{ Id: reconciler, Arn: !GetAtt ReconcilerFunction.Arn }]
+  ReconcileInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReconcilerFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReconcileSchedule.Arn
+
+Outputs:
+  SandboxQueueUrl:
+    Description: lavcca-api-dev parameter SandboxQueueUrl.
+    Value: !Ref JobsQueue
+  SandboxQueueArn:
+    Description: lavcca-api-dev parameter SandboxQueueArn.
+    Value: !GetAtt JobsQueue.Arn
+  RepositoryUri:
+    Value: !GetAtt Repository.RepositoryUri
+  ProxyUrl:
+    Value: !GetAtt ProxyUrl.FunctionUrl
+  PrefixLists:
+    Value: !Join [",", [!Ref AwsRangesA, !Ref AwsRangesB]]
+  VpcId:
+    Value: !Ref Vpc
