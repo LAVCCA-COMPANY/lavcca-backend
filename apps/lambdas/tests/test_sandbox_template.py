@@ -90,3 +90,4 @@ def test_task_role_denies_everything_else():
     allowed = {a for s in st.values() if s["Effect"] == "Allow" for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
     assert allowed == set(st["DenyEverythingElse"]["NotAction"])
     assert "ProxyUrl" not in str(T.get("ProxyInvokePermission", ""))   # 리소스 정책 없음(동일 계정 신원 정책만)
+
