@@ -56,8 +56,8 @@ cleanup d8
 # 멈춘 pending(15분 안): 다른 호출은 BUSY → 대기 상한 뒤 403 시간 초과, Gemini 0
 mkrun d8f_stuck 'dddddddd-0000-4000-8000-0000000000f1' >/dev/null
 check "멈춘 예약 0.7(기록 안 됨)" same "$(px "select public.lavcca_llm_gate('d8f_stuck','dddddddd-0000-4000-8000-0000000000f1','$(cid 901)','gemini-3.8-flash',0.7)->>'code'")" GRANTED
-R="$(SCEN=timeout pyrun d8f_stuck dddddddd-0000-4000-8000-0000000000f1 WAIT=4)"; echo "      $R"
-check "대기 상한 4초 → 403 LLM_BUDGET_WAIT_TIMEOUT, 유료 호출 0" jq_ok "$R" "list(d['codes'])==['403:LLM_BUDGET_WAIT_TIMEOUT'] and d['gemini_calls']==0 and d['sec']<=8"
+R="$(SCEN=timeout pyrun d8f_stuck dddddddd-0000-4000-8000-0000000000f1 WAIT=1 RETRY=1)"; echo "      $R"
+check "멈춘 예약: 서버 대기 1초 → 429 BUSY(retryDelay) × 엔진 8번 → 끝내 429, 유료 호출 0" jq_ok "$R" "list(d['codes'])==['429:LLM_BUDGET_BUSY'] and d['gemini_calls']==0 and d['sec']<=30"
 # 15분 넘은 pending 은 끝날 예약으로 보지 않는다 → 바로 EXCEEDED(무한 대기 없음)
 sql supabase_admin -c "alter table public.llm_calls disable trigger user" -c "update public.llm_calls set created_at = now() - interval '20 minutes' where job_id = 'd8f_stuck'" -c "alter table public.llm_calls enable trigger user" >/dev/null
 R="$(SCEN=timeout pyrun d8f_stuck dddddddd-0000-4000-8000-0000000000f1 WAIT=30)"; echo "      $R"
@@ -69,6 +69,29 @@ px "select public.lavcca_llm_gate('d8g_gone','dddddddd-0000-4000-8000-0000000000
 R="$(SCEN=settle pyrun d8g_gone dddddddd-0000-4000-8000-0000000000f2 WAIT=30)"; rm -f /tmp/d8_gone_d8g_gone; echo "      $R"
 check "대기 중 태스크 멈춤: 403 TASK_GONE, 유료 호출 0" jq_ok "$R" "list(d['codes'])==['403:TASK_GONE'] and d['gemini_calls']==0 and d['sec']<10"
 cleanup d8
+
+# 대기 중 작업 정산(취소·종료): 다음 재질의에서 live 확인이 실패 → 403, 유료 0
+mkrun d8h_cancel 'dddddddd-0000-4000-8000-0000000000f3' >/dev/null
+px "select public.lavcca_llm_gate('d8h_cancel','dddddddd-0000-4000-8000-0000000000f3','$(cid 903)','gemini-3.8-flash',0.7)" >/dev/null
+( SCEN=cancel pyrun d8h_cancel dddddddd-0000-4000-8000-0000000000f3 WAIT=15 > "$WORK/cancel.out" ) &
+sleep 3; svc "select public.lavcca_sandbox_settle('d8h_cancel','dddddddd-0000-4000-8000-0000000000f3',60,'{}'::jsonb)->>'code'" > "$WORK/settle.out"; wait
+R="$(cat "$WORK/cancel.out")"; echo "      정산=$(cat "$WORK/settle.out") $R"
+check "대기 중 작업 정산: 403(BUSY 아님)·유료 0·대기 상한 전에 끝남" jq_ok "$R" "all(k.startswith('403') for k in d['codes']) and d['gemini_calls']==0 and d['sec']<12"
+cleanup d8
+
+# 슬롯 고갈: 엔진 동시 6 + 상태 기록 스레드, Lambda 슬롯 4(지금)·6. 서버 대기 30초(긴 대기)와 3초(짧은 대기 + 429 retryDelay 1초)
+for cfg in "4 30" "4 3" "6 3"; do set -- $cfg
+  R="$(race d8s_$1_$2 slots SLOTS=$1 WAIT=$2 RETRY=1 GEN_SEC=2)"; echo "      슬롯 $1 서버대기 $2초: $R"; echo "$R" > "$WORK/slots_$1_$2"
+  check "  슬롯 $1·대기 $2: 상한 안" under_cap d8s_$1_$2
+  cleanup d8
+done
+check "짧은 대기(슬롯 4): LLM 12건 모두 200(엔진 재시도 안에서)" jq_ok "$(cat "$WORK/slots_4_3")" "d['codes']=={'200':12}"
+check "짧은 대기가 긴 대기보다 상태 기록 throttle 비율이 낮거나 같다(슬롯 4)" python3 -c "
+import json;a=json.load(open('$WORK/slots_4_30'))['writer'];b=json.load(open('$WORK/slots_4_3'))['writer']
+r=lambda w:w['throttled']/max(1,w['ok']+w['throttled']);print(round(r(a),2),round(r(b),2));exit(0 if r(b)<=r(a) else 1)"
+check "슬롯 6: LLM 12건 200, 상태 기록 throttle 비율 < 슬롯 4" python3 -c "
+import json;a=json.load(open('$WORK/slots_4_3'));b=json.load(open('$WORK/slots_6_3'))
+r=lambda w:w['throttled']/max(1,w['ok']+w['throttled']);print(round(r(a['writer']),2),round(r(b['writer']),2));exit(0 if b['codes']=={'200':12} and r(b['writer'])<r(a['writer']) else 1)"
 
 check "되돌리기(0012 본문)" sql postgres -1 < "$D14"
 check "되돌린 뒤 원래 0012_test PASS" test_pass tests/0012_test.sql supabase_admin

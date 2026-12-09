@@ -2,6 +2,7 @@
 P3-6 D8: Proxy 예약 대기 — 진행 중 예약 때문인 일시 부족(LLM_BUDGET_BUSY, 0014)은 기다렸다 다시, 실제 소진은 바로 403.
 가짜 DB·ECS·Gemini(test_llm_proxy 의 w). DB 쪽 의미(BUSY 판정·동시성·상한)는 infra/supabase/tests/run_isolated_0014.sh.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -72,12 +73,28 @@ def test_real_exhaustion_is_403_without_waiting(w, monkeypatch, clock):
     assert not clock and not w.gem.generated()
 
 
-def test_wait_is_bounded_then_403(w, monkeypatch, clock):
-    monkeypatch.setenv("LLM_BUDGET_WAIT_SEC", "30")
+def test_wait_is_bounded_then_429_with_retry_delay(w, monkeypatch, clock):
     _seq(w, monkeypatch, gate=(BUSY,))
     r = llm_proxy.handler(ev())
-    assert r["statusCode"] == 403 and "LLM_BUDGET_WAIT_TIMEOUT" in r["body"]   # 403: 엔진이 다시 시도하지 않는다
-    assert sum(clock) <= 30 and not w.gem.generated()
+    assert r["statusCode"] == 429 and "LLM_BUDGET_BUSY" in r["body"] and '"retryDelay": "30s"' in r["body"]
+    assert sum(clock) <= 20 and not w.gem.generated()             # 서버 대기 기본 20초, 유료 호출 없음
+    assert not [x for x in w.sb.rpcs if x[0] == "lavcca_llm_record"]   # 예약 없음 → 기록할 것도 없음
+
+
+def test_engine_parses_retry_delay(w, monkeypatch, clock):
+    """엔진(ai ca30843 _parse_429_error)의 정규식으로 retryDelay 를 읽을 수 있어야 한다."""
+    import re
+    _seq(w, monkeypatch, gate=(BUSY,))
+    body = llm_proxy.handler(ev())["body"]
+    m = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", str(json.loads(body)))
+    assert m and float(m.group(1)) == 30
+
+
+def test_authorize_and_gate_share_one_deadline(w, monkeypatch, clock):
+    monkeypatch.setenv("LLM_BUDGET_WAIT_SEC", "10")
+    _seq(w, monkeypatch, auth=(BUSY, BUSY, BUSY, LIVE), gate=(BUSY,))   # authorize 에서 7초 쓰고, gate 는 남은 3초만
+    r = llm_proxy.handler(ev())
+    assert r["statusCode"] == 429 and sum(clock) <= 10
 
 
 def test_wait_respects_lambda_remaining_time(w, monkeypatch, clock):
@@ -86,7 +103,7 @@ def test_wait_respects_lambda_remaining_time(w, monkeypatch, clock):
             return 125_000                                    # 남은 125초 − 120초 → 대기 상한 5초
     _seq(w, monkeypatch, gate=(BUSY,))
     r = llm_proxy.handler(ev(), Ctx())
-    assert r["statusCode"] == 403 and sum(clock) <= 5
+    assert r["statusCode"] == 429 and sum(clock) <= 5
 
 
 def test_stopped_task_stops_waiting_and_never_calls(w, monkeypatch, clock):
