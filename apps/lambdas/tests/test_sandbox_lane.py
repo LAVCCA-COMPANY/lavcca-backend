@@ -34,8 +34,17 @@ class LaneSupa(FakeSupa):
         return super().rpc(fn, args)
 
 
+ROLE_JIHU = "arn:aws:iam::111122223333:role/LavccaSandboxTaskRole"
+ROLE_PM = "arn:aws:iam::111122223333:role/LavccaSandboxTaskRolePm"
+SMSG = dict(MSG, input_key="internal/jihu/j1/a.mp4")   # sandbox 입력 = internal/<소유자>/<작업>/
+
+
 def _world(lane, jobs, monkeypatch, running=0):
     monkeypatch.setenv("LANE", lane)
+    if lane == "sandbox":
+        monkeypatch.setenv("UPLOAD_PREFIX", "internal/")
+        monkeypatch.setenv("OUTPUT_PREFIX", "sandbox-output/")
+        monkeypatch.setenv("SANDBOX_TASK_ROLES", f'{{"jihu": "{ROLE_JIHU}", "minkyu": "{ROLE_PM}"}}')
     ecs, sb = FakeECS(running=running), LaneSupa(jobs=jobs)
     dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb, "token_key": KEY}
     return ecs, sb
@@ -59,7 +68,7 @@ def test_sandbox_instance_never_claims_public_job(env, monkeypatch):
 
 def test_sandbox_token_only_in_signer(env, monkeypatch):
     ecs, sb = _world("sandbox", {"j1": _job("sandbox")}, monkeypatch)
-    assert dispatcher.dispatch(_sqs_event(MSG)) == {"batchItemFailures": []}
+    assert dispatcher.dispatch(_sqs_event(SMSG)) == {"batchItemFailures": []}
     worker, signer = ecs.runs[0]["overrides"]["containerOverrides"]
     assert worker["name"] == "worker" and "environment" not in worker
     assert signer["name"] == "signer" and [e["name"] for e in signer["environment"]] == ["LAVCCA_JOB_TOKEN"]
@@ -75,7 +84,7 @@ def test_public_run_has_no_signer(env, monkeypatch):
 
 def test_sandbox_refuses_copyright_message(env, monkeypatch):
     ecs, _ = _world("sandbox", {"j1": _job("sandbox")}, monkeypatch)
-    r = dispatcher.dispatch(_sqs_event(dict(MSG, include_copyright=True)))
+    r = dispatcher.dispatch(_sqs_event(dict(SMSG, include_copyright=True)))
     assert ecs.runs == [] and r["batchItemFailures"]
 
 
@@ -83,7 +92,7 @@ def test_running_count_per_lane(env, monkeypatch):
     jobs = {"j1": _job("sandbox"), "j9": _job("public", status="running", id="j9")}
     ecs, sb = _world("sandbox", jobs, monkeypatch)
     monkeypatch.setenv("MAX_RUNNING", "1")
-    dispatcher.dispatch(_sqs_event(MSG))   # 공용 running 1개는 sandbox 한도를 차지하지 않는다
+    dispatcher.dispatch(_sqs_event(SMSG))   # 공용 running 1개는 sandbox 한도를 차지하지 않는다
     assert len(ecs.runs) == 1 and all(p["lane"] == "eq.sandbox" for p in sb.counts)
 
 
