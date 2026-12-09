@@ -46,6 +46,7 @@ TASK_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([\w+=,.@-]{1,64})\Z")
 GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
+BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
 JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}
 WORKER_STATUSES = {"running", "ok", "partial", "failed", "retry_later"}
 STEP_FIELDS = {"job_id", "name", "sec", "maxrss_mb"}
@@ -280,6 +281,27 @@ def _remaining_sec(context) -> float:
     return ms / 1000
 
 
+def _until_budget(ctx: dict, call_id: str, context, check) -> tuple[dict, str | None]:
+    """check() 가 BUSY 면 기다렸다 다시(1·2·4·5…초, 상한 LLM_BUDGET_WAIT_SEC·남은 실행 시간 − 120초). 그 밖의 코드는 바로 돌려준다.
+    기다리는 동안 예약을 잡지 않는다(교착 없음, 거부된 gate 는 행을 남기지 않아 같은 call_id 로 다시 물어도 중복 아님).
+    매번 태스크가 아직 그 작업을 돌리는지 캐시 없이 다시 본다 — 멈춘 태스크 대신 유료 호출을 하지 않는다."""
+    end = time.time() + min(float(_env("LLM_BUDGET_WAIT_SEC", "300")), _remaining_sec(context) - 120)
+    delay = 1.0
+    while True:
+        r = check()
+        code = r.get("code") if isinstance(r, dict) else None
+        if code != BUDGET_BUSY:
+            return r, code
+        if time.time() + delay > end:
+            return r, "LLM_BUDGET_WAIT_TIMEOUT"
+        _log(job=ctx["job"], call=call_id, wait=code, sec=delay, pending_usd=r.get("pending_usd"))
+        time.sleep(delay)
+        delay = min(delay * 2, 5.0)
+        _owner_cache.pop(ctx["task"], None)
+        if task_owner(ctx["task"]) != (ctx["job"], ctx["attempt"]):
+            return r, "TASK_GONE"
+
+
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
     price = prices().get(model)
     if not price:
@@ -302,9 +324,9 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     out_reserve = gc["maxOutputTokens"] * float(_env("LLM_OUTPUT_RESERVE_FACTOR", "2"))
 
     # 0) 외부 호출 전 DB 확인(행 없음): 끝난 작업·중단·보류·포화·출력분 최소 비용 > 남은 몫이면 여기서 끝(countTokens 도 안 부름)
-    pre = db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True,
-                    min(PER_CALL_MAX_USD, _ceil6(_usd(out_reserve, price["out"]))))
-    pcode = pre.get("code") if isinstance(pre, dict) else None
+    min_usd = min(PER_CALL_MAX_USD, _ceil6(_usd(out_reserve, price["out"])))
+    pre, pcode = _until_budget(ctx, call_id, context,
+                               lambda: db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True, min_usd))
     if pcode != "LIVE":
         _log(job=ctx["job"], call=call_id, authorize=pcode)
         return _err(GATE_HTTP.get(pcode, 403), str(pcode))
@@ -332,8 +354,8 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(403, "CALL_TOO_EXPENSIVE")
 
     # 2) 원자적 통제(0012, 원장 잠금 안): halt·보류·소유권·묶인 예약·동시 4·LLM 상한·call_id 중복
-    g = db().call("lavcca_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd)
-    code = g.get("code") if isinstance(g, dict) else None
+    g, code = _until_budget(ctx, call_id, context,
+                            lambda: db().call("lavcca_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd))
     _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in)
     if code != "GRANTED":
         return _err(GATE_HTTP.get(code, 403), str(code))
