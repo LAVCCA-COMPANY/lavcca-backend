@@ -43,6 +43,9 @@ MAX_BODY = 6 * 1024 * 1024          # 함수 URL 요청 한도와 같다
 PER_CALL_MAX_USD = 1.0              # 0012 gate 의 max_usd 상한과 같다
 OWNER_CACHE_SEC = 300
 SECRET_TTL_SEC = 300                # 교체 뒤 최대 5분이면 모든 실행 환경이 새 값을 쓴다. 조회는 환경당 5분에 1번(동시성 4 → 시간당 최대 48회)
+SECRET_REREAD_SEC = 30              # DB 인증 실패로 다시 읽는 것은 환경당 30초에 1번까지(실패가 이어져도 조회 폭주 없음)
+USAGE_KEYS = ("promptTokenCount", "toolUsePromptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
+              "thoughtsTokenCount", "totalTokenCount")
 TASK_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([\w+=,.@-]{1,64})\Z")
 GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
@@ -192,8 +195,9 @@ class Db:
                     raise DbRejected(400, code) from e
                 if code == "42501":
                     raise DbRejected(403, code) from e
-                if code.startswith("28"):   # 인증 실패(비밀번호 교체 등): 시크릿을 다시 읽게 해 TTL 을 기다리지 않는다
-                    _clients.pop("secret", None)
+                hit = _clients.get("secret")
+                if code.startswith("28") and hit and time.time() - (hit[0] - SECRET_TTL_SEC) >= SECRET_REREAD_SEC:
+                    _clients.pop("secret", None)   # 인증 실패(비밀번호 교체 등): TTL 을 기다리지 않고 다시 읽는다
                 self._drop()
                 raise Unavailable(f"db {code or type(e).__name__}") from e
             except (pgx.InterfaceError, OSError) as e:
@@ -324,10 +328,10 @@ def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
 
 
 # ── Gemini ───────────────────────────────────────────────────────
-def _gemini(model: str, method: str, body: dict, timeout: float) -> tuple[int, bytes]:
+def _gemini(model: str, method: str, body: dict, timeout: float, key: str) -> tuple[int, bytes]:
     url = f"{_env('GEMINI_BASE', 'https://generativelanguage.googleapis.com')}/v1beta/models/{model}:{method}"
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"content-type": "application/json", "x-goog-api-key": _secret()["gemini_api_key"]})
+                                 headers={"content-type": "application/json", "x-goog-api-key": key})
     try:
         with _open(req, timeout=timeout) as r:
             return r.status, r.read()
@@ -391,11 +395,12 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(429, "COUNT_TOKENS_RATE")
     _count_calls[ctx["job"]] = recent + [now]
 
-    # 1) 입력 토큰(countTokens) → 최악 비용
+    # 1) 입력 토큰(countTokens) → 최악 비용. 키는 예약 전에 한 번 읽는다(예약 뒤 시크릿 오류로 호출 없는 예약이 남지 않게)
+    key = _secret()["gemini_api_key"]
     ct = {"generateContentRequest": {"model": f"models/{model}",
                                      **{k: req[k] for k in ("contents", "systemInstruction", "tools", "toolConfig") if k in req}}}
     try:
-        st, raw = _gemini(model, "countTokens", ct, timeout=30)
+        st, raw = _gemini(model, "countTokens", ct, timeout=30, key=key)
         d = json.loads(raw) if st == 200 else None
         n_in = d.get("totalTokens") if isinstance(d, dict) else None
     except (OSError, ValueError):
@@ -415,39 +420,55 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(GATE_HTTP.get(code, 403), str(code))
 
     # 3) 호출 1회(재시도 없음) → 4) 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)
-    status, cost, usage, out, think = "failed", None, {}, None, None
+    status, cost, usage = "failed", None, {}
     try:
-        st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)))
+        st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)), key=key)
+    except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
+        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__)
+        st, out = None, _err(504, "UPSTREAM_ERROR")
+    if st is not None:
+        # 받은 응답은 그대로 돌려준다: 본문·메타데이터가 이상해도 504 로 바꾸면 엔진이 재시도해 과금이 겹친다 → 기록만 failed(최악값)
+        out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
         if st == 200:
-            d = json.loads(raw)
-            um = (d.get("usageMetadata") if isinstance(d, dict) else None) or {}
-            usage, think = _usage(um)
-            if um:
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                d = None
+            usage = _usage(d.get("usageMetadata") if isinstance(d, dict) else None) or {}
+            if usage:
                 status, cost = "done", round(_usd(usage["in"], price["in"]) + _usd(usage["out"], price["out"]), 6)
         else:
             status, cost = "done", 0.0      # Google 이 오류로 답한 호출은 과금되지 않는다
-        out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
-    except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
-        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__)
-        out = _err(504, "UPSTREAM_ERROR")
     try:
-        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **({"thinking": think} if think is not None else {})})
+        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
-             over_max=(rec or {}).get("over_max"), **usage)
+             over_max=(rec or {}).get("over_max"), **{k: usage[k] for k in ("in", "out") if k in usage})
     except (Unavailable, DbRejected) as e:
         _log(job=ctx["job"], call=call_id, record="FAILED", err=str(e)[:80])
     return out
 
 
-def _usage(um: dict) -> tuple[dict, int]:
-    """과금 토큰: 입력 = prompt(+tool-use prompt), 출력 = candidates + thoughts(thinking 은 출력 단가로 과금).
-    thinking 은 한 번만 센다: totalTokenCount 가 있고 candidates 가 이미 thoughts 를 포함하면(합이 total 을 넘으면) 더하지 않는다."""
-    n = {k: int(um.get(k) or 0) for k in ("promptTokenCount", "toolUsePromptTokenCount", "candidatesTokenCount",
-                                          "thoughtsTokenCount", "totalTokenCount")}
-    pin, cand, think, total = (n["promptTokenCount"] + n["toolUsePromptTokenCount"], n["candidatesTokenCount"],
-                               n["thoughtsTokenCount"], n["totalTokenCount"])
-    out = cand if total and pin + cand + think > total else cand + think
-    return {"in": pin, "out": out}, think
+def _usage(um) -> dict | None:
+    """과금 토큰(공식 UsageMetadata 계약: total = prompt + toolUsePrompt + thoughts + candidates, cached ⊂ prompt).
+    입력 = prompt + toolUsePrompt(cached 도 입력 단가로 — 보수적), 출력 = candidates + thoughts(thinking 은 출력 단가, 한 번만).
+    없거나, 값이 0 이상 정수가 아니면 None → 기록은 failed(최악값). total 은 과금에 쓰지 않고 합과 다를 때만 남긴다."""
+    if not isinstance(um, dict) or not um:
+        return None
+    n = {}
+    for k in USAGE_KEYS:
+        v = um.get(k)
+        if v is None:
+            v = 0
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+        n[k] = v
+    u = {"in": n["promptTokenCount"] + n["toolUsePromptTokenCount"],
+         "out": n["candidatesTokenCount"] + n["thoughtsTokenCount"], "thinking": n["thoughtsTokenCount"]}
+    if n["cachedContentTokenCount"]:
+        u["cached"] = n["cachedContentTokenCount"]
+    if n["totalTokenCount"] and n["totalTokenCount"] != u["in"] + u["out"]:
+        u["total"] = n["totalTokenCount"]
+    return u
 
 
 # ── 워커 상태 기록(service_role 대신). 같은 검사를 DB 함수가 다시 한다(권위는 DB) ─────
