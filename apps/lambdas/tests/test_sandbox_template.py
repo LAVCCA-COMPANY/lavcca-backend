@@ -91,3 +91,12 @@ def test_task_role_denies_everything_else():
     assert allowed == set(st["DenyEverythingElse"]["NotAction"])
     assert "ProxyUrl" not in str(T.get("ProxyInvokePermission", ""))   # 리소스 정책 없음(동일 계정 신원 정책만)
 
+
+
+def test_worker_waits_for_healthy_signer():
+    """P3-6 D5: signer health check(/healthz) + worker dependsOn HEALTHY."""
+    c = {x["Name"]: x for x in T["TaskDefinition"]["Properties"]["ContainerDefinitions"]}
+    hc = c["signer"]["HealthCheck"]
+    assert "http://127.0.0.1:8787/healthz" in " ".join(hc["Command"]) and hc["Command"][0] == "CMD"
+    assert c["worker"]["DependsOn"] == [{"ContainerName": "signer", "Condition": "HEALTHY"}]
+    assert c["signer"]["Essential"] is False and c["worker"]["Essential"] is True

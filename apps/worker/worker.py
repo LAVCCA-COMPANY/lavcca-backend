@@ -74,6 +74,12 @@ JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
 FINAL_WRITE_TRIES = 3
+# 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·429·502·503·504 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
+#   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
+START_WRITE_TRIES = 4
+TRANSIENT_HTTP = frozenset({429, 502, 503, 504})
+# Sandbox signer(같은 태스크의 127.0.0.1 사이드카) 준비 대기 상한(P3-6 D5). 넘으면 분석하지 않고 끝낸다.
+SIGNER_WAIT_SEC = int(os.getenv("SIGNER_WAIT_SEC", "60"))
 EXIT_RETRY_LATER = 75   # sysexits EX_TEMPFAIL
 EXIT_HARD_TIMEOUT = 124  # timeout(1) 관례
 HARD_GRACE_SEC = 300     # 제한 시간 뒤 정리·업로드에 주는 여유
@@ -232,6 +238,7 @@ class JobStatus:
         self.key = key
         self.session = session
         self.errors = 0
+        self.last_http = None   # 마지막 호출의 HTTP 코드. None = 예외(연결 실패·시간 초과) 또는 꺼짐
 
     @classmethod
     def from_env(cls):
@@ -267,8 +274,10 @@ class JobStatus:
             r = self.session.request(
                 method, f"{self.url}/rest/v1/{path}", json=body, timeout=10, headers=headers)
         except Exception as e:
+            self.last_http = None
             self._fail(method, path, type(e).__name__)   # 예외 문자열은 요청 정보를 담을 수 있어 이름만
             return None
+        self.last_http = r.status_code
         if r.status_code >= 300:
             self._fail(method, path, f"HTTP {r.status_code} {r.text[:200]}")
             return None
@@ -291,6 +300,16 @@ class JobStatus:
             self._fail("PATCH", path, "갱신 행 수 확인 불가")
             return False
         return n == 1
+
+    def update_retrying(self, job_id: str, attempt_id: str, **fields):
+        """update 와 같다. 다만 일시 오류(예외·TRANSIENT_HTTP)면 START_WRITE_TRIES 번까지 1·2·4초 뒤 다시 시도."""
+        for i in range(START_WRITE_TRIES):
+            if i:
+                time.sleep(2 ** (i - 1))
+            r = self.update(job_id, attempt_id=attempt_id, **fields)
+            if r is not None or (self.last_http is not None and self.last_http not in TRANSIENT_HTTP):
+                return r
+        return None
 
     def add_steps(self, job_id: str, steps: list):
         if steps:
@@ -646,6 +665,28 @@ def main(argv=None) -> int:
         deadline.disarm()
 
 
+def wait_for_signer(url: str, limit_sec: int = SIGNER_WAIT_SEC, opener=None, sleep=time.sleep, clock=time.monotonic) -> bool:
+    """상태 기록 주소가 같은 태스크의 signer(127.0.0.1·localhost)면 GET /healthz 가 200 일 때까지 기다린다(1초 간격, 상한).
+    다른 주소(공용 lane 의 Supabase)는 기다리지 않는다."""
+    import urllib.parse
+    import urllib.request
+    u = urllib.parse.urlsplit(url or "")
+    if u.hostname not in ("127.0.0.1", "localhost"):
+        return True
+    opener = opener or urllib.request.urlopen
+    end = clock() + limit_sec
+    while True:
+        try:
+            with opener(f"{u.scheme}://{u.netloc}/healthz", timeout=2) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+        if clock() >= end:
+            return False
+        sleep(1)
+
+
 def _main(args, deadline: Deadline) -> int:
     status = JobStatus.from_env()
     if not status.enabled:
@@ -654,9 +695,12 @@ def _main(args, deadline: Deadline) -> int:
         if not status.enabled or not args.attempt_id:
             print("⚠️ ECS 실행에 Supabase 상태 기록과 --attempt-id 가 필요함 — 실행 거부")
             return 1
+    if args.attempt_id and status.enabled and not wait_for_signer(status.url):
+        print(f"⚠️ signer 가 {SIGNER_WAIT_SEC}초 안에 준비되지 않음 — 분석하지 않음")
+        return 1
     if not args.attempt_id:
         status.update(args.job_id, status="running")   # 로컬 수동 실행(시도 없음): 예전처럼 조건 없이
-    elif not status.update(args.job_id, attempt_id=args.attempt_id, status="running"):
+    elif not status.update_retrying(args.job_id, args.attempt_id, status="running"):
         print("⚠️ 이 시도가 현재 시도가 아님(또는 기록 실패) — 분석하지 않음")
         return 1
 
@@ -676,7 +720,7 @@ def _main(args, deadline: Deadline) -> int:
         path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 밀려난 시도는 올리지 않는다(비용). 이 확인과 업로드 사이에 밀려나도 시도별 폴더라 현재 결과는 그대로다
-    if args.attempt_id and not status.update(args.job_id, attempt_id=args.attempt_id, status="running"):
+    if args.attempt_id and not status.update_retrying(args.job_id, args.attempt_id, status="running"):
         print("⚠️ 업로드 전: 이 시도가 현재 시도가 아님(또는 기록 실패) — 업로드 생략")
         return 1
     status.add_steps(args.job_id, result["steps"])
