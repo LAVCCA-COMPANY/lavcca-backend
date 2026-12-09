@@ -19,3 +19,8 @@ sqlalchemy==2.1.6
 structlog==26.1.0
 boto3==1.43.119
 httpx==0.28.1
+
+# Sandbox·공용 CloudFormation 템플릿 테스트(apps/lambdas/tests/test_sandbox_template.py 등)가 읽는다 — 없으면 통째로 skip 되던 공백(P3-6)
+pyyaml==6.0.3
+# LLM Proxy DB 클라이언트 테스트(test_llm_proxy.py::test_db_call_typed_sql_and_errors) — Proxy 패키지(apps/lambdas/requirements-proxy.txt)와 같은 버전
+pg8000==1.31.8
