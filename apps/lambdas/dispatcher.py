@@ -51,12 +51,16 @@ Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sa
 """
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import jobmsg
 import jobtoken
 from jobmsg import ATTEMPT_ID_RE, JOB_ID_RE
+
+PRINCIPAL_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}\Z")   # internal_principals.principal_id 와 같은 규칙
+ROLE_ARN_RE = re.compile(r"^arn:aws:iam::\d{12}:role/LavccaSandboxTaskRole[A-Za-z0-9]{0,32}\Z")   # sandbox 태스크 역할만
 from supa import Supabase, config as supa_config
 
 class LaunchUnknown(RuntimeError):
@@ -91,9 +95,33 @@ def supabase():
     return _clients["supa"]
 
 
-def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str, genre: str | None = None) -> list:
+def sandbox_roles() -> dict:
+    """SANDBOX_TASK_ROLES = {"<principal>": "<태스크 역할 ARN>"}(템플릿이 넣는다). 등록된 principal 만 sandbox 를 돌린다.
+    역할은 작업 행의 owner_principal(서버가 인증해 기록)로만 고른다 — 메시지·클라이언트 값으로 고르지 않는다."""
+    try:
+        roles = json.loads(_env("SANDBOX_TASK_ROLES", "{}"))
+    except ValueError:
+        return {}
+    return {p: a for p, a in roles.items() if isinstance(p, str) and PRINCIPAL_RE.match(p)
+            and isinstance(a, str) and ROLE_ARN_RE.match(a)} if isinstance(roles, dict) else {}
+
+
+def parse_sandbox(body: str) -> tuple[dict, str]:
+    """입력 키 internal/<principal>/<job>/... 를 등록된 principal 접두어로만 받는다. 어느 것도 아니면 InvalidMessage."""
+    err = jobmsg.InvalidMessage("등록된 sandbox principal 없음")
+    for p in sandbox_roles():
+        try:
+            return jobmsg.parse(body, f"{_env('UPLOAD_PREFIX', 'internal/')}{p}/"), p
+        except jobmsg.InvalidMessage as e:
+            err = e
+    raise err
+
+
+def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str, genre: str | None = None,
+                   principal: str | None = None) -> list:
     """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/attempts/{attempt_id}/(시도마다 따로 — 늦은 업로드가 서로 덮지 않는다)."""
-    output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/attempts/{attempt_id}/"
+    owner = f"{principal}/" if principal else ""   # sandbox: sandbox-output/<owner>/ (태스크 역할이 그 접두어만 쓸 수 있다)
+    output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{owner}{job_id}/attempts/{attempt_id}/"
     cmd = ["--job-id", job_id,
            "--input", f"s3://{_env('UPLOAD_BUCKET')}/{input_key}",
            "--output-dir", f"/tmp/out/{job_id}",
@@ -124,8 +152,10 @@ def running_count() -> int:
 
 def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
     job_id, key = msg["job_id"], msg["input_key"]
+    sandbox = lane() == "sandbox"
+    owner = f"{principal}/" if sandbox and principal else ""
     if (not JOB_ID_RE.match(job_id) or not ATTEMPT_ID_RE.match(attempt_id)
-            or not key.startswith(f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/")):
+            or not key.startswith(f"{_env('UPLOAD_PREFIX', 'uploads/')}{owner}{job_id}/")):
         raise ValueError(f"잘못된 메시지: {msg}")
     provider = _env("CAPACITY_PROVIDER", "")
     if provider not in ("", "FARGATE", "FARGATE_SPOT"):
@@ -133,7 +163,8 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
     # 둘 중 하나만: 용량 공급자 전략을 주면 launchType 은 빼야 한다(ECS 규칙)
     signer = []
     if lane() == "sandbox":   # 작업 토큰은 signer 컨테이너에만(워커·엔진 환경에는 없음). 저작권 검사는 sandbox 에서 늘 끔
-        if not principal or msg.get("include_copyright"):
+        role = sandbox_roles().get(principal or "")
+        if not role or msg.get("include_copyright"):   # 등록 안 된 소유자 = 기본 거부
             raise ValueError(f"sandbox 메시지 오류: {job_id}")
         signer = [{"name": _env("SIGNER_CONTAINER_NAME", "signer"), "environment": [
             {"name": "LAVCCA_JOB_TOKEN", "value": jobtoken.mint(_token_key(), job_id, attempt_id, principal)}]}]
@@ -151,9 +182,10 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
                 "subnets": _env("SUBNETS").split(","),
                 "securityGroups": _env("SECURITY_GROUPS").split(","),
                 "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
-            overrides={"containerOverrides": [{
+            overrides={**({"taskRoleArn": role} if sandbox else {}), "containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
-                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id, msg.get("genre"))}] + signer},
+                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id, msg.get("genre"),
+                                          principal if sandbox else None)}] + signer},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -235,7 +267,9 @@ def dispatch(event, context=None):
     failures = []
     for rec in event.get("Records", []):
         try:
-            msg = jobmsg.parse(rec.get("body"), prefix)
+            # LANE 검증(lane())은 아래 기존 위치에서 — 잘못된 LANE 이면 지금처럼 아무것도 하지 않는다
+            msg = (parse_sandbox(rec.get("body"))[0] if os.environ.get("LANE") == "sandbox"
+                   else jobmsg.parse(rec.get("body"), prefix))
         except jobmsg.InvalidMessage as e:
             print(f"계약 위반(DLQ 로): {rec.get('messageId')} {e}")
             failures.append({"itemIdentifier": rec["messageId"]})

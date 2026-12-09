@@ -37,6 +37,13 @@ Parameters:
     Default: jihu
     AllowedPattern: "^[a-z][a-z0-9_-]{1,31}$"
     Description: The one team member this sandbox serves (sandbox_principals, 0012). Upload/output prefixes and IAM are scoped to it.
+  PmPrincipal:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z][a-z0-9_]{1,31}$"
+    Description: >-
+      P3-6 option 2. Second sandbox member (PM) with its own task role LavccaSandboxTaskRolePm, scoped to internal/<PmPrincipal>/ and
+      sandbox-output/<PmPrincipal>/. Empty = not created (stack identical to before). Must differ from Principal.
   UploadBucket:
     Type: String
     Default: lavcca-dev-customer-uploads
@@ -99,6 +106,13 @@ Conditions:
   UseDigest: !Not [!Equals [!Ref ImageDigest, ""]]
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
   ExcludeEc2: !Equals [!Ref ExcludeEc2Ranges, "true"]
+  HasPm: !Not [!Equals [!Ref PmPrincipal, ""]]
+
+Rules:
+  PmDiffersFromPrincipal:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref PmPrincipal, !Ref Principal]]
+        AssertDescription: PmPrincipal must differ from Principal (each member gets its own task role and prefixes).
 
 Resources:
   # ── network: own VPC so DNS Firewall and routes apply to the sandbox only ──
@@ -156,6 +170,8 @@ Resources:
             Resource:
               - !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${Principal}/*"
               - !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${Principal}/*"
+              - !If [HasPm, !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${PmPrincipal}/*", !Ref AWS::NoValue]
+              - !If [HasPm, !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${PmPrincipal}/*", !Ref AWS::NoValue]
           - Sid: EcrImageLayers
             Effect: Allow
             Principal: "*"
@@ -408,6 +424,59 @@ Resources:
                 Action: [lambda:InvokeFunctionUrl, lambda:InvokeFunction]
                 NotResource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
 
+  # P3-6 option 2: PM task role — same statements as TaskRole, own prefixes. Dispatcher picks it by the job owner (DB).
+  PmTaskRole:
+    Condition: HasPm
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaSandboxTaskRolePm
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*" }
+      Policies:
+        - PolicyName: sandbox-task
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOwnUploads
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${PmPrincipal}/*"
+              - Sid: WriteOwnOutput
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${PmPrincipal}/*"
+              - Sid: CallProxyUrl
+                Effect: Allow
+                Action: lambda:InvokeFunctionUrl
+                Resource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
+                Condition: { StringEquals: { "lambda:FunctionUrlAuthType": AWS_IAM } }
+              - Sid: CallProxyOnlyViaUrl   # function URLs created after 2025-10 need both actions
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
+                Condition: { Bool: { "lambda:InvokedViaFunctionUrl": "true" } }
+              - Sid: DenyEverythingElse
+                Effect: Deny
+                NotAction: [s3:GetObject, s3:PutObject, lambda:InvokeFunctionUrl, lambda:InvokeFunction]
+                Resource: "*"
+              - Sid: DenyOtherObjects
+                Effect: Deny
+                Action: [s3:GetObject, s3:PutObject]
+                NotResource:
+                  - !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${PmPrincipal}/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${PmPrincipal}/*"
+              - Sid: DenyOtherFunctions   # P3-6 R13: the URL call may be authorized against the qualified ARN (…:$LATEST) → exempt only that ARN
+                Effect: Deny
+                Action: [lambda:InvokeFunctionUrl, lambda:InvokeFunction]
+                NotResource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
+
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -520,7 +589,12 @@ Resources:
         Variables:
           LLM_PROXY_SECRET_ARN: !Ref ProxySecretArn
           JOB_TOKEN_SECRET_ARN: !Ref JobTokenSecret
-          SANDBOX_TASK_ROLE_NAME: LavccaSandboxTaskRole
+          # principal → task role; Proxy requires token principal = calling role's principal.
+          # ARNs from the fixed role names, not GetAtt: TaskRole policies reference ProxyFunction.Arn (GetAtt here = cycle).
+          SANDBOX_TASK_ROLES: !If
+            - HasPm
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole","${PmPrincipal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRolePm"}'
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole"}'
           SANDBOX_CLUSTER: lavcca-sandbox
           SANDBOX_TASK_FAMILY: lavcca-sandbox-worker
           LLM_PRICES_PER_1M: !Ref LlmPricesPer1M
@@ -529,7 +603,7 @@ Resources:
           LLM_GENERATE_ENABLED: !Ref LlmGenerateEnabled
           COUNT_TOKENS_PER_MIN: !Ref CountTokensPerMin
           OUTPUT_BUCKET: !Ref OutputBucket
-          SANDBOX_OUTPUT_PREFIX: !Sub "sandbox-output/${Principal}/"
+          SANDBOX_OUTPUT_ROOT: sandbox-output/
   ProxyUrl:
     Type: AWS::Lambda::Url
     Properties: { TargetFunctionArn: !GetAtt ProxyFunction.Arn, AuthType: AWS_IAM, InvokeMode: BUFFERED }
@@ -552,6 +626,22 @@ Resources:
       FunctionName: !GetAtt ProxyFunction.Arn
       Action: lambda:InvokeFunction
       Principal: !GetAtt TaskRole.Arn
+      InvokedViaFunctionUrl: true
+  ProxyUrlPermissionPm:
+    Type: AWS::Lambda::Permission
+    Condition: HasPm
+    Properties:
+      FunctionName: !GetAtt ProxyFunction.Arn
+      Action: lambda:InvokeFunctionUrl
+      Principal: !GetAtt PmTaskRole.Arn
+      FunctionUrlAuthType: AWS_IAM
+  ProxyViaUrlPermissionPm:
+    Type: AWS::Lambda::Permission
+    Condition: HasPm
+    Properties:
+      FunctionName: !GetAtt ProxyFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: !GetAtt PmTaskRole.Arn
       InvokedViaFunctionUrl: true
 
   # ── queue + sandbox dispatcher / task-stopped / reconciler (same code, LANE=sandbox) ──
@@ -607,7 +697,7 @@ Resources:
               - Sid: PassSandboxRoles
                 Effect: Allow
                 Action: iam:PassRole
-                Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
+                Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn, !If [HasPm, !GetAtt PmTaskRole.Arn, !Ref AWS::NoValue]]
                 Condition: { StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com } }
               - Sid: JobQueue
                 Effect: Allow
@@ -689,9 +779,13 @@ Resources:
           SECURITY_GROUPS: !Join [",", [!Ref TaskSecurityGroupA, !Ref TaskSecurityGroupB]]
           ASSIGN_PUBLIC_IP: ENABLED
           UPLOAD_BUCKET: !Ref UploadBucket
-          UPLOAD_PREFIX: !Sub "internal/${Principal}/"
+          UPLOAD_PREFIX: internal/          # + <job owner>/ (dispatcher.parse_sandbox / run_worker)
           OUTPUT_BUCKET: !Ref OutputBucket
-          OUTPUT_PREFIX: !Sub "sandbox-output/${Principal}/"
+          OUTPUT_PREFIX: sandbox-output/    # + <job owner>/
+          SANDBOX_TASK_ROLES: !If
+            - HasPm
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole","${PmPrincipal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRolePm"}'
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole"}'
           QUEUE_URL: !Ref JobsQueue
           MAX_RUNNING: "1"
           MAX_RECEIVES: !Ref MaxReceives
