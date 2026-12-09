@@ -168,3 +168,15 @@ def test_non_sandbox_role_in_map_is_ignored(w, monkeypatch):
     monkeypatch.setenv("SANDBOX_TASK_ROLES", json.dumps({"minkyu": "arn:aws:iam::111122223333:role/Admin"}))
     r = llm_proxy.handler(ev(arn=_pm_arn("Admin"), token=jobtoken.mint(tp.KEY, tp.JOB, tp.ATT, "minkyu")))
     assert r["statusCode"] == 403 and w.ecs.calls == 0
+
+
+def test_role_map_has_no_getatt_cycle():
+    """TaskRole·PmTaskRole 정책이 ProxyFunction.Arn 을 참조한다 → Proxy 환경변수에서 역할 GetAtt 를 쓰면 순환(변경 세트 거부, 2026-12-09)."""
+    for fn in ("ProxyFunction", "DispatcherFunction"):
+        cond, with_pm, without_pm = T[fn]["Properties"]["Environment"]["Variables"]["SANDBOX_TASK_ROLES"]["!If"]
+        assert cond == "HasPm"
+        for sub in (with_pm["!Sub"], without_pm["!Sub"]):
+            assert ".Arn}" not in sub and 'role/LavccaSandboxTaskRole"' in sub
+        assert 'role/LavccaSandboxTaskRolePm"' in with_pm["!Sub"]
+    assert T["TaskRole"]["Properties"]["RoleName"] == "LavccaSandboxTaskRole"
+    assert T["PmTaskRole"]["Properties"]["RoleName"] == "LavccaSandboxTaskRolePm"
