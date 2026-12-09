@@ -203,13 +203,38 @@ def _log(**kv):
 
 
 # ── 소유권 ───────────────────────────────────────────────────────
-def caller_task_id(event: dict) -> str | None:
+ROLE_ARN_RE = re.compile(r"^arn:aws:iam::\d{12}:role/(LavccaSandboxTaskRole[A-Za-z0-9]{0,32})\Z")
+PRINCIPAL_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}\Z")
+
+
+def role_principals() -> dict:
+    """SANDBOX_TASK_ROLES = {"<principal>": "<태스크 역할 ARN>"} → {역할 이름: principal}. 형식이 틀린 항목은 버린다(기본 거부)."""
+    try:
+        roles = json.loads(os.environ.get("SANDBOX_TASK_ROLES", "{}"))
+    except ValueError:
+        return {}
+    out = {}
+    for p, arn in (roles.items() if isinstance(roles, dict) else []):
+        m = ROLE_ARN_RE.match(arn) if isinstance(arn, str) else None
+        if m and isinstance(p, str) and PRINCIPAL_RE.match(p):
+            out[m.group(1)] = p
+    return out
+
+
+def caller(event: dict) -> tuple[str, str] | None:
+    """(태스크 ID, 역할의 principal). 등록된 sandbox 태스크 역할의 세션만."""
     # Function URL(AWS_IAM) 은 requestContext.authorizer.iam 에 넣는다(AWS 문서 urls-invocation). "authorization" 은 없는 키 → R17 탐침 denied=caller
     iam = (((event.get("requestContext") or {}).get("authorizer") or {}).get("iam") or {})
     m = CALLER_RE.match(str(iam.get("userArn") or ""))
-    if not m or m.group(1) != _env("SANDBOX_TASK_ROLE_NAME") or not TASK_ID_RE.match(m.group(2)):
+    p = role_principals().get(m.group(1)) if m else None
+    if not p or not TASK_ID_RE.match(m.group(2)):
         return None
-    return m.group(2)
+    return m.group(2), p
+
+
+def caller_task_id(event: dict) -> str | None:
+    c = caller(event)
+    return c[0] if c else None
 
 
 def _arg(cmd: list, name: str) -> str | None:
@@ -244,15 +269,18 @@ def task_owner(task_id: str) -> tuple[str, str] | None:
 
 
 def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
-    tid = caller_task_id(event)
-    if not tid:
+    c = caller(event)
+    if not c:
         return None, "caller"
+    tid, role_p = c
     owner = task_owner(tid)
     if not owner:
         return None, "task"
     claims = jobtoken.verify(_token_key(), headers.get("x-lavcca-job-token", ""))
     if not claims or (claims["j"], claims["a"]) != owner:
         return None, "token"
+    if claims["p"] != role_p:   # 토큰(dispatcher 가 작업 소유자로 발급)의 principal = 이 태스크를 돌리는 역할의 principal
+        return None, "principal"
     return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid}, ""
 
 
@@ -367,7 +395,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
 
 # ── 워커 상태 기록(service_role 대신). 같은 검사를 DB 함수가 다시 한다(권위는 DB) ─────
 def _expected_prefix(ctx: dict) -> str:
-    return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_PREFIX')}{ctx['job']}/attempts/{ctx['attempt']}/"
+    return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_ROOT', 'sandbox-output/')}{ctx['principal']}/{ctx['job']}/attempts/{ctx['attempt']}/"
 
 
 def update_job(ctx: dict, query: str, body: bytes) -> dict:

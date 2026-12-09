@@ -110,9 +110,9 @@ class _Resp(io.BytesIO):
 
 @pytest.fixture
 def w(monkeypatch):
-    for k, v in {"SANDBOX_TASK_ROLE_NAME": ROLE, "SANDBOX_CLUSTER": "lavcca-sandbox", "SANDBOX_TASK_FAMILY": "lavcca-sandbox-worker",
+    for k, v in {"SANDBOX_TASK_ROLES": json.dumps({"jihu": f"arn:aws:iam::111122223333:role/{ROLE}"}), "SANDBOX_CLUSTER": "lavcca-sandbox", "SANDBOX_TASK_FAMILY": "lavcca-sandbox-worker",
                  "LLM_PRICES_PER_1M": json.dumps(PRICES), "LLM_MAX_OUTPUT_TOKENS": "65536", "OUTPUT_BUCKET": "lake",
-                 "SANDBOX_OUTPUT_PREFIX": "sandbox-output/jihu/", "LLM_PROXY_SECRET_ARN": "arn:secret"}.items():
+                 "LLM_PROXY_SECRET_ARN": "arn:secret"}.items():
         monkeypatch.setenv(k, v)
     ecs, sb, gem = FakeECS(), FakeDb(), FakeGemini()
     monkeypatch.setattr(llm_proxy, "_clients", {"ecs": ecs, "db": sb,
