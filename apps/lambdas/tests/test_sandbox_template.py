@@ -49,10 +49,10 @@ def test_code_env_present():
 
 def test_names_agree():
     p, d = _vars("ProxyFunction"), _vars("DispatcherFunction")
-    assert p["SANDBOX_TASK_ROLE_NAME"] == T["TaskRole"]["Properties"]["RoleName"]
+    assert p["SANDBOX_TASK_ROLES"] == d["SANDBOX_TASK_ROLES"]   # Proxy 와 dispatcher 가 같은 principal → 역할 지도
     assert p["SANDBOX_CLUSTER"] == d["CLUSTER"] == T["Cluster"]["Properties"]["ClusterName"]
     assert p["SANDBOX_TASK_FAMILY"] == d["TASK_DEFINITION"] == T["TaskDefinition"]["Properties"]["Family"]
-    assert p["SANDBOX_OUTPUT_PREFIX"] == d["OUTPUT_PREFIX"]   # Proxy 가 받는 report_prefix 와 워커가 쓰는 폴더가 같다
+    assert p["SANDBOX_OUTPUT_ROOT"] == d["OUTPUT_PREFIX"]   # Proxy 가 받는 report_prefix 와 워커가 쓰는 폴더가 같다(+ <소유자>/)
     names = [c["Name"] for c in T["TaskDefinition"]["Properties"]["ContainerDefinitions"]]
     assert d["SIGNER_CONTAINER_NAME"] in names and "worker" in names
 
@@ -91,3 +91,35 @@ def test_task_role_denies_everything_else():
     assert allowed == set(st["DenyEverythingElse"]["NotAction"])
     assert "ProxyUrl" not in str(T.get("ProxyInvokePermission", ""))   # 리소스 정책 없음(동일 계정 신원 정책만)
 
+
+
+def test_proxy_url_resource_policy_task_role_only():
+    """P3-6 재시험 403: Function URL 호출 권한을 리소스 정책으로도 준다 — TaskRole·Proxy 함수·URL(AWS_IAM) 경유만.
+    익명(*)·계정 전체·다른 함수·직접 호출(InvokedViaFunctionUrl 없음) 허용은 실패해야 한다."""
+    perms = {k: v["Properties"] for k, v in T.items() if v["Type"] == "AWS::Lambda::Permission"
+             and "Proxy" in str(v["Properties"].get("FunctionName"))}   # Proxy 함수에 붙는 권한은 이 둘뿐
+    # 태스크 역할마다 두 문장(P3-6 2안: TaskRole + 조건부 PmTaskRole). 그 밖 Principal 은 없다
+    assert sorted((p["Action"], p["Principal"]["!GetAtt"]) for p in perms.values()) == [
+        ("lambda:InvokeFunction", "PmTaskRole.Arn"), ("lambda:InvokeFunction", "TaskRole.Arn"),
+        ("lambda:InvokeFunctionUrl", "PmTaskRole.Arn"), ("lambda:InvokeFunctionUrl", "TaskRole.Arn")], perms
+    for k, p in perms.items():
+        assert p["FunctionName"] == {"!GetAtt": "ProxyFunction.Arn"}
+        assert (T[k].get("Condition") == "HasPm") == (p["Principal"] == {"!GetAtt": "PmTaskRole.Arn"})
+        assert not ({"SourceAccount", "SourceArn", "PrincipalOrgID", "EventSourceToken"} & set(p))
+    by = {p["Action"]: p for p in perms.values() if p["Principal"] == {"!GetAtt": "TaskRole.Arn"}}
+    for p in perms.values():
+        assert (p.get("FunctionUrlAuthType") == "AWS_IAM") if p["Action"] == "lambda:InvokeFunctionUrl" else p.get("InvokedViaFunctionUrl") is True
+    assert by["lambda:InvokeFunctionUrl"].get("FunctionUrlAuthType") == "AWS_IAM"
+    assert by["lambda:InvokeFunction"].get("InvokedViaFunctionUrl") is True
+    assert T["ProxyUrl"]["Properties"]["AuthType"] == "AWS_IAM"
+
+
+def test_task_role_identity_policy_unchanged_and_still_scoped():
+    """리소스 정책을 더해도 태스크 역할 정책은 그대로 — Proxy 함수만, URL 키 조건 유지, 다른 함수 명시 거부."""
+    st = {s["Sid"]: s for s in T["TaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]}
+    assert st["CallProxyOnlyViaUrl"]["Condition"] == {"Bool": {"lambda:InvokedViaFunctionUrl": "true"}}
+    assert st["CallProxyUrl"]["Condition"] == {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
+    proxy = [{"!GetAtt": "ProxyFunction.Arn"}, {"!Sub": "${ProxyFunction.Arn}:$LATEST"}]   # 비한정 ARN + $LATEST 만(R13 탐침, PM 4단계)
+    assert st["DenyOtherFunctions"]["Effect"] == "Deny" and st["DenyOtherFunctions"]["NotResource"] == proxy
+    assert st["CallProxyUrl"]["Resource"] == proxy and st["CallProxyOnlyViaUrl"]["Resource"] == proxy
+    assert st["DenyEverythingElse"]["Resource"] == "*"   # 다른 함수·서비스 거부는 그대로

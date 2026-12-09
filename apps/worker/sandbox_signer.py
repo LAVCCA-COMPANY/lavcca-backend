@@ -13,6 +13,7 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 import http.server
 import os
 import re
+import signal
 import sys
 import urllib.error
 import urllib.parse
@@ -105,8 +106,13 @@ def main() -> int:
         return 2
     Handler.cfg = {"url": url, "token": token, "region": os.getenv("AWS_REGION", "ap-northeast-2"), "session": Session()}
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.getenv("SIGNER_PORT", "8787"))), Handler)
+    # PID 1 은 기본 동작이 없는 신호를 무시한다 → ECS 의 SIGTERM 에 바로 끝나지 않고 정지 제한 시간 뒤 SIGKILL(137)이었다(P3-6 D3).
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"signer 127.0.0.1:{srv.server_address[1]} → Proxy", file=sys.stderr)
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
     return 0
 
 

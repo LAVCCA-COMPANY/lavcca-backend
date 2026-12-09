@@ -42,6 +42,10 @@ from jobmsg import ATTEMPT_ID_RE, JOB_ID_RE
 MAX_BODY = 6 * 1024 * 1024          # 함수 URL 요청 한도와 같다
 PER_CALL_MAX_USD = 1.0              # 0012 gate 의 max_usd 상한과 같다
 OWNER_CACHE_SEC = 300
+SECRET_TTL_SEC = 300                # 교체 뒤 최대 5분이면 모든 실행 환경이 새 값을 쓴다. 조회는 환경당 5분에 1번(동시성 4 → 시간당 최대 48회)
+SECRET_REREAD_SEC = 30              # DB 인증 실패로 다시 읽는 것은 환경당 30초에 1번까지(실패가 이어져도 조회 폭주 없음)
+USAGE_KEYS = ("promptTokenCount", "toolUsePromptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
+              "thoughtsTokenCount", "totalTokenCount")
 TASK_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([\w+=,.@-]{1,64})\Z")
 GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
@@ -80,25 +84,60 @@ def _client(name):
 SECRET_KEYS = ("gemini_api_key", "db_host", "db_port", "db_name", "db_user", "db_password")
 
 
+def _cached_secret(name: str, arn_env: str, check):
+    """시크릿을 SECRET_TTL_SEC 동안 재사용한다. 조회·검증 실패는 Unavailable(503) — 값 없이 진행하지 않는다(fail-closed).
+    오류 문구에는 키 이름만 넣는다(값·ARN 없음). Lambda 환경은 요청을 하나씩 처리하므로 같은 환경 안의 중복 조회는 없다."""
+    hit = _clients.get(name)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    _clients.pop(name, None)
+    try:
+        v = check(json.loads(_client("secretsmanager").get_secret_value(SecretId=_env(arn_env))["SecretString"]))
+    except SecretInvalid as e:
+        raise Unavailable(f"secret {name}: {e}") from None
+    except Exception as e:
+        raise Unavailable(f"secret {name}: {type(e).__name__}") from None
+    _clients[name] = (time.time() + SECRET_TTL_SEC, v)
+    return v
+
+
+class SecretInvalid(ValueError):
+    """시크릿 내용이 계약에 맞지 않음. 문구에는 키 이름만."""
+
+
+def _check_proxy_secret(s) -> dict:
+    if not isinstance(s, dict):
+        raise SecretInvalid("JSON 객체 아님")
+    bad = [k for k in SECRET_KEYS if k != "db_port" and not (isinstance(s.get(k), str) and s[k].strip())]
+    port = s.get("db_port")
+    if isinstance(port, bool) or not (isinstance(port, int) or (isinstance(port, str) and port.strip().isdigit())) \
+            or not 1 <= int(port) <= 65535:
+        bad.append("db_port")
+    if bad:
+        raise SecretInvalid(f"{bad} 없음·형식 오류")
+    if "db_ca_pem" in s:   # 있으면 실제로 읽히는 인증서여야 한다(없으면 시스템 CA → Supabase 는 검증 실패로 닫힌다)
+        try:
+            ssl.create_default_context(cadata=s["db_ca_pem"])
+        except (TypeError, ValueError, ssl.SSLError):
+            raise SecretInvalid("['db_ca_pem'] 인증서 아님") from None
+    return s
+
+
+def _check_token_secret(s) -> str:
+    k = s.get("job_token_key") if isinstance(s, dict) else None
+    if not (isinstance(k, str) and k.strip()):
+        raise SecretInvalid("['job_token_key'] 없음·형식 오류")
+    return k
+
+
 def _secret() -> dict:
     """Proxy 전용 시크릿(sandbox·dispatcher 는 읽을 수 없다): Gemini 키, lavcca_llm_proxy 접속 정보(+선택 db_ca_pem)."""
-    if "secret" not in _clients:
-        s = json.loads(_client("secretsmanager").get_secret_value(SecretId=_env("LLM_PROXY_SECRET_ARN"))["SecretString"])
-        missing = [k for k in SECRET_KEYS if not s.get(k)]
-        if missing:
-            raise RuntimeError(f"Proxy 시크릿에 {missing} 없음")
-        _clients["secret"] = s
-    return _clients["secret"]
+    return _cached_secret("secret", "LLM_PROXY_SECRET_ARN", _check_proxy_secret)
 
 
 def _token_key() -> str:
     """작업 토큰 키는 따로(JOB_TOKEN_SECRET_ARN): sandbox dispatcher 가 발급에 쓰고, 그 역할은 Proxy 시크릿(Gemini 키·DB 비밀번호)을 못 읽는다."""
-    if "token_key" not in _clients:
-        k = json.loads(_client("secretsmanager").get_secret_value(SecretId=_env("JOB_TOKEN_SECRET_ARN"))["SecretString"]).get("job_token_key")
-        if not k:
-            raise RuntimeError("작업 토큰 시크릿에 job_token_key 없음")
-        _clients["token_key"] = k
-    return _clients["token_key"]
+    return _cached_secret("token_key", "JOB_TOKEN_SECRET_ARN", _check_token_secret)
 
 
 class DbRejected(ValueError):
@@ -121,15 +160,16 @@ SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
 class Db:
     """lavcca_llm_proxy 역할로 0012 함수만 부른다. 연결은 Lambda 인스턴스당 1개(예약 동시성 4 → 최대 4, 역할 접속 상한 8)."""
 
-    def __init__(self, secret: dict):
-        self.s = secret
+    def __init__(self, secret: dict | None = None):
+        self.s = secret     # None(운영): 연결할 때마다 캐시된 최신 시크릿을 쓴다 → 비밀번호 교체 뒤 새 연결은 새 값
         self.con = None
 
     def _connect(self):
         import pg8000.native
-        ctx = ssl.create_default_context(cadata=self.s["db_ca_pem"]) if self.s.get("db_ca_pem") else ssl.create_default_context()
-        return pg8000.native.Connection(user=self.s["db_user"], password=self.s["db_password"], host=self.s["db_host"],
-                                        port=int(self.s["db_port"]), database=self.s["db_name"], ssl_context=ctx, timeout=20,
+        s = self.s or _secret()
+        ctx = ssl.create_default_context(cadata=s["db_ca_pem"]) if s.get("db_ca_pem") else ssl.create_default_context()
+        return pg8000.native.Connection(user=s["db_user"], password=s["db_password"], host=s["db_host"],
+                                        port=int(s["db_port"]), database=s["db_name"], ssl_context=ctx, timeout=20,
                                         application_name="lavcca-llm-proxy")
 
     def call(self, fn: str, *args):
@@ -156,6 +196,9 @@ class Db:
                     raise DbRejected(400, code) from e
                 if code == "42501":
                     raise DbRejected(403, code) from e
+                hit = _clients.get("secret")
+                if code.startswith("28") and hit and time.time() - (hit[0] - SECRET_TTL_SEC) >= SECRET_REREAD_SEC:
+                    _clients.pop("secret", None)   # 인증 실패(비밀번호 교체 등): TTL 을 기다리지 않고 다시 읽는다
                 self._drop()
                 raise Unavailable(f"db {code or type(e).__name__}") from e
             except (pgx.InterfaceError, OSError) as e:
@@ -174,7 +217,7 @@ class Db:
 
 def db() -> Db:
     if "db" not in _clients:
-        _clients["db"] = Db(_secret())
+        _clients["db"] = Db()
     return _clients["db"]
 
 
@@ -204,12 +247,38 @@ def _log(**kv):
 
 
 # ── 소유권 ───────────────────────────────────────────────────────
-def caller_task_id(event: dict) -> str | None:
-    iam = (((event.get("requestContext") or {}).get("authorization") or {}).get("iam") or {})
+ROLE_ARN_RE = re.compile(r"^arn:aws:iam::\d{12}:role/(LavccaSandboxTaskRole[A-Za-z0-9]{0,32})\Z")
+PRINCIPAL_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}\Z")
+
+
+def role_principals() -> dict:
+    """SANDBOX_TASK_ROLES = {"<principal>": "<태스크 역할 ARN>"} → {역할 이름: principal}. 형식이 틀린 항목은 버린다(기본 거부)."""
+    try:
+        roles = json.loads(os.environ.get("SANDBOX_TASK_ROLES", "{}"))
+    except ValueError:
+        return {}
+    out = {}
+    for p, arn in (roles.items() if isinstance(roles, dict) else []):
+        m = ROLE_ARN_RE.match(arn) if isinstance(arn, str) else None
+        if m and isinstance(p, str) and PRINCIPAL_RE.match(p):
+            out[m.group(1)] = p
+    return out
+
+
+def caller(event: dict) -> tuple[str, str] | None:
+    """(태스크 ID, 역할의 principal). 등록된 sandbox 태스크 역할의 세션만."""
+    # Function URL(AWS_IAM) 은 requestContext.authorizer.iam 에 넣는다(AWS 문서 urls-invocation). "authorization" 은 없는 키 → R17 탐침 denied=caller
+    iam = (((event.get("requestContext") or {}).get("authorizer") or {}).get("iam") or {})
     m = CALLER_RE.match(str(iam.get("userArn") or ""))
-    if not m or m.group(1) != _env("SANDBOX_TASK_ROLE_NAME") or not TASK_ID_RE.match(m.group(2)):
+    p = role_principals().get(m.group(1)) if m else None
+    if not p or not TASK_ID_RE.match(m.group(2)):
         return None
-    return m.group(2)
+    return m.group(2), p
+
+
+def caller_task_id(event: dict) -> str | None:
+    c = caller(event)
+    return c[0] if c else None
 
 
 def _arg(cmd: list, name: str) -> str | None:
@@ -244,23 +313,26 @@ def task_owner(task_id: str) -> tuple[str, str] | None:
 
 
 def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
-    tid = caller_task_id(event)
-    if not tid:
+    c = caller(event)
+    if not c:
         return None, "caller"
+    tid, role_p = c
     owner = task_owner(tid)
     if not owner:
         return None, "task"
     claims = jobtoken.verify(_token_key(), headers.get("x-lavcca-job-token", ""))
     if not claims or (claims["j"], claims["a"]) != owner:
         return None, "token"
+    if claims["p"] != role_p:   # 토큰(dispatcher 가 작업 소유자로 발급)의 principal = 이 태스크를 돌리는 역할의 principal
+        return None, "principal"
     return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid}, ""
 
 
 # ── Gemini ───────────────────────────────────────────────────────
-def _gemini(model: str, method: str, body: dict, timeout: float) -> tuple[int, bytes]:
+def _gemini(model: str, method: str, body: dict, timeout: float, key: str) -> tuple[int, bytes]:
     url = f"{_env('GEMINI_BASE', 'https://generativelanguage.googleapis.com')}/v1beta/models/{model}:{method}"
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"content-type": "application/json", "x-goog-api-key": _secret()["gemini_api_key"]})
+                                 headers={"content-type": "application/json", "x-goog-api-key": key})
     try:
         with _open(req, timeout=timeout) as r:
             return r.status, r.read()
@@ -311,6 +383,14 @@ def _busy(ctx: dict, call_id: str) -> dict:
                                  "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": f"{sec}s"}]}})
 
 
+def generate_enabled() -> bool:
+    """LLM_GENERATE_ENABLED: 없으면 true(지금 동작 그대로). 정확히 true/false 가 아니면 잘못된 설정 → 차단(비용 쪽 안전)."""
+    v = os.environ.get("LLM_GENERATE_ENABLED", "true").strip().lower()
+    if v not in ("true", "false"):
+        _log(code="LLM_GENERATE_ENABLED_INVALID")
+    return v == "true"
+
+
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
     price = prices().get(model)
     if not price:
@@ -349,11 +429,12 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(429, "COUNT_TOKENS_RATE")
     _count_calls[ctx["job"]] = recent + [now]
 
-    # 1) 입력 토큰(countTokens) → 최악 비용
+    # 1) 입력 토큰(countTokens) → 최악 비용. 키는 예약 전에 한 번 읽는다(예약 뒤 시크릿 오류로 호출 없는 예약이 남지 않게)
+    key = _secret()["gemini_api_key"]
     ct = {"generateContentRequest": {"model": f"models/{model}",
                                      **{k: req[k] for k in ("contents", "systemInstruction", "tools", "toolConfig") if k in req}}}
     try:
-        st, raw = _gemini(model, "countTokens", ct, timeout=30)
+        st, raw = _gemini(model, "countTokens", ct, timeout=30, key=key)
         d = json.loads(raw) if st == 200 else None
         n_in = d.get("totalTokens") if isinstance(d, dict) else None
     except (OSError, ValueError):
@@ -375,34 +456,60 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(GATE_HTTP.get(code, 403), str(code))
 
     # 3) 호출 1회(재시도 없음) → 4) 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)
-    status, cost, usage, out = "failed", None, {}, None
+    status, cost, usage = "failed", None, {}
     try:
-        st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)))
+        st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)), key=key)
+    except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
+        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__)
+        st, out = None, _err(504, "UPSTREAM_ERROR")
+    if st is not None:
+        # 받은 응답은 그대로 돌려준다: 본문·메타데이터가 이상해도 504 로 바꾸면 엔진이 재시도해 과금이 겹친다 → 기록만 failed(최악값)
+        out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
         if st == 200:
-            d = json.loads(raw)
-            um = (d.get("usageMetadata") if isinstance(d, dict) else None) or {}
-            usage = {"in": int(um.get("promptTokenCount") or 0) + int(um.get("toolUsePromptTokenCount") or 0),
-                     "out": int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)}
-            if um:
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                d = None
+            usage = _usage(d.get("usageMetadata") if isinstance(d, dict) else None) or {}
+            if usage:
                 status, cost = "done", round(_usd(usage["in"], price["in"]) + _usd(usage["out"], price["out"]), 6)
         else:
             status, cost = "done", 0.0      # Google 이 오류로 답한 호출은 과금되지 않는다
-        out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
-    except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
-        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__)
-        out = _err(504, "UPSTREAM_ERROR")
     try:
-        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"]})
+        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
-             over_max=(rec or {}).get("over_max"), **usage)
+             over_max=(rec or {}).get("over_max"), **{k: usage[k] for k in ("in", "out") if k in usage})
     except (Unavailable, DbRejected) as e:
         _log(job=ctx["job"], call=call_id, record="FAILED", err=str(e)[:80])
     return out
 
 
+def _usage(um) -> dict | None:
+    """과금 토큰(공식 UsageMetadata 계약: total = prompt + toolUsePrompt + thoughts + candidates, cached ⊂ prompt).
+    입력 = prompt + toolUsePrompt(cached 도 입력 단가로 — 보수적), 출력 = candidates + thoughts(thinking 은 출력 단가, 한 번만).
+    없거나, 값이 0 이상 정수가 아니면 None → 기록은 failed(최악값). total 은 과금에 쓰지 않고 합과 다를 때만 남긴다."""
+    if not isinstance(um, dict) or not um:
+        return None
+    n = {}
+    for k in USAGE_KEYS:
+        v = um.get(k)
+        if v is None:
+            v = 0
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+        n[k] = v
+    u = {"in": n["promptTokenCount"] + n["toolUsePromptTokenCount"],
+         "out": n["candidatesTokenCount"] + n["thoughtsTokenCount"], "thinking": n["thoughtsTokenCount"]}
+    if n["cachedContentTokenCount"]:
+        u["cached"] = n["cachedContentTokenCount"]
+    if n["totalTokenCount"] and n["totalTokenCount"] != u["in"] + u["out"]:
+        u["total"] = n["totalTokenCount"]
+    return u
+
+
 # ── 워커 상태 기록(service_role 대신). 같은 검사를 DB 함수가 다시 한다(권위는 DB) ─────
 def _expected_prefix(ctx: dict) -> str:
-    return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_PREFIX')}{ctx['job']}/attempts/{ctx['attempt']}/"
+    return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_ROOT', 'sandbox-output/')}{ctx['principal']}/{ctx['job']}/attempts/{ctx['attempt']}/"
 
 
 def update_job(ctx: dict, query: str, body: bytes) -> dict:
@@ -467,6 +574,9 @@ def handler(event, context=None):
             _log(route=route, denied=why)
             return _err(403, "OWNERSHIP")
         if route == "generate":
+            if not generate_enabled():   # 인증·소유·토큰 통과 뒤, 예약·Gemini 전
+                _log(route=route, code="LLM_DISABLED")
+                return _err(403, "LLM_DISABLED")
             return generate(ctx, m.group(1), body, headers, context)
         return update_job(ctx, query, body) if route == "jobs" else add_steps(ctx, body)
     except DbRejected as e:
