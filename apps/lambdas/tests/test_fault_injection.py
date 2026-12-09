@@ -318,3 +318,20 @@ def test_reconcile_never_touches_other_lane(world, monkeypatch):
     monkeypatch.setenv("LANE", "sandbox")
     r = dispatcher.reconcile()   # sandbox 인스턴스는 자기 작업을 처리한다(대조: 필터가 다 막는 것이 아님)
     assert "s2" in r["failed"] and world.db.jobs["s2"]["status"] == "failed"
+
+
+def test_reconcile_requeue_keeps_user_genre(world, monkeypatch):
+    world.submit("j1")
+    world.db.jobs["j1"]["risk_genre"] = "G08"   # api.submit 이 행에 남긴 사용자 선택
+    world.sqs.msgs.clear()
+    world.sqs.send_message("q", jobmsg.build("j1", "uploads/j1/a.mp4", True, genre="G08"))
+    real = dispatcher.run_worker
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("죽음")))
+    with pytest.raises(SystemExit):
+        world.poll()
+    monkeypatch.setattr(dispatcher, "run_worker", real)
+    world.clock.advance(601)
+    assert dispatcher.reconcile()["requeued"] == ["j1"]
+    _drain(world, rounds=3)
+    [task] = world.ecs.tasks.values()
+    assert task["command"][-2:] == ["--genre", "G08"]

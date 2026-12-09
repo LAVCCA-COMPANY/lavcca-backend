@@ -420,3 +420,145 @@ def test_supa_auth_errors_raise_without_key(status):
         with pytest.raises(SupabaseError) as e:
             call()
         assert str(status) in str(e.value) and SECRET not in str(e.value)
+
+
+# ── 사용자 장르 선택(genre) ────────────────────────────────────────────
+def test_jobmsg_genre_optional_and_checked():
+    import jobmsg
+    assert "genre" not in json.loads(jobmsg.build("j1", "uploads/j1/a.mp4", True))   # 안 고르면 필드 없음(옛 메시지와 같음)
+    m = jobmsg.parse(jobmsg.build("j1", "uploads/j1/a.mp4", True, genre="G08"), "uploads/")
+    assert m["genre"] == "G08"
+    for bad in ("G00", "G21", "g08", "off", "G08\n", 8, None):
+        body = json.dumps({**MSG, "input_key": "uploads/j1/a.mp4", "genre": bad})
+        with pytest.raises(jobmsg.InvalidMessage):
+            jobmsg.parse(body, "uploads/")
+
+
+def test_submit_job_with_genre(env):
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "G08"}))["statusCode"] == 202
+    assert sqs.sent[0][0]["genre"] == "G08" and sb.jobs["j1"]["risk_genre"] == "G08"   # 재투입용으로 행에도
+
+
+def test_submit_job_rejects_bad_genre(env):
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    for bad in ("G99", "예능", 8, ["G08"]):
+        r = api.handler(_ev("POST", "/jobs/j1/submit", {"genre": bad}))
+        assert r["statusCode"] == 400 and json.loads(r["body"])["code"] == "INVALID_GENRE"
+    assert sb.jobs["j1"]["status"] == "uploading" and sqs.sent == []   # 아무것도 바꾸지 않음
+
+
+def test_dispatch_passes_genre_to_worker(env):
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    dispatcher.dispatch(_sqs_event({**MSG, "genre": "G08"}))
+    assert ecs.runs[0]["overrides"]["containerOverrides"][0]["command"][-2:] == ["--genre", "G08"]
+    assert "--genre" not in dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x")
+
+
+def test_submit_job_with_ai_genre_choice(env):
+    """사용자가 'AI 자동 선택'을 고르면 auto 가 그대로 워커까지 — env 기본값이 바뀌어도 AI 분류로 돈다."""
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "auto"}))["statusCode"] == 202
+    assert sqs.sent[0][0]["genre"] == "auto" and sb.jobs["j1"]["risk_genre"] == "auto"
+    assert dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x", "auto")[-2:] == ["--genre", "auto"]
+
+
+# ── 장르 기록의 원자성(동시 제출·실패 요청) ─────────────────────────────
+def _genre_writes(sb):
+    return [f for _, _, f in sb.updates if "risk_genre" in f]
+
+
+def test_concurrent_submits_with_different_genres_row_equals_message(env):
+    """A·B 가 같은 작업을 다른 장르로 동시에 제출: 둘 다 uploading 을 본 뒤 A 가 예약에서 이긴다.
+    행의 장르 = 보낸 메시지의 장르 = 이긴 A 의 값, 진 B 는 행을 바꾸지 않는다.
+    (예약 전에 장르를 쓰던 처음 패치는 여기서 행 G02 · 메시지 G01 로 갈라졌다.)"""
+    import threading
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    a_at, b_at, a_done = threading.Event(), threading.Event(), threading.Event()
+    real = sb.rpc
+
+    def rpc(fn, args):   # 예약 직전에서 두 요청을 맞물리게 한다
+        if fn == "lavcca_budget_submit":
+            if threading.current_thread().name == "A":
+                a_at.set()
+                assert b_at.wait(5)
+            else:
+                b_at.set()
+                assert a_done.wait(5)
+        return real(fn, args)
+    sb.rpc = rpc
+    out = {}
+
+    def run(name, genre):
+        out[name] = api.handler(_ev("POST", "/jobs/j1/submit", {"genre": genre}))
+        if name == "A":
+            a_done.set()
+    ta = threading.Thread(target=run, args=("A", "G01"), name="A")
+    ta.start()
+    assert a_at.wait(5)
+    tb = threading.Thread(target=run, args=("B", "G02"), name="B")
+    tb.start()
+    ta.join(5), tb.join(5)
+    assert out["A"]["statusCode"] == 202 and out["B"]["statusCode"] == 409
+    assert [m["genre"] for m, _ in sqs.sent] == ["G01"]
+    assert sb.jobs["j1"]["risk_genre"] == "G01" and _genre_writes(sb) == [{"risk_genre": "G01"}]
+    assert len(sb.budget.rows("j1", "reserve")) == 1
+
+
+@pytest.mark.parametrize("setup, code", [
+    (lambda sb: setattr(sb.budget, "submit", lambda **k: {"ok": False, "code": "ALREADY_SUBMITTED"}), 409),   # 예약에서 진 요청
+    (lambda sb: setattr(sb.budget, "customer_limit", 0.0), 402),
+    (lambda sb: sb.budget.fail.add("lavcca_budget_submit"), 503),
+])
+def test_rejected_submit_never_writes_genre(env, setup, code):
+    """진 요청·예산 거부·예산 RPC 오류는 장르를 쓰지 않는다(이전 값 그대로)."""
+    sb, sqs = FakeSupa(jobs={"j1": {**_job(), "risk_genre": "G05"}}), FakeSQS()
+    setup(sb)
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "G08"}))["statusCode"] == code
+    assert sb.jobs["j1"]["risk_genre"] == "G05" and _genre_writes(sb) == [] and sqs.sent == []
+
+
+def test_genre_write_failure_rolls_back_without_message(env):
+    """예약·queued 뒤 장르 쓰기가 실패하면 메시지를 보내지 않고 uploading 으로 되돌리고 예약을 푼다(다시 제출 가능)."""
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    real = sb.update
+
+    def update(table, filters, fields):
+        if "risk_genre" in fields:
+            raise ConnectionError("db down")
+        return real(table, filters, fields)
+    sb.update = update
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "G08"}))["statusCode"] == 500
+    assert sb.jobs["j1"]["status"] == "uploading" and sqs.sent == []
+    assert sb.budget._open("j1") == (None, None)   # 예약 해제됨
+
+
+def test_submit_without_body_or_genre_is_unchanged(env):
+    """본문 없는 옛 submit(웹·CLI): 202, 메시지에 genre 없음(옛 dispatcher 와 같은 모양), 행은 null 로 맞춘다."""
+    sb, sqs = FakeSupa(jobs={"j1": {**_job(), "risk_genre": "G05"}}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit"))["statusCode"] == 202
+    assert "genre" not in sqs.sent[0][0] and sb.jobs["j1"]["risk_genre"] is None
+
+
+def test_dispatch_uses_row_genre_over_stale_message(env):
+    """늦게 온 옛 메시지(G01)라도 claim 한 행의 값(G08)으로 워커를 띄운다 — reconcile 재투입과 같은 값.
+    행에 컬럼이 없으면(0013 전) 메시지 값을 쓴다."""
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    sb.jobs["j1"]["risk_genre"] = "G08"
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    dispatcher.dispatch(_sqs_event({**MSG, "genre": "G01"}))
+    assert ecs.runs[0]["overrides"]["containerOverrides"][0]["command"][-2:] == ["--genre", "G08"]
+    ecs2, sb2 = FakeECS(running=1), _queued("j1")
+    sb2.jobs["j1"]["risk_genre"] = None   # 행이 "안 고름" 이면 메시지에 있어도 넘기지 않는다
+    dispatcher._clients = {"ecs": ecs2, "sqs": FakeSQS(), "supa": sb2}
+    dispatcher.dispatch(_sqs_event({**MSG, "genre": "G01"}))
+    assert "--genre" not in ecs2.runs[0]["overrides"]["containerOverrides"][0]["command"]
+

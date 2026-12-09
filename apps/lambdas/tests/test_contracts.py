@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
-ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "UPLOAD_MISSING", "UPLOAD_MISMATCH"},
+ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH"},
                401: {"UNAUTHENTICATED"}, 403: {"SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 403 은 내부 API(§1-1)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
                409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY"}, 429: {"DAILY_LIMIT"},
@@ -42,6 +42,8 @@ def _body(r):
 def _transitions(sb):
     out = set()
     for _, filters, fields in sb.updates:
+        if "status" not in fields:   # 상태를 바꾸지 않는 갱신(예: risk_genre 기록)은 전이가 아니다
+            continue
         f = filters.get("status", "")
         out.add((f[4:-1] if f.startswith("in.(") else f[3:], fields.get("status")))
     return out

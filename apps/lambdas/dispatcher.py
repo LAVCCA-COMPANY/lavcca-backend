@@ -91,7 +91,7 @@ def supabase():
     return _clients["supa"]
 
 
-def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str) -> list:
+def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str, genre: str | None = None) -> list:
     """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/attempts/{attempt_id}/(시도마다 따로 — 늦은 업로드가 서로 덮지 않는다)."""
     output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{job_id}/attempts/{attempt_id}/"
     cmd = ["--job-id", job_id,
@@ -101,6 +101,8 @@ def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt
            "--attempt-id", attempt_id]
     if not include_copyright:
         cmd.append("--no-copyright")
+    if genre:
+        cmd += ["--genre", genre]
     return cmd
 
 
@@ -151,7 +153,7 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
                 "assignPublicIp": _env("ASSIGN_PUBLIC_IP", "ENABLED")}},
             overrides={"containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
-                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id)}] + signer},
+                "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id, msg.get("genre"))}] + signer},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -243,7 +245,7 @@ def dispatch(event, context=None):
                     continue
                 _client("sqs").send_message(
                     QueueUrl=_env("QUEUE_URL"),
-                    MessageBody=jobmsg.build(job_id, msg["input_key"], msg["include_copyright"], defers),
+                    MessageBody=jobmsg.build(job_id, msg["input_key"], msg["include_copyright"], defers, msg.get("genre")),
                     DelaySeconds=min(int(_env("DEFER_SECONDS", "120")), 900))
                 print(f"미룸({defers}회): {job_id}")
                 continue
@@ -253,6 +255,8 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            if "risk_genre" in claimed[0]:   # 0013 뒤: 장르는 행이 기준(api 가 메시지보다 먼저 씀 — 늦게 온 옛 메시지와 달라도 reconcile 과 같은 값)
+                msg = {**msg, "genre": claimed[0]["risk_genre"]}
         except Exception as e:
             print(f"실패: {rec.get('messageId')} {type(e).__name__}: {e}")
             failures.append({"itemIdentifier": rec["messageId"]})
@@ -385,7 +389,7 @@ def reconcile(event=None, context=None):
     grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "4200"))
     out = {"requeued": [], "failed": [], "stopped": []}
     rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}", "lane": f"eq.{lane()}",
-                                      "select": "id,input_key,include_copyright,error,started_at",
+                                      "select": "id,input_key,include_copyright,risk_genre,error,started_at",
                                       "order": "started_at.asc", "limit": "50"})
     for job in rows:
         jid = job["id"]
@@ -409,7 +413,7 @@ def reconcile(event=None, context=None):
             continue   # 그 사이 워커·다른 처리가 바꿨다
         try:
             _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
-                jid, job["input_key"], bool(job.get("include_copyright", True))))
+                jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
             out["requeued"].append(jid)
         except Exception as e:
             supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
