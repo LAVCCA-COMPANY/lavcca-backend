@@ -33,6 +33,13 @@ px "select public.lavcca_llm_record('$(cid 1)','done',0.01,100,10,'{}'::jsonb)" 
 F0=$(fn); A0=$(acl); R0=$(rls); C0=$(cols); L0=$(ledger)
 check "0012 기준 지문(시드 원장 행 있음)" same "$(q "select count(*) > 0 from public.llm_calls")" t
 
+# 0: 적용 중 실패 → 전부 되돌아간다(파일 전체가 begin…commit 한 트랜잭션). commit 바로 앞에 실패 문장을 넣은 사본으로 확인
+sed 's/^commit;$/select 1 \/ 0;   -- 시험용 실패 주입\ncommit;/' "$M14" > "$WORK/0014_fail.sql"
+check "0 실패 주입 사본은 commit 앞에 실패 문장이 있다" grep -q '^select 1 / 0;' "$WORK/0014_fail.sql"
+check "0 실패 주입 적용은 오류로 끝난다" bash -c "! docker exec -i '$A' psql -U postgres -h localhost -d postgres -X -q -v ON_ERROR_STOP=1 < '$WORK/0014_fail.sql' >/dev/null 2>&1"
+check "0 실패 뒤 함수 = 0012(BUSY 없음)" same "$(fn)|$(busy)" "$F0|falsefalse"
+check "0 실패 뒤 권한·RLS·원장 그대로" same "$(acl)|$(rls)|$(ledger)" "$A0|$R0|$L0"
+
 # A: 0012 → 0014
 check "A 0014 적용" apply "$M14"
 FA=$(fn); check "A 함수 2개 BUSY 포함" same "$(busy)" truetrue

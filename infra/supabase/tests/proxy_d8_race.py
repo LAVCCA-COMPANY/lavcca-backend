@@ -46,7 +46,7 @@ def _db():
 lock, live = threading.Lock(), {"now": 0, "max": 0, "gen": 0}
 
 
-def fake_gemini(model, method, body, timeout):
+def fake_gemini(model, method, body, timeout, key=None):
     if method == "countTokens":
         return 200, b'{"totalTokens": 4000}'
     with lock:
@@ -60,6 +60,7 @@ def fake_gemini(model, method, body, timeout):
 
 llm_proxy.db = _db
 llm_proxy._gemini = fake_gemini
+llm_proxy._clients["secret"] = (float("inf"), {"gemini_api_key": "fake-not-a-key"})   # B단계 Secret 캐시 형식(만료, 값). 실제 Secret 없음
 llm_proxy.task_owner = lambda tid: (job, att) if not os.path.exists(f"/tmp/d8_gone_{job}") else None
 ctx = {"job": job, "attempt": att, "principal": "jihu", "task": "0" * 32}
 body = json.dumps({"contents": [{"role": "user", "parts": [{"text": "chunk"}]}], "generationConfig": {"maxOutputTokens": 65536}}).encode()
