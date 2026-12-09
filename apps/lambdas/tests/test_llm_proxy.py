@@ -139,7 +139,7 @@ def ev(path=f"/v1beta/models/gemini-3.8-flash:generateContent", body=None, metho
     raw = json.dumps({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]} if body is None else body)
     if b64:
         raw = base64.b64encode(raw.encode()).decode()
-    return {"requestContext": {"http": {"method": method}, "authorization": {"iam": {"userArn": arn}}},
+    return {"requestContext": {"http": {"method": method}, "authorizer": {"iam": {"userArn": arn}}},
             "rawPath": path, "rawQueryString": query, "headers": h, "body": raw, "isBase64Encoded": b64}
 
 

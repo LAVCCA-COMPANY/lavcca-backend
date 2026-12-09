@@ -62,7 +62,7 @@ def chain(w):
                 return
             path, _, query = self.path.partition("?")
             r = llm_proxy.handler({"requestContext": {"http": {"method": self.command},
-                                                      "authorization": {"iam": {"userArn": f"arn:aws:sts::111122223333:assumed-role/{ROLE}/{TASK}"}}},
+                                                      "authorizer": {"iam": {"userArn": f"arn:aws:sts::111122223333:assumed-role/{ROLE}/{TASK}"}}},
                                    "rawPath": path, "rawQueryString": query, "headers": h,
                                    "body": body.decode(), "isBase64Encoded": False})
             out = (r.get("body") or "").encode()
