@@ -520,8 +520,26 @@ Resources:
   ProxyUrl:
     Type: AWS::Lambda::Url
     Properties: { TargetFunctionArn: !GetAtt ProxyFunction.Arn, AuthType: AWS_IAM, InvokeMode: BUFFERED }
-  # No resource policy: same-account callers need both actions in their identity policy, which only TaskRole has (plus admins,
-  # who still fail checks 1-4 in llm_proxy.py: caller ARN = TaskRole/<task id>, DescribeTasks, job token, DB).
+  # Resource policy (P3-6 retest 403, 2026-12-09): TaskRole's identity policy gates lambda:InvokeFunction on
+  # lambda:InvokedViaFunctionUrl, a key AWS documents for resource-based policies (AddPermission). The live call was
+  # refused with "requires both lambda:InvokeFunctionUrl and lambda:InvokeFunction", so grant both here, exactly as the
+  # urls-auth example: TaskRole only, this function only, URL with AWS_IAM only. Direct Invoke stays denied (no
+  # statement allows it without the URL key). Admins and other roles get nothing from these and still fail
+  # checks 1-4 in llm_proxy.py (caller ARN = TaskRole/<task id>, DescribeTasks, job token, DB).
+  ProxyUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt ProxyFunction.Arn
+      Action: lambda:InvokeFunctionUrl
+      Principal: !GetAtt TaskRole.Arn
+      FunctionUrlAuthType: AWS_IAM
+  ProxyViaUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt ProxyFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: !GetAtt TaskRole.Arn
+      InvokedViaFunctionUrl: true
 
   # ── queue + sandbox dispatcher / task-stopped / reconciler (same code, LANE=sandbox) ──
   DeadLetterQueue:
