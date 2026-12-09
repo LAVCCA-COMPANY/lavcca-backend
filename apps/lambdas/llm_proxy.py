@@ -281,6 +281,14 @@ def _remaining_sec(context) -> float:
     return ms / 1000
 
 
+def generate_enabled() -> bool:
+    """LLM_GENERATE_ENABLED: 없으면 true(지금 동작 그대로). 정확히 true/false 가 아니면 잘못된 설정 → 차단(비용 쪽 안전)."""
+    v = os.environ.get("LLM_GENERATE_ENABLED", "true").strip().lower()
+    if v not in ("true", "false"):
+        _log(code="LLM_GENERATE_ENABLED_INVALID")
+    return v == "true"
+
+
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
     price = prices().get(model)
     if not price:
@@ -432,6 +440,9 @@ def handler(event, context=None):
             _log(route=route, denied=why)
             return _err(403, "OWNERSHIP")
         if route == "generate":
+            if not generate_enabled():   # 인증·소유·토큰 통과 뒤, 예약·Gemini 전
+                _log(route=route, code="LLM_DISABLED")
+                return _err(403, "LLM_DISABLED")
             return generate(ctx, m.group(1), body, headers, context)
         return update_job(ctx, query, body) if route == "jobs" else add_steps(ctx, body)
     except DbRejected as e:
