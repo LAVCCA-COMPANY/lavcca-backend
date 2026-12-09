@@ -211,9 +211,6 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
             or ctype != MIME.get(os.path.splitext(job["input_key"])[1])):
         return _err(400, "UPLOAD_MISMATCH", "업로드된 파일의 크기·형식이 요청과 다릅니다.")
 
-    # 재투입(reconcile)은 DB 행으로 메시지를 다시 만들어서, 고른 장르를 행에도 남긴다. 안 골랐으면 null(다시 제출할 때 이전 값이 남지 않게)
-    supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.uploading"}, {"risk_genre": genre})
-
     # 예약과 uploading→queued 를 DB 한 트랜잭션으로(0011). 동시에 두 번 눌러도 한 번만 예약·queued, 진 쪽은 아무것도 바꾸지 않는다
     try:
         res = supabase().rpc("lavcca_budget_submit", dict(owner_args, p_job_id=job_id, p_input_bytes=size))
@@ -226,10 +223,14 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
         print(f"제출 거부: {job_id} {code}")
         return _err(BUDGET_DENY[code][0], code, BUDGET_DENY[code][1])
     try:
+        # 장르는 예약·queued 를 이긴 이 요청만 쓴다(진 요청·거부된 요청은 행을 안 바꾼다) — 동시에 다른 장르로 눌러도 행 = 메시지.
+        # 메시지보다 먼저 쓴다: dispatcher claim·reconcile 재투입은 행의 값을 쓴다. 안 골랐으면 null(이전 시도의 값이 남지 않게).
+        # 쓰기에 실패하면 아래 되돌림(uploading·예약 해제) — 메시지를 보내지 않는다.
+        supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"risk_genre": genre})
         sqs().send_message(QueueUrl=_env(queue_env), MessageBody=jobmsg.build(
             job_id, job["input_key"], job["include_copyright"], genre=genre))
     except Exception:
-        # 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게.
+        # 장르를 못 썼거나 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게.
         # 전송 결과가 불확실해도(메시지가 실제로 갔을 수 있음) 되돌림이 성공했다면 dispatcher 의 claim(queued→running)이 실패해 태스크가 뜨지 않는다.
         # 예약 해제는 되돌림이 이 요청에서 실제로 일어났을 때만. 이미 dispatcher 가 잡았으면(running) 되돌림 0행 → 해제하지 않는다
         if supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"status": "uploading"}):

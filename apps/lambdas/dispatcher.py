@@ -255,6 +255,8 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            if "risk_genre" in claimed[0]:   # 0013 뒤: 장르는 행이 기준(api 가 메시지보다 먼저 씀 — 늦게 온 옛 메시지와 달라도 reconcile 과 같은 값)
+                msg = {**msg, "genre": claimed[0]["risk_genre"]}
         except Exception as e:
             print(f"실패: {rec.get('messageId')} {type(e).__name__}: {e}")
             failures.append({"itemIdentifier": rec["messageId"]})

@@ -5,7 +5,8 @@ jobmsg.py — SQS 작업 메시지 계약 v1 (api.py 가 만들고 dispatcher.py
    "include_copyright": true|false, "defers": <0 이상 정수, 선택>, "genre": "auto"|"G01"~"G20" (선택)}
 
 genre = 리스크 라벨 장르 세트(사용자가 업로드 때 고른 것). 없으면 워커·엔진 기본값(RISK_LABEL_GENRE, 지금 auto).
-새 선택 필드라 옛 dispatcher 는 "모르는 필드"로 거부한다 — dispatcher 를 먼저 배포하고 api 를 바꾼다.
+새 선택 필드라 옛 dispatcher 는 "모르는 필드"로 거부한다 — 모든 lane 의 dispatcher·워커가 genre 를 알게 된 뒤에만 클라이언트(웹·CLI)가 genre 를 보낸다.
+dispatcher 는 claim 한 행의 jobs.risk_genre(0013)를 기준으로 워커에 넘긴다(메시지 값은 0013 전 호환용).
 
 모르는 필드·다른 버전은 거부한다(조용히 버리지 않고 dispatcher 가 실패로 돌려 DLQ 로 보낸다).
 버전을 올리면 dispatcher 가 두 버전을 함께 읽게 먼저 배포하고, 그 뒤에 api 를 바꾼다.

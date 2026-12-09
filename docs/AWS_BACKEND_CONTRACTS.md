@@ -11,7 +11,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 요청 | 성공 | 본문 |
 |---|---|---|
 | `POST /jobs` `{"file_name": str, "size_bytes": int, "include_copyright"?: bool(기본 true)}` | 201 | `{"job_id", "upload": {"url", "fields"}, "expires_in": 900}` |
-| `POST /jobs/{id}/submit` `{"genre"?: "auto"\|"G01"~"G20"}` | 202 | `{"job_id", "status": "queued"}` — `genre` = 사용자가 고른 리스크 라벨 장르(없으면 엔진 기본값 auto). `jobs.risk_genre`(0013, PM 승인 대기)에도 기록. 내부·sandbox submit 도 같은 본문 |
+| `POST /jobs/{id}/submit` `{"genre"?: "auto"\|"G01"~"G20"}` | 202 | `{"job_id", "status": "queued"}` — `genre` = 사용자가 고른 리스크 라벨 장르(없으면 엔진 기본값 auto). `jobs.risk_genre`(0013, PM 승인 대기)에도 기록 — 예약·queued 를 이긴 요청만, 메시지 전송 전에(진·거부된 요청은 안 씀, 기록 실패 시 되돌림). 내부·sandbox submit 도 같은 본문 |
 | `GET /jobs/{id}/files` | 200 | `{"job_id", "status", "files": [{"name", "bytes", "url"}], "expires_in": 600}` |
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
@@ -66,7 +66,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 `{"v": 1, "job_id", "input_key": "<UPLOAD_PREFIX><job_id>/<파일명>", "include_copyright": bool, "defers"?: int≥0, "genre"?: "auto"|"G01"~"G20"}`
 - 만드는 곳: api `submit`, dispatcher 지연 재전송·reconcile 재투입(`jobs.risk_genre`). 읽는 곳: dispatcher → 워커 `--genre`. 비밀·토큰·사용자 ID 없음.
-- `genre` 는 선택 필드(없으면 워커가 `--genre` 를 안 넘기고 엔진 기본값). 옛 dispatcher 는 모르는 필드로 거부하므로 **배포 순서: 0013 마이그레이션 → dispatcher·워커 이미지 → api**.
+- `genre` 는 선택 필드(없으면 워커가 `--genre` 를 안 넘기고 엔진 기본값). dispatcher 는 claim 한 행의 `risk_genre` 를 기준으로 워커에 넘긴다(메시지와 다르면 행 — reconcile 재투입과 같은 값). 옛 dispatcher 는 모르는 필드로 거부하므로 **배포 순서: 0013 마이그레이션 → 엔진(ai-engine.ref)·워커 이미지(공용·Sandbox) → Lambda 코드 묶음(공용 스택, Sandbox 스택) → 웹 UI**. Lambda 4개는 코드 묶음 하나라 dispatcher·api 가 함께 바뀐다 — 클라이언트가 genre 를 보내기 시작하는 웹 UI 를 맨 뒤에 둔다.
 - `v` 는 **정수** 1 만(`true`·`1.0`·`"1"` 거부), `job_id` 는 `[A-Za-z0-9_-]{1,64}` 전체 일치(끝 줄바꿈 거부). `defers` 없는 v1 메시지도 읽는다.
 - 다른 버전·모르는 필드·형식 오류 → 거부 → `batchItemFailures` → 재시도 후 **DLQ**(예전 코드는 JSON 아니면 조용히 버렸다).
 - 버전 올리기: dispatcher 가 v1·v2 를 함께 읽게 먼저 배포 → api 를 v2 로 → v1 이 큐에서 사라진 뒤 v1 읽기 제거.
