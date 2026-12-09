@@ -4,7 +4,9 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
   POST /jobs                {"file_name", "size_bytes", "include_copyright"?}
        → 일일 한도 확인과 jobs 행(uploading) 생성을 DB 함수 하나로(lavcca_create_job, 0005), S3 presigned POST(크기 제한 포함) 발급
-  POST /jobs/{id}/submit    업로드 끝난 뒤 호출 → 객체 확인, 비용 예약 + jobs=queued(lavcca_budget_submit, 0011 — 한 트랜잭션), SQS 에 넣음.
+  POST /jobs/{id}/submit    {"genre"?} 업로드 끝난 뒤 호출 → 객체 확인, 비용 예약 + jobs=queued(lavcca_budget_submit, 0011 — 한 트랜잭션), SQS 에 넣음.
+                            genre = 사용자가 고른 리스크 라벨 장르("auto" 또는 "G01"~"G20", 없으면 엔진 기본값). jobs.risk_genre(0013)에도 적어
+                            재투입 때 그대로 쓴다. 내부·sandbox submit 도 같은 본문을 받는다.
                             예산 거부: 402 BUDGET_EXCEEDED / 423 BUDGET_HOLD / 503 HALTED·BUDGET_UNAVAILABLE(상태 그대로, 큐에 안 넣음).
                             고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
   GET  /jobs/{id}/files     ok/partial 작업의 고객용 리포트(report.pdf·report.md) presigned GET 링크
@@ -177,8 +179,8 @@ def create_job(user, body):
     return _upload_created(job_id, key, name)
 
 
-def submit_job(user, job_id):
-    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]})
+def submit_job(user, job_id, body):
+    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body)
 
 
 # lavcca_budget_submit 거부 코드 → HTTP. 모르는 코드는 503(안전한 쪽 — 큐에 넣지 않는다)
@@ -189,7 +191,12 @@ BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": 
                "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
 
 
-def _submit(job, job_id, owner_args, queue_env="QUEUE_URL"):
+def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
+    if body is None:
+        return _err(400, "INVALID_JSON", "JSON 본문 필요")
+    genre = body.get("genre")
+    if genre is not None and not (isinstance(genre, str) and jobmsg.GENRE_RE.match(genre)):
+        return _err(400, "INVALID_GENRE", "genre 는 auto 또는 G01~G20")
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
@@ -216,10 +223,14 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL"):
         print(f"제출 거부: {job_id} {code}")
         return _err(BUDGET_DENY[code][0], code, BUDGET_DENY[code][1])
     try:
+        # 장르는 예약·queued 를 이긴 이 요청만 쓴다(진 요청·거부된 요청은 행을 안 바꾼다) — 동시에 다른 장르로 눌러도 행 = 메시지.
+        # 메시지보다 먼저 쓴다: dispatcher claim·reconcile 재투입은 행의 값을 쓴다. 안 골랐으면 null(이전 시도의 값이 남지 않게).
+        # 쓰기에 실패하면 아래 되돌림(uploading·예약 해제) — 메시지를 보내지 않는다.
+        supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"risk_genre": genre})
         sqs().send_message(QueueUrl=_env(queue_env), MessageBody=jobmsg.build(
-            job_id, job["input_key"], job["include_copyright"]))
+            job_id, job["input_key"], job["include_copyright"], genre=genre))
     except Exception:
-        # 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게.
+        # 장르를 못 썼거나 큐에 못 넣었으면 queued 로 남기지 않는다(아무도 안 가져가는 작업) — 되돌려 다시 제출할 수 있게.
         # 전송 결과가 불확실해도(메시지가 실제로 갔을 수 있음) 되돌림이 성공했다면 dispatcher 의 claim(queued→running)이 실패해 태스크가 뜨지 않는다.
         # 예약 해제는 되돌림이 이 요청에서 실제로 일어났을 때만. 이미 dispatcher 가 잡았으면(running) 되돌림 0행 → 해제하지 않는다
         if supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued"}, {"status": "uploading"}):
@@ -316,7 +327,7 @@ def _internal_route(event, method, path):
         if not (sandbox_submit_enabled() if lane == "sandbox" else internal_submit_enabled()):   # 먼저 막는다 — 조회·상태 변경·큐 전송 전
             return _err(403, "SUBMIT_DISABLED", "지금은 내부 분석 제출이 꺼져 있습니다(PM 승인 필요).")
         return _submit(_job_by_owner(owner, m.group(2)), m.group(2), {"p_principal": who.principal_id, "p_user_id": None},
-                       "SANDBOX_QUEUE_URL" if lane == "sandbox" else "QUEUE_URL")
+                       "SANDBOX_QUEUE_URL" if lane == "sandbox" else "QUEUE_URL", _json_body(event))
     if m and method == "GET" and m.group(3) == "/files":
         return _files(_job_by_owner(owner, m.group(2), INTERNAL_FILE_FIELDS), m.group(2), INTERNAL_FILES)
     if path == "/internal/v1/budget" and method == "GET":
@@ -439,7 +450,7 @@ def _route(event):
         return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(user, body)
     m = JOB_PATH_RE.match(path)
     if m and method == "POST" and m.group(2) == "submit":
-        return submit_job(user, m.group(1))
+        return submit_job(user, m.group(1), _json_body(event))
     if m and method == "GET" and m.group(2) == "files":
         return job_files(user, m.group(1))
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")

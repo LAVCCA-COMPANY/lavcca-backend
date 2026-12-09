@@ -67,6 +67,11 @@ Parameters:
   LlmMaxOutputTokens:
     Type: Number
     Default: 65536
+  LlmGenerateEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: false = Proxy 가 인증 뒤 generate 를 예약·Gemini 전에 403 LLM_DISABLED (정상 토큰 탐침용). 상태·단계 기록은 그대로.
   LlmOutputReserveFactor:
     Type: String
     Default: "2"
@@ -595,6 +600,7 @@ Resources:
           LLM_PRICES_PER_1M: !Ref LlmPricesPer1M
           LLM_MAX_OUTPUT_TOKENS: !Ref LlmMaxOutputTokens
           LLM_OUTPUT_RESERVE_FACTOR: !Ref LlmOutputReserveFactor
+          LLM_GENERATE_ENABLED: !Ref LlmGenerateEnabled
           COUNT_TOKENS_PER_MIN: !Ref CountTokensPerMin
           OUTPUT_BUCKET: !Ref OutputBucket
           SANDBOX_OUTPUT_ROOT: sandbox-output/

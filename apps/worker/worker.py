@@ -3,6 +3,7 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
 
   python worker.py --job-id JOB123 --input /data/in/video.mp4 --output-dir /data/out/JOB123
   python worker.py ... --no-copyright        # 위기 분석만
+  python worker.py ... --genre G08           # 리스크 라벨 장르 세트(사용자 선택, auto·G01~G20). 없으면 엔진 기본값(RISK_LABEL_GENRE)
   python worker.py --job-id JOB123 --input s3://lavcca-dev-customer-uploads/uploads/JOB123/video.mp4 \
                    --output-dir /tmp/out --output-s3 s3://lavcca-dev-datalake/ai-output/JOB123/attempts/<uuid>/ \
                    --attempt-id <uuid>      # ECS(dispatcher 가 부여): 이 시도가 jobs.attempt_id 일 때만 상태를 쓰고 결과를 공개
@@ -70,6 +71,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
 FINAL_WRITE_TRIES = 3
 # 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·429·502·503·504 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
@@ -509,6 +511,7 @@ def parse_args(argv=None):
     p.add_argument("--output-dir", required=True, help="결과를 쓸 폴더(없으면 만든다)")
     p.add_argument("--output-s3", help="끝난 뒤 결과 폴더를 올릴 s3://버킷/접두사/")
     p.add_argument("--no-copyright", action="store_true", help="저작권 분석 생략")
+    p.add_argument("--genre", help="리스크 라벨 장르 세트: auto 또는 G01~G20 (없으면 엔진 기본값)")
     p.add_argument("--attempt-id", help="dispatcher 가 부여한 실행 시도 uuid(jobs.attempt_id) — ECS 실행에 필수")
     p.add_argument("--timeout-sec", type=int, default=int(os.getenv("WORKER_TIMEOUT_SEC", "3600")),
                    help="작업 전체 제한 시간(초, 0=끔). 기본 env WORKER_TIMEOUT_SEC 또는 3600")
@@ -517,6 +520,8 @@ def parse_args(argv=None):
         p.error("--timeout-sec 는 0 이상")
     if not JOB_ID_RE.match(a.job_id):
         p.error("--job-id 는 영문·숫자·_- 1~64자")
+    if a.genre is not None and not GENRE_RE.match(a.genre):
+        p.error("--genre 는 auto 또는 G01~G20")
     if a.attempt_id is not None:
         if not ATTEMPT_ID_RE.match(a.attempt_id):
             p.error("--attempt-id 는 소문자 uuid")
@@ -548,6 +553,7 @@ def run_job(args) -> dict:
         "status": "failed",
         "input": str(args.input),
         "copyright_requested": do_copyright,
+        "genre_requested": args.genre,
         "copyright_ok": None,
         "outputs": {},
         "steps": [],
@@ -594,7 +600,8 @@ def run_job(args) -> dict:
         report, json_path = steps.run(
             "analyze", v193.analyze_only, system, str(video),
             on_video_ready=runner.start if runner else None,
-            transcript_dir=str(out / "transcripts"))
+            transcript_dir=str(out / "transcripts"),
+            **({"genre": args.genre} if args.genre else {}))   # 안 골랐으면 인자를 안 넘긴다(장르 인자 없는 엔진과도 동작)
 
         copyright_results = steps.run("copyright_wait", runner.result) if runner else None
         if runner:

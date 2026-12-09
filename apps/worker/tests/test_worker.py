@@ -517,3 +517,20 @@ def test_cloud_worker_requires_claim_and_supabase(monkeypatch, tmp_path, claim, 
         args.extend(["--attempt-id", claim])
     assert worker.main(args) == 1
     assert not (out / "job_result.json").exists()
+
+
+def test_genre_passed_to_engine_only_when_given(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
+    fake, seen = sys.modules["mvp_ver_1_9_3"], []
+    real = fake.analyze_only
+    fake.analyze_only = lambda system, video, **kw: seen.append(kw.get("genre", "없음")) or real(
+        system, video, **{k: v for k, v in kw.items() if k != "genre"})
+    code, res = _run(tmp_path, monkeypatch, "--genre", "G08")
+    assert (code, res["status"], res["genre_requested"]) == (0, "ok", "G08")
+    _run(tmp_path, monkeypatch)
+    _run(tmp_path, monkeypatch, "--genre", "auto")   # 사용자가 'AI 자동 선택'을 고름 — 엔진에 auto 를 명시로 넘긴다
+    assert seen == ["G08", "없음", "auto"]   # 안 골랐으면 인자를 넘기지 않는다(장르 인자 없는 옛 엔진도 동작)
+    video = tmp_path / "v.mp4"
+    for bad in ("G21", "off", "g08"):
+        with pytest.raises(SystemExit):
+            worker.parse_args(["--job-id", "j1", "--input", str(video), "--output-dir", "o", "--genre", bad])

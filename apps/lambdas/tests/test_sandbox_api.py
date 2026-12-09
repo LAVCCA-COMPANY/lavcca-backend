@@ -100,3 +100,16 @@ def test_files_from_member_sandbox_output_only(supa):
 def test_sandbox_paths_need_signature_first(supa, method, path):
     assert call(iam_ev(method, path))[0] == 401
     assert supa.job_selects == [] and supa.rpcs == []
+
+
+def test_submit_genre_and_bodyless_on_sandbox_lane(supa, monkeypatch):
+    """장르는 sandbox 큐로만, 본문 없는 옛 sandbox submit(P3-6 CLI)도 그대로 202."""
+    api._clients["s3"] = FakeS3({"internal/jihu/s_up/a.mp4": 9})
+    monkeypatch.setenv("SANDBOX_SUBMIT_ENABLED", "true")
+    assert call(iam_ev("POST", f"{SB}/s_up/submit", JIHU, body={"genre": "G99"}))[1]["code"] == "INVALID_GENRE"
+    assert ok(iam_ev("POST", f"{SB}/s_up/submit", JIHU, body={"genre": "G03"}), 202)["status"] == "queued"
+    assert [(m.get("genre"), q) for m, _, q in api._clients["sqs"].sent] == [("G03", "q-sandbox")]
+    assert supa.jobs["s_up"]["risk_genre"] == "G03"
+    supa.jobs["s_up"].update(status="uploading")
+    ok(iam_ev("POST", f"{SB}/s_up/submit", JIHU), 202)
+    assert "genre" not in api._clients["sqs"].sent[-1][0] and supa.jobs["s_up"]["risk_genre"] is None
