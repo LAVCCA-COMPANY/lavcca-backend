@@ -114,7 +114,7 @@ def test_task_role_identity_policy_unchanged_and_still_scoped():
     st = {s["Sid"]: s for s in T["TaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]}
     assert st["CallProxyOnlyViaUrl"]["Condition"] == {"Bool": {"lambda:InvokedViaFunctionUrl": "true"}}
     assert st["CallProxyUrl"]["Condition"] == {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
-    proxy = [{"!GetAtt": "ProxyFunction.Arn"}, {"!Sub": "${ProxyFunction.Arn}:*"}]   # 버전 없는 ARN + 버전 붙은 ARN(R13 탐침)
+    proxy = [{"!GetAtt": "ProxyFunction.Arn"}, {"!Sub": "${ProxyFunction.Arn}:$LATEST"}]   # 비한정 ARN + $LATEST 만(R13 탐침, PM 4단계)
     assert st["DenyOtherFunctions"]["Effect"] == "Deny" and st["DenyOtherFunctions"]["NotResource"] == proxy
     assert st["CallProxyUrl"]["Resource"] == proxy and st["CallProxyOnlyViaUrl"]["Resource"] == proxy
     assert st["DenyEverythingElse"]["Resource"] == "*"   # 다른 함수·서비스 거부는 그대로
