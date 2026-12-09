@@ -584,10 +584,12 @@ Resources:
         Variables:
           LLM_PROXY_SECRET_ARN: !Ref ProxySecretArn
           JOB_TOKEN_SECRET_ARN: !Ref JobTokenSecret
-          SANDBOX_TASK_ROLES: !If    # principal → task role; Proxy requires token principal = calling role's principal
+          # principal → task role; Proxy requires token principal = calling role's principal.
+          # ARNs from the fixed role names, not GetAtt: TaskRole policies reference ProxyFunction.Arn (GetAtt here = cycle).
+          SANDBOX_TASK_ROLES: !If
             - HasPm
-            - !Sub '{"${Principal}":"${TaskRole.Arn}","${PmPrincipal}":"${PmTaskRole.Arn}"}'
-            - !Sub '{"${Principal}":"${TaskRole.Arn}"}'
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole","${PmPrincipal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRolePm"}'
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole"}'
           SANDBOX_CLUSTER: lavcca-sandbox
           SANDBOX_TASK_FAMILY: lavcca-sandbox-worker
           LLM_PRICES_PER_1M: !Ref LlmPricesPer1M
@@ -776,8 +778,8 @@ Resources:
           OUTPUT_PREFIX: sandbox-output/    # + <job owner>/
           SANDBOX_TASK_ROLES: !If
             - HasPm
-            - !Sub '{"${Principal}":"${TaskRole.Arn}","${PmPrincipal}":"${PmTaskRole.Arn}"}'
-            - !Sub '{"${Principal}":"${TaskRole.Arn}"}'
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole","${PmPrincipal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRolePm"}'
+            - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole"}'
           QUEUE_URL: !Ref JobsQueue
           MAX_RUNNING: "1"
           MAX_RECEIVES: !Ref MaxReceives
