@@ -204,7 +204,8 @@ def _log(**kv):
 
 # ── 소유권 ───────────────────────────────────────────────────────
 def caller_task_id(event: dict) -> str | None:
-    iam = (((event.get("requestContext") or {}).get("authorization") or {}).get("iam") or {})
+    # Function URL(AWS_IAM) 은 requestContext.authorizer.iam 에 넣는다(AWS 문서 urls-invocation). "authorization" 은 없는 키 → R17 탐침 denied=caller
+    iam = (((event.get("requestContext") or {}).get("authorizer") or {}).get("iam") or {})
     m = CALLER_RE.match(str(iam.get("userArn") or ""))
     if not m or m.group(1) != _env("SANDBOX_TASK_ROLE_NAME") or not TASK_ID_RE.match(m.group(2)):
         return None
