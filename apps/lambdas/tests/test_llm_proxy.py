@@ -116,7 +116,7 @@ def w(monkeypatch):
         monkeypatch.setenv(k, v)
     ecs, sb, gem = FakeECS(), FakeDb(), FakeGemini()
     monkeypatch.setattr(llm_proxy, "_clients", {"ecs": ecs, "db": sb,
-                                                "secret": {"gemini_api_key": "PROXY-KEY"}, "token_key": KEY})
+                                                "secret": (float("inf"), {"gemini_api_key": "PROXY-KEY"}), "token_key": (float("inf"), KEY)})
     monkeypatch.setattr(llm_proxy, "_owner_cache", {})
     monkeypatch.setattr(llm_proxy, "_count_calls", {})
     monkeypatch.setattr(llm_proxy, "_open", gem)
@@ -346,7 +346,7 @@ def test_success_records_actual_cost_and_passes_response(w):
     a = rec(w)
     assert a["p_status"] == "done" and a["p_in_tokens"] == 1100 and a["p_out_tokens"] == 500
     assert a["p_cost_usd"] == pytest.approx(1100 * 0.75e-6 + 500 * 3.75e-6)
-    assert a["p_call_id"] == CALL
+    assert a["p_call_id"] == CALL and a["p_detail"] == {"http": 200, "thinking": 300}
 
 
 @pytest.mark.parametrize("st", [400, 429, 500, 503])
@@ -487,7 +487,7 @@ AQ_KEY = "AQ.Ab8RN6" + "fakeNotARealKey_-" * 4
 
 @pytest.mark.parametrize("case", ["ok", "google_error", "timeout", "record_fail", "count_fail"])
 def test_aq_auth_key_only_in_upstream_header(w, monkeypatch, capsys, case):
-    monkeypatch.setitem(llm_proxy._clients, "secret", {"gemini_api_key": AQ_KEY})
+    monkeypatch.setitem(llm_proxy._clients, "secret", (float("inf"), {"gemini_api_key": AQ_KEY}))
     if case == "google_error":
         w.gem.gen = (403, {"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "m"}})
     elif case == "timeout":
