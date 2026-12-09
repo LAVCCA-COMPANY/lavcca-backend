@@ -93,7 +93,7 @@ class FakeGemini:
         if method == "generateContent" and self.raise_on_gen:
             raise self.raise_on_gen
         st, body = self.count if method == "countTokens" else self.gen
-        raw = json.dumps(body).encode()
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
         if st >= 400:
             raise urllib.error.HTTPError(req.full_url, st, "x", {}, io.BytesIO(raw))
         return _Resp(st, raw)
@@ -502,3 +502,30 @@ def test_aq_auth_key_only_in_upstream_header(w, monkeypatch, capsys, case):
     out = capsys.readouterr()
     for text in (out.out, out.err, json.dumps(r)):
         assert AQ_KEY not in text and "AQ.Ab8RN6" not in text
+
+
+@pytest.mark.parametrize("body", [b"not json", json.dumps({"usageMetadata": {"promptTokenCount": -1}}).encode(),
+                                  json.dumps({"usageMetadata": {"candidatesTokenCount": "9"}}).encode()])
+def test_200_with_bad_body_or_usage_passes_through_and_records_failed(w, body):
+    """이미 과금됐을 수 있는 200 을 504 로 바꾸면 엔진이 재시도해 과금이 겹친다 → 그대로 돌려주고 최악값으로 기록."""
+    w.gem.gen = (200, body)
+    r = llm_proxy.handler(ev())
+    assert r["statusCode"] == 200 and r["body"] == body.decode()
+    a = rec(w)
+    assert a["p_status"] == "failed" and a["p_cost_usd"] is None
+
+
+def test_gemini_key_read_once_before_reservation(w, monkeypatch):
+    n = []
+    real = llm_proxy._secret
+    monkeypatch.setattr(llm_proxy, "_secret", lambda: n.append(1) or real())
+    llm_proxy.handler(ev())
+    assert len(n) == 1 and rec(w)["p_status"] == "done"
+
+
+def test_secret_failure_before_reservation_makes_no_gate_or_gemini_call(w, monkeypatch):
+    def boom():
+        raise llm_proxy.Unavailable("secret secret: x")
+    monkeypatch.setattr(llm_proxy, "_secret", boom)
+    r = llm_proxy.handler(ev())
+    assert r["statusCode"] == 503 and not w.gem.reqs and "lavcca_llm_gate" not in [c[0] for c in w.sb.rpcs]

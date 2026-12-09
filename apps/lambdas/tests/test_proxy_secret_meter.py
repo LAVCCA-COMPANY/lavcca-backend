@@ -121,7 +121,7 @@ def test_handler_returns_503_on_secret_failure(env, monkeypatch):
 
 def test_db_connects_with_current_secret_and_auth_failure_forces_reread(env, monkeypatch):
     pgx = pytest.importorskip("pg8000.exceptions")
-    use, _, clients = env
+    use, now, clients = env
     sm = use(SM(GOOD, {**GOOD, "db_password": "PW-NEW"}))
     seen = []
 
@@ -137,31 +137,47 @@ def test_db_connects_with_current_secret_and_auth_failure_forces_reread(env, mon
     d = llm_proxy.db()
     with pytest.raises(llm_proxy.Unavailable):
         d.call("lavcca_sandbox_job_update", "j", "a", {})
-    assert "secret" not in clients                       # 다음 연결은 TTL 을 기다리지 않고 다시 읽는다
+    assert "secret" in clients                           # 읽은 지 30초 안: 다시 읽지 않는다(조회 폭주 방지)
+    now[0] += llm_proxy.SECRET_REREAD_SEC
     with pytest.raises(llm_proxy.Unavailable):
         d.call("lavcca_sandbox_job_update", "j", "a", {})
-    assert seen == ["PW-VALUE", "PW-NEW"] and sm.n == 2
+    assert "secret" not in clients                       # 30초 지나면 TTL 을 기다리지 않고 다시 읽는다
+    with pytest.raises(llm_proxy.Unavailable):
+        d.call("lavcca_sandbox_job_update", "j", "a", {})
+    assert seen == ["PW-VALUE", "PW-VALUE", "PW-NEW"] and sm.n == 2
 
 
-# ── B3: thinking 토큰 ─────────────────────────────────────────────
-@pytest.mark.parametrize("um,inp,out,think", [
-    ({"promptTokenCount": 1000, "candidatesTokenCount": 200, "thoughtsTokenCount": 300}, 1000, 500, 300),
+# ── B3: thinking 토큰 (공식 UsageMetadata 계약: total = prompt + toolUsePrompt + thoughts + candidates, cached ⊂ prompt) ──
+@pytest.mark.parametrize("um,want", [
+    ({"promptTokenCount": 1000, "candidatesTokenCount": 200, "thoughtsTokenCount": 300},
+     {"in": 1000, "out": 500, "thinking": 300}),                                         # total 없음
     ({"promptTokenCount": 1000, "candidatesTokenCount": 200, "thoughtsTokenCount": 300, "totalTokenCount": 1500},
-     1000, 500, 300),                                                    # 분리 보고(Gemini 기본)
+     {"in": 1000, "out": 500, "thinking": 300}),                                         # 계약대로
     ({"promptTokenCount": 1000, "candidatesTokenCount": 500, "thoughtsTokenCount": 300, "totalTokenCount": 1500},
-     1000, 500, 300),                                                    # candidates 가 thinking 을 이미 포함 → 중복 없음
-    ({"promptTokenCount": 1000, "toolUsePromptTokenCount": 100, "candidatesTokenCount": 200}, 1100, 200, 0),
-    ({"promptTokenCount": 0, "candidatesTokenCount": 0}, 0, 0, 0),
+     {"in": 1000, "out": 800, "thinking": 300, "total": 1500}),                          # 불일치: 줄이지 않고 기록만
+    ({"promptTokenCount": 1000, "toolUsePromptTokenCount": 100, "candidatesTokenCount": 200, "totalTokenCount": 1300},
+     {"in": 1100, "out": 200, "thinking": 0}),                                           # tool-use prompt 는 입력
+    ({"promptTokenCount": 1000, "cachedContentTokenCount": 600, "candidatesTokenCount": 200, "totalTokenCount": 1200},
+     {"in": 1000, "out": 200, "thinking": 0, "cached": 600}),                            # cached 는 prompt 안 — 더하지 않음
+    ({"promptTokenCount": 0, "candidatesTokenCount": 0}, {"in": 0, "out": 0, "thinking": 0}),
+    ({"promptTokenCount": 10, "thoughtsTokenCount": None}, {"in": 10, "out": 0, "thinking": 0}),
 ])
-def test_usage_counts_thinking_once(um, inp, out, think):
-    assert llm_proxy._usage(um) == ({"in": inp, "out": out}, think)
+def test_usage_follows_official_contract(um, want):
+    assert llm_proxy._usage(um) == want
 
 
-def test_r29_tokens_reproduce_recorded_costs():
-    """R29 실측(입력 20147, 출력 3972 = thinking 1673 포함): 12월 단가 → 엔진 추정 $0.030005, 2027 단가 → Proxy $0.060010(호출별 반올림 합)."""
-    usage, think = llm_proxy._usage({"promptTokenCount": 20147, "candidatesTokenCount": 3972 - 1673,
-                                     "thoughtsTokenCount": 1673, "totalTokenCount": 20147 + 3972})
-    assert usage == {"in": 20147, "out": 3972} and think == 1673
-    dec = llm_proxy._usd(usage["in"], 0.75) + llm_proxy._usd(usage["out"], 3.75)
-    y27 = llm_proxy._usd(usage["in"], 1.5) + llm_proxy._usd(usage["out"], 7.5)
+@pytest.mark.parametrize("um", [None, {}, [], {"promptTokenCount": -1}, {"promptTokenCount": "100"},
+                                {"candidatesTokenCount": 1.5}, {"thoughtsTokenCount": True},
+                                {"promptTokenCount": 10, "totalTokenCount": -5}, {"promptTokenCount": [1]}])
+def test_abnormal_usage_is_rejected(um):
+    assert llm_proxy._usage(um) is None          # → 기록 failed(최악값 정산), 과소 계량 없음
+
+
+def test_r29_r30_tokens_reproduce_recorded_costs():
+    """R29·R30 실측(9회 합: 입력 20147, 출력 3972 = 응답 2299 + thinking 1673): 12월 단가 → 엔진 $0.030005, 2027 단가 → Proxy $0.060010."""
+    u = llm_proxy._usage({"promptTokenCount": 20147, "candidatesTokenCount": 3972 - 1673,
+                          "thoughtsTokenCount": 1673, "totalTokenCount": 20147 + 3972})
+    assert u == {"in": 20147, "out": 3972, "thinking": 1673}
+    dec = llm_proxy._usd(u["in"], 0.75) + llm_proxy._usd(u["out"], 3.75)
+    y27 = llm_proxy._usd(u["in"], 1.5) + llm_proxy._usd(u["out"], 7.5)
     assert round(dec, 6) == 0.030005 and abs(y27 - 0.060010) < 2e-6 and y27 == pytest.approx(2 * dec)
