@@ -190,6 +190,11 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _failed(error: str) -> dict:
+    """실패로 끝내는 jobs 갱신 필드. 워커가 최종 상태를 못 쓰고 끝난 경우에도 finished_at 을 남긴다(P3-6: null 로 남던 문제)."""
+    return {"status": "failed", "error": error, "finished_at": _utcnow().isoformat()}
+
+
 def _now() -> str:
     return _utcnow().isoformat(timespec="seconds")
 
@@ -274,7 +279,7 @@ def dispatch(event, context=None):
                     print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
                     continue
                 code = code if isinstance(code, str) and code.isupper() else "BUDGET_UNAVAILABLE"
-                if _jobs(job_id, "eq.running", {"status": "failed", "error": f"{code}: 예산 확인에서 실행 거부"[:500]}, attempt_id):
+                if _jobs(job_id, "eq.running", _failed(f"{code}: 예산 확인에서 실행 거부"[:500]), attempt_id):
                     _release(job_id, f"dispatch_denied:{code}")
                 print(f"예산 거부(RunTask 없음): {job_id} {code}")
                 continue
@@ -292,7 +297,7 @@ def dispatch(event, context=None):
             last = int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
                 # 태스크는 확실히 안 떴다(거부·실패 응답·예산 RPC 오류) — failed 로 바꾼 뒤에만 예약 해제
-                if _jobs(job_id, "eq.running", {"status": "failed", "error": f"워커 시작 실패: {type(e).__name__}"[:500]}, attempt_id):
+                if _jobs(job_id, "eq.running", _failed(f"워커 시작 실패: {type(e).__name__}"[:500]), attempt_id):
                     _release(job_id, f"dispatch_failed:{type(e).__name__}")
             else:
                 _jobs(job_id, "eq.running", {"status": "queued"}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
@@ -335,7 +340,7 @@ def task_stopped(event, context=None):
     else:
         # 이 태스크의 시도가 아직 현재 running 일 때만. 워커가 이미 끝냈거나 새 시도가 잡았으면 바뀌는 행이 없다
         reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
-        out["marked_failed"] = _jobs(job_id, "eq.running", {"status": "failed", "error": reason}, attempt_id)
+        out["marked_failed"] = _jobs(job_id, "eq.running", _failed(reason), attempt_id)
     out["settle"] = _settle(job_id, attempt_id, d, exit_code)
     return out
 
@@ -406,7 +411,7 @@ def reconcile(event=None, context=None):
             continue
         if overdue or (job.get("error") or "").startswith(REQUEUE_MARK):
             why = "실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단 2회(태스크 없음)"
-            if supabase().update("jobs", same, {"status": "failed", "error": why}):
+            if supabase().update("jobs", same, _failed(why)):
                 out["failed"].append(jid)
             continue
         if not supabase().update("jobs", same, {"status": "queued", "error": REQUEUE_MARK}):
@@ -417,12 +422,12 @@ def reconcile(event=None, context=None):
             out["requeued"].append(jid)
         except Exception as e:
             supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
-                              {"status": "failed", "error": f"재투입 실패: {type(e).__name__}"})
+                              _failed(f"재투입 실패: {type(e).__name__}"))
             out["failed"].append(jid)
     for job in supabase().select("jobs", {"status": "eq.queued", "submitted_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
                                           "lane": f"eq.{lane()}", "select": "id", "limit": "50"}):
         if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
-                             {"status": "failed", "error": "대기열에서 처리되지 않음(시간 초과)"}):
+                             _failed("대기열에서 처리되지 않음(시간 초과)")):
             out["failed"].append(job["id"])
     print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")
     try:   # 상태 정리 뒤에(방금 failed 로 바뀐 작업도 다음 sweep 에서 본다). 실패해도 위 정리는 유지(다음 10분에 다시)
