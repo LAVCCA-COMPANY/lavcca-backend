@@ -420,3 +420,48 @@ def test_supa_auth_errors_raise_without_key(status):
         with pytest.raises(SupabaseError) as e:
             call()
         assert str(status) in str(e.value) and SECRET not in str(e.value)
+
+
+# ── 사용자 장르 선택(genre) ────────────────────────────────────────────
+def test_jobmsg_genre_optional_and_checked():
+    import jobmsg
+    assert "genre" not in json.loads(jobmsg.build("j1", "uploads/j1/a.mp4", True))   # 안 고르면 필드 없음(옛 메시지와 같음)
+    m = jobmsg.parse(jobmsg.build("j1", "uploads/j1/a.mp4", True, genre="G08"), "uploads/")
+    assert m["genre"] == "G08"
+    for bad in ("G00", "G21", "g08", "off", "G08\n", 8, None):
+        body = json.dumps({**MSG, "input_key": "uploads/j1/a.mp4", "genre": bad})
+        with pytest.raises(jobmsg.InvalidMessage):
+            jobmsg.parse(body, "uploads/")
+
+
+def test_submit_job_with_genre(env):
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "G08"}))["statusCode"] == 202
+    assert sqs.sent[0][0]["genre"] == "G08" and sb.jobs["j1"]["risk_genre"] == "G08"   # 재투입용으로 행에도
+
+
+def test_submit_job_rejects_bad_genre(env):
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    for bad in ("G99", "예능", 8, ["G08"]):
+        r = api.handler(_ev("POST", "/jobs/j1/submit", {"genre": bad}))
+        assert r["statusCode"] == 400 and json.loads(r["body"])["code"] == "INVALID_GENRE"
+    assert sb.jobs["j1"]["status"] == "uploading" and sqs.sent == []   # 아무것도 바꾸지 않음
+
+
+def test_dispatch_passes_genre_to_worker(env):
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    dispatcher.dispatch(_sqs_event({**MSG, "genre": "G08"}))
+    assert ecs.runs[0]["overrides"]["containerOverrides"][0]["command"][-2:] == ["--genre", "G08"]
+    assert "--genre" not in dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x")
+
+
+def test_submit_job_with_ai_genre_choice(env):
+    """사용자가 'AI 자동 선택'을 고르면 auto 가 그대로 워커까지 — env 기본값이 바뀌어도 AI 분류로 돈다."""
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "auto"}))["statusCode"] == 202
+    assert sqs.sent[0][0]["genre"] == "auto" and sb.jobs["j1"]["risk_genre"] == "auto"
+    assert dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x", "auto")[-2:] == ["--genre", "auto"]

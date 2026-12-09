@@ -2,7 +2,10 @@
 jobmsg.py — SQS 작업 메시지 계약 v1 (api.py 가 만들고 dispatcher.py 가 읽는다). 계약 문서: docs/AWS_BACKEND_CONTRACTS.md §2.
 
   {"v": 1, "job_id": "<[A-Za-z0-9_-]{1,64}>", "input_key": "<UPLOAD_PREFIX><job_id>/<파일명>",
-   "include_copyright": true|false, "defers": <0 이상 정수, 선택>}
+   "include_copyright": true|false, "defers": <0 이상 정수, 선택>, "genre": "auto"|"G01"~"G20" (선택)}
+
+genre = 리스크 라벨 장르 세트(사용자가 업로드 때 고른 것). 없으면 워커·엔진 기본값(RISK_LABEL_GENRE, 지금 auto).
+새 선택 필드라 옛 dispatcher 는 "모르는 필드"로 거부한다 — dispatcher 를 먼저 배포하고 api 를 바꾼다.
 
 모르는 필드·다른 버전은 거부한다(조용히 버리지 않고 dispatcher 가 실패로 돌려 DLQ 로 보낸다).
 버전을 올리면 dispatcher 가 두 버전을 함께 읽게 먼저 배포하고, 그 뒤에 api 를 바꾼다.
@@ -14,17 +17,20 @@ VERSION = 1
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")   # \Z: $ 는 끝 줄바꿈("id\n")을 통과시킨다
 # 실행 시도 식별자(jobs.attempt_id, 0006) — dispatcher 가 잡을 때마다 새 uuid4. 메시지에는 넣지 않는다(재전달이 같은 시도가 되지 않게)
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
-_FIELDS = {"v", "job_id", "input_key", "include_copyright", "defers"}
+_FIELDS = {"v", "job_id", "input_key", "include_copyright", "defers", "genre"}
+GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # ai risk_labels.GENRES 의 G01~G20 + 자동 분류
 
 
 class InvalidMessage(ValueError):
     pass
 
 
-def build(job_id: str, input_key: str, include_copyright: bool, defers: int = 0) -> str:
+def build(job_id: str, input_key: str, include_copyright: bool, defers: int = 0, genre: str | None = None) -> str:
     msg = {"v": VERSION, "job_id": job_id, "input_key": input_key, "include_copyright": bool(include_copyright)}
     if defers:
         msg["defers"] = defers
+    if genre is not None:
+        msg["genre"] = genre
     return json.dumps(msg, ensure_ascii=False)
 
 
@@ -51,4 +57,6 @@ def parse(body: str, upload_prefix: str) -> dict:
     defers = msg.get("defers", 0)
     if not isinstance(defers, int) or isinstance(defers, bool) or defers < 0:
         raise InvalidMessage("defers 는 0 이상 정수")
+    if "genre" in msg and not (isinstance(msg["genre"], str) and GENRE_RE.match(msg["genre"])):
+        raise InvalidMessage("genre 는 auto 또는 G01~G20")
     return {**msg, "defers": defers}

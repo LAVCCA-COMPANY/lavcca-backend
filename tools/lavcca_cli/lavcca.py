@@ -4,7 +4,8 @@ lavcca — 내부 팀원용 분석 CLI (Phase 2). 본인 AWS SSO 세션으로 /i
 
   lavcca [--profile P] me                         내 신원·권한
   lavcca [--profile P] upload 파일 [--no-copyright] 작업 생성 + 업로드(제출은 하지 않는다)
-  lavcca [--profile P] submit 작업ID              분석 제출(서버에서 PM 이 켠 동안만 — 아니면 SUBMIT_DISABLED)
+  lavcca [--profile P] submit 작업ID [--genre G08] 분석 제출(서버에서 PM 이 켠 동안만 — 아니면 SUBMIT_DISABLED).
+                                                  --genre = 리스크 라벨 장르(auto·G01~G20, 없으면 엔진 기본값)
   lavcca [--profile P] status 작업ID              상태
   lavcca [--profile P] list [--all]               내 작업 목록(--all 은 관리자만)
   lavcca [--profile P] files 작업ID [--download 폴더]   결과 파일 링크(받기)
@@ -191,8 +192,10 @@ def main(argv=None, session=None, opener=_open, out=sys.stdout):
     u = sub.add_parser("upload")
     u.add_argument("file")
     u.add_argument("--no-copyright", action="store_true", help="저작권 검사 끄기")
-    for name in ("submit", "status"):
-        sub.add_parser(name).add_argument("job_id")
+    sub.add_parser("status").add_argument("job_id")
+    sb = sub.add_parser("submit")
+    sb.add_argument("job_id")
+    sb.add_argument("--genre", help="리스크 라벨 장르: auto 또는 G01~G20 (서버가 검증)")
     sub.add_parser("list").add_argument("--all", action="store_true", help="관리자: 내부 작업 전체")
     f = sub.add_parser("files")
     f.add_argument("job_id")
@@ -217,7 +220,8 @@ def main(argv=None, session=None, opener=_open, out=sys.stdout):
             jid = upload(s, a.file, not (a.no_copyright or a.sandbox), opener=opener, sandbox=a.sandbox)
             print(f"업로드 완료: 작업 {jid} (아직 제출 전 — 분석은 {pre} submit {jid})", file=out)
         elif a.cmd == "submit":
-            show(_ok(*call(s, "POST", f"{jobs}/{a.job_id}/submit", opener=opener), 202))
+            show(_ok(*call(s, "POST", f"{jobs}/{a.job_id}/submit", {"genre": a.genre} if a.genre else None,
+                           opener=opener), 202))
         elif a.cmd == "status":
             show(_ok(*call(s, "GET", f"{jobs}/{a.job_id}", opener=opener), 200))
         elif a.cmd == "list":
