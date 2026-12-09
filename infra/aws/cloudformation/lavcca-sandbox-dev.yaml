@@ -420,6 +420,13 @@ Resources:
           Image: !If [UseDigest, !Sub "${Repository.RepositoryUri}@${ImageDigest}", !Sub "${Repository.RepositoryUri}:${ImageTag}"]
           EntryPoint: [python, sandbox_signer.py]
           Essential: false
+          # P3-6 D5: worker starts only after the signer answers /healthz (worker also waits itself, SIGNER_WAIT_SEC).
+          HealthCheck:
+            Command: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=2)"]
+            Interval: 5
+            Timeout: 3
+            Retries: 3
+            StartPeriod: 10
           Environment:
             - { Name: LLM_PROXY_URL, Value: !GetAtt ProxyUrl.FunctionUrl }
             - { Name: SIGNER_PORT, Value: "8787" }
@@ -430,7 +437,7 @@ Resources:
           Image: !If [UseDigest, !Sub "${Repository.RepositoryUri}@${ImageDigest}", !Sub "${Repository.RepositoryUri}:${ImageTag}"]
           Essential: true
           StopTimeout: 120
-          DependsOn: [{ ContainerName: signer, Condition: START }]
+          DependsOn: [{ ContainerName: signer, Condition: HEALTHY }]
           # No secrets. Keys below are dummies: the signer drops them; Gemini and jobs writes go through the Proxy.
           Environment:
             - { Name: MVP_LOGGING, Value: "1" }
