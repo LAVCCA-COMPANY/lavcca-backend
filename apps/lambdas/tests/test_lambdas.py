@@ -308,6 +308,16 @@ def test_task_stopped_marks_failed(env):
     assert out["job_id"] == "j1" and out["marked_failed"] is True
     assert out["settle"]["code"] == "NO_RESERVATION"   # 예약 없는 작업(0011 전 작업 등)은 정산할 것이 없다 — 예외 아님
     assert sb.jobs["j1"]["status"] == "failed" and "137" in sb.jobs["j1"]["error"]
+    assert sb.jobs["j1"]["finished_at"]   # P3-6: 워커가 못 쓰고 끝난 실패도 끝난 시각을 남긴다
+
+
+def test_every_failed_write_sets_finished_at():
+    """dispatcher·task-stopped·reconcile 의 실패 갱신은 모두 _failed() 를 거친다(finished_at 포함)."""
+    import inspect, re
+    src = inspect.getsource(dispatcher)
+    assert not re.search(r'\{"status": "failed"', src.replace('return {"status": "failed", "error": error, "finished_at"', ""))
+    f = dispatcher._failed("x")
+    assert f["status"] == "failed" and f["error"] == "x" and dispatcher.datetime.fromisoformat(f["finished_at"]).tzinfo
 
 
 def test_task_stopped_keeps_worker_status(env):
