@@ -190,12 +190,16 @@ Resources:
     Properties:
       Name: lavcca-sandbox-allow
       Domains:
+        # Rules inspect every CNAME hop (INSPECT_REDIRECTION_DOMAIN), so each CNAME target needs its own exact entry (P3-6: the
+        # task failed to start because api.ecr → ecr-api and *.s3 bucket names → s3-r-w hit the "*" BLOCK). Never TRUST_REDIRECTION.
         - !Sub "api.ecr.${AWS::Region}.amazonaws.com"
+        - !Sub "ecr-api.${AWS::Region}.amazonaws.com"                     # CNAME target of api.ecr (ECR auth token)
         - !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com"
         - !Sub "prod-${AWS::Region}-starport-layer-bucket.s3.${AWS::Region}.amazonaws.com"
         - !Sub "s3.${AWS::Region}.amazonaws.com"
         - !Sub "${UploadBucket}.s3.${AWS::Region}.amazonaws.com"
         - !Sub "${OutputBucket}.s3.${AWS::Region}.amazonaws.com"
+        - !Sub "s3-r-w.${AWS::Region}.amazonaws.com"                      # CNAME target of starport layer bucket and our bucket names
         - !Sub "logs.${AWS::Region}.amazonaws.com"
         - !Select [2, !Split ["/", !GetAtt ProxyUrl.FunctionUrl]]   # <id>.lambda-url.<region>.on.aws
   AllDomains:
