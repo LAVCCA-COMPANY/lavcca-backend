@@ -381,12 +381,12 @@ Resources:
               - Sid: CallProxyUrl
                 Effect: Allow
                 Action: lambda:InvokeFunctionUrl
-                Resource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:*"]
+                Resource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
                 Condition: { StringEquals: { "lambda:FunctionUrlAuthType": AWS_IAM } }
               - Sid: CallProxyOnlyViaUrl   # function URLs created after 2025-10 need both actions
                 Effect: Allow
                 Action: lambda:InvokeFunction
-                Resource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:*"]
+                Resource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
                 Condition: { Bool: { "lambda:InvokedViaFunctionUrl": "true" } }
               - Sid: DenyEverythingElse
                 Effect: Deny
@@ -398,10 +398,10 @@ Resources:
                 NotResource:
                   - !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/internal/${Principal}/*"
                   - !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/sandbox-output/${Principal}/*"
-              - Sid: DenyOtherFunctions   # P3-6 R13: the URL call may be authorized against the qualified ARN (…:$LATEST) → exempt it too
+              - Sid: DenyOtherFunctions   # P3-6 R13: the URL call may be authorized against the qualified ARN (…:$LATEST) → exempt only that ARN
                 Effect: Deny
                 Action: [lambda:InvokeFunctionUrl, lambda:InvokeFunction]
-                NotResource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:*"]
+                NotResource: [!GetAtt ProxyFunction.Arn, !Sub "${ProxyFunction.Arn}:$LATEST"]
 
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
