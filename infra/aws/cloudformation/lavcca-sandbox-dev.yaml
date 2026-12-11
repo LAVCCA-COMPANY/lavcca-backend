@@ -584,7 +584,7 @@ Resources:
       Role: !GetAtt ProxyRole.Arn
       MemorySize: 256
       Timeout: 900                         # signer timeout is 900 s too: a lost response is never a silent second call
-      ReservedConcurrentExecutions: 4      # = per-job in-flight limit (0012); also caps DB connections (role limit 8)
+      ReservedConcurrentExecutions: 6      # 운영값(2026-12-11 PM 승인 적용). LLM·제어 요청이 슬롯을 같이 쓴다. 작업별 LLM 동시 4는 DB(0012)가 지킨다. DB 역할 접속 상한 8 안
       Environment:
         Variables:
           LLM_PROXY_SECRET_ARN: !Ref ProxySecretArn
