@@ -115,3 +115,12 @@ def test_bad_limit_config_fails_without_engine(tmp_path, monkeypatch):
     monkeypatch.setenv("MAX_VIDEO_SEC", "5000")
     rc, res = _run(tmp_path, monkeypatch)
     assert (rc, res["status"]) == (1, "failed") and "MAX_VIDEO_SEC" in res["error"] and called == []
+
+
+def test_check_duration_sandbox_15min():
+    """P3-6 D: MAX_VIDEO_SEC=900 — T2 실측 900.24초 영상은 통과, 허용 1초를 넘으면(901.01) 엔진 전에 거부."""
+    assert worker.check_duration("v", 900, probe=lambda p: 900.24) == 900.2
+    assert worker.check_duration("v", 900, probe=lambda p: 901.0) == 901.0
+    with pytest.raises(worker.VideoRejected) as e:
+        worker.check_duration("v", 900, probe=lambda p: 901.01)
+    assert e.value.code == "VIDEO_TOO_LONG" and "상한 900초(+허용 1초)" in e.value.reason

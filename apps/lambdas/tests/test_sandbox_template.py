@@ -123,3 +123,11 @@ def test_task_role_identity_policy_unchanged_and_still_scoped():
     assert st["DenyOtherFunctions"]["Effect"] == "Deny" and st["DenyOtherFunctions"]["NotResource"] == proxy
     assert st["CallProxyUrl"]["Resource"] == proxy and st["CallProxyOnlyViaUrl"]["Resource"] == proxy
     assert st["DenyEverythingElse"]["Resource"] == "*"   # 다른 함수·서비스 거부는 그대로
+
+
+def test_worker_max_video_sec_15min():
+    """P3-6 D: Sandbox 워커는 15분(900초)까지만 분석한다. 워커 상한(1800) 안의 정수여야 하고 signer 에는 없다."""
+    cdefs = {c["Name"]: c for c in T["TaskDefinition"]["Properties"]["ContainerDefinitions"]}
+    env = {e["Name"]: e["Value"] for e in cdefs["worker"]["Environment"]}
+    assert env["MAX_VIDEO_SEC"] == "900" and 1 <= int(env["MAX_VIDEO_SEC"]) <= 1800
+    assert "MAX_VIDEO_SEC" not in {e["Name"] for e in cdefs["signer"]["Environment"]}
