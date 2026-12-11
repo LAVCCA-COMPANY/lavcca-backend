@@ -516,6 +516,7 @@ Resources:
           Environment:
             - { Name: MVP_LOGGING, Value: "1" }
             - { Name: WORKER_TIMEOUT_SEC, Value: "3600" }
+            - { Name: MAX_VIDEO_SEC, Value: "900" }   # P3-6 D: Sandbox 상시 운영 15분(+허용 1초, worker.check_duration). 엔진·LLM 호출 전 차단
             - { Name: USE_LEARNED_DB, Value: "false" }
             - { Name: LEARN_TO_DB, Value: "false" }
             - { Name: GOOGLE_GEMINI_BASE_URL, Value: "http://127.0.0.1:8787" }   # google-genai SDK reads it (P3-2 e2e)
