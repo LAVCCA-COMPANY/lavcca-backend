@@ -1,0 +1,25 @@
+"""최소 장애 알람 템플릿(lavcca-ops-alarms-dev.yaml): 로그 지표 문구가 코드의 출력과 맞는지, 무료 범위(알람 10·지표 10) 안인지."""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+T = (ROOT / "infra/aws/cloudformation/lavcca-ops-alarms-dev.yaml").read_text(encoding="utf-8")
+DISPATCHER = (ROOT / "apps/lambdas/dispatcher.py").read_text(encoding="utf-8")
+WORKER = (ROOT / "apps/worker/worker.py").read_text(encoding="utf-8")
+
+
+def test_filter_patterns_match_code_output():
+    assert 'print(f"retry_later: {job_id}")' in DISPATCHER and "FilterPattern: '\"retry_later:\"'" in T
+    assert 'print(f"미룸({defers}회): {job_id}")' in DISPATCHER and "FilterPattern: !Sub '\"미룸(${LongWaitDefers}회)\"'" in T
+    assert "print(f\"🧾 job {args.job_id} → {result['status']}" in WORKER and "FilterPattern: '\"→ retry_later\"'" in T
+    # 엔진(ai 저장소) 문구 "⚠️ Gemini 일시 오류(429 …)" 는 여기서 못 본다 — ai 의 로그 문구를 바꾸면 이 패턴도 고친다
+    assert "FilterPattern: '\"Gemini 일시 오류(429\"'" in T
+
+
+def test_within_free_tier_and_new_resources_only():
+    alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
+    metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
+    assert len(alarms) == 10 and metrics == {"RetryLater", "LongWait", "Gemini429"}
+    kinds = set(re.findall(r"Type: (AWS::\S+)", T))
+    assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 10 and "lavcca-security-alerts" not in T
