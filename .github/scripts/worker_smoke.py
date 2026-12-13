@@ -3,6 +3,10 @@
 import os, subprocess, tempfile, warnings
 warnings.filterwarnings("ignore")
 import mvp_ver_1_9_3                      # whisper·torch·faiss·cv2·genai import
+# 워커는 장르를 고른 작업에 analyze_only(genre=) 를 넘긴다 → 엔진 고정이 genre 인자 없는 옛 커밋이면 TypeError(C18)
+import inspect, risk_labels
+assert "genre" in inspect.signature(mvp_ver_1_9_3.analyze_only).parameters, "엔진 analyze_only 에 genre 인자 없음 — ai-engine.ref 확인"
+print("engine rules:", risk_labels.VERSION)
 import torch, joblib
 assert not torch.cuda.is_available()
 print("torch", torch.__version__)
