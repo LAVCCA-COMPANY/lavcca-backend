@@ -314,7 +314,7 @@ IC = ROOT / "infra/aws/iam/identity-center"
 
 
 @pytest.mark.parametrize("live,proposed", [
-    ("ai-dev-inline-policy.json", "phase1-proposed/ai-dev-inline-policy.json"),
+    ("ai-dev-inline-policy.applied-20261206.json", "phase1-proposed/ai-dev-inline-policy.json"),
     ("data-inline-policy.applied-20261206.json", "phase1-proposed/data-inline-policy.json"),
 ])
 def test_proposed_policy_is_live_plus_one_scoped_invoke(live, proposed):
@@ -328,3 +328,21 @@ def test_proposed_policy_is_live_plus_one_scoped_invoke(live, proposed):
     assert not re.search(r"\b\d{12}\b", text)   # 공개 저장소: 계정 ID 는 __ACCOUNT_ID__ 로만
     assert "sts:AssumeRole" not in text and "iam:PassRole" not in text and "ecs:RunTask" not in text
     assert len(json.dumps(b, separators=(",", ":"))) < 10240   # Permission Set 인라인 정책 한도
+
+
+def test_ai_dev_plan_a_keeps_previous_and_adds_read_pull_only():
+    """2026-12-13 안 A: 12-07 적용본(phase1-proposed)에서 ReadWorkerImages 를 PullWorkerImages 로 바꾸고 읽기·pull 만 더한다."""
+    prev = json.loads((IC / "phase1-proposed/ai-dev-inline-policy.json").read_text())["Statement"]
+    cur = json.loads((IC / "ai-dev-inline-policy.json").read_text())["Statement"]
+    by = {s["Sid"]: s for s in cur}
+    assert all(by[s["Sid"]] == s for s in prev if s["Sid"] != "ReadWorkerImages") and "ReadWorkerImages" not in by
+    added = [s for s in cur if s["Sid"] not in {p["Sid"] for p in prev}]
+    assert {s["Sid"] for s in added} == {"ReadSandboxLambdaAndProxyLogs", "ReadMetricsNoResourceLevel", "DescribeSandboxTasks",
+                                        "ReadTaskDefinitionsNoResourceLevel", "EcrAuthTokenNoResourceLevel", "PullWorkerImages"}
+    acts = {a for s in added for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+    assert all(a.split(":")[1].startswith(("Get", "List", "Describe", "Filter", "StartQuery", "BatchGet", "BatchCheck")) for a in acts), acts
+    text = json.dumps(cur)
+    assert "/lavcca/dev/sandbox-worker" not in text      # 워커 로그는 PM·AI-Dev 분리 전까지 제외(G-B2)
+    assert by["DescribeSandboxTasks"]["Condition"]["ArnEquals"]["ecs:cluster"].endswith(":cluster/lavcca-sandbox")
+    assert {r.rsplit("/", 1)[1] for r in by["PullWorkerImages"]["Resource"]} == {"lavcca-worker", "lavcca-sandbox-worker"}
+    assert not re.search(r"\b\d{12}\b", text) and len(json.dumps({"Version": "2012-10-17", "Statement": cur}, separators=(",", ":"))) < 10240
