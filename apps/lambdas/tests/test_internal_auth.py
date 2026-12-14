@@ -338,11 +338,15 @@ def test_ai_dev_plan_a_keeps_previous_and_adds_read_pull_only():
     assert all(by[s["Sid"]] == s for s in prev if s["Sid"] != "ReadWorkerImages") and "ReadWorkerImages" not in by
     added = [s for s in cur if s["Sid"] not in {p["Sid"] for p in prev}]
     assert {s["Sid"] for s in added} == {"ReadSandboxLambdaAndProxyLogs", "ReadMetricsNoResourceLevel", "DescribeSandboxTasks",
-                                        "ReadTaskDefinitionsNoResourceLevel", "EcrAuthTokenNoResourceLevel", "PullWorkerImages"}
+                                        "ReadTaskDefinitionsNoResourceLevel", "EcrAuthTokenNoResourceLevel", "PullWorkerImages",
+                                        "ReadSandboxWorkerLogs"}
     acts = {a for s in added for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
     assert all(a.split(":")[1].startswith(("Get", "List", "Describe", "Filter", "StartQuery", "BatchGet", "BatchCheck")) for a in acts), acts
     text = json.dumps(cur)
-    assert "/lavcca/dev/sandbox-worker" not in text      # 워커 로그는 PM·AI-Dev 분리 전까지 제외(G-B2)
+    # 2026-12-15 PM 결정: 내부 Sandbox 시험 메타데이터 노출 위험 수용 → sandbox-worker 로그 그룹 하나만 읽기로 추가
+    assert [x["Sid"] for x in cur if "/lavcca/dev/sandbox-worker" in json.dumps(x)] == ["ReadSandboxWorkerLogs"]
+    assert by["ReadSandboxWorkerLogs"]["Resource"] == "arn:aws:logs:ap-northeast-2:__ACCOUNT_ID__:log-group:/lavcca/dev/sandbox-worker:*"
+    assert by["ReadSandboxWorkerLogs"]["Action"] == by["ReadSandboxLambdaAndProxyLogs"]["Action"]
     assert by["DescribeSandboxTasks"]["Condition"]["ArnEquals"]["ecs:cluster"].endswith(":cluster/lavcca-sandbox")
     assert {r.rsplit("/", 1)[1] for r in by["PullWorkerImages"]["Resource"]} == {"lavcca-worker", "lavcca-sandbox-worker"}
     assert not re.search(r"\b\d{12}\b", text) and len(json.dumps({"Version": "2012-10-17", "Statement": cur}, separators=(",", ":"))) < 10240
