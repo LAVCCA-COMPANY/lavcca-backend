@@ -253,7 +253,8 @@ def test_quality_issues():
     report = {"meta": {"natam_evaluation_status": "ok"},
               "two_tier": {"adjudicated": [{"adjudication": "unverified"}, {"is_controversy": True}]}}
     summary, retry, fail = worker.quality_issues(report)
-    assert summary == {"natam_evaluation_status": "ok", "tier2_unverified": 1, "tier2_transient": 0}
+    assert summary == {"natam_evaluation_status": "ok", "tier2_unverified": 1, "tier2_transient": 0,
+                       "tier2_budget_held": 0, "llm_budget_exceeded": []}
     assert retry == [] and fail == ["Tier2 판정 보류 1건"]
 
     report = {"meta": {"natam_evaluation_status": "ok"},
@@ -322,7 +323,8 @@ def test_run_ok(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
     code, res = _run(tmp_path, monkeypatch)
     assert (code, res["status"]) == (0, "ok")
-    assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0}
+    assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0,
+                                 "tier2_budget_held": 0, "llm_budget_exceeded": []}
     assert res["status_write_errors"] is None                     # 기록 꺼짐
 
 
@@ -534,3 +536,71 @@ def test_genre_passed_to_engine_only_when_given(tmp_path, monkeypatch):
     for bad in ("G21", "off", "g08"):
         with pytest.raises(SystemExit):
             worker.parse_args(["--job-id", "j1", "--input", str(video), "--output-dir", "o", "--genre", bad])
+
+
+# ── 엔진 v2.3.5(E2) 예산 소진(Proxy 403 LLM_BUDGET_EXCEEDED) — PM 2026-12-15 결정 ─────────────────
+EVT = [{"stage": "tier2", "scope": "risk_reserved", "model": "gemini-3.8-flash"}]
+HELD = {"adjudication": "unverified", "transient": False, "hold_reason": "budget_exceeded"}
+
+
+def _budget_report(out, natam="ok", adjudicated=(HELD,), events=EVT, failed_axes=(), natam_transient=False):
+    rep, p = _report(out, natam=natam, adjudicated=adjudicated, natam_transient=natam_transient)
+    rep["meta"].update(llm_budget_exceeded=list(events), natam_failed_axes=list(failed_axes))
+    return rep, p
+
+
+def test_budget_hold_with_valid_judgment_is_partial_not_failed_nor_retry(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(HELD, HELD, {"is_controversy": True})))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "partial")                       # 유효한 위험 판정이 있다 → PARTIAL
+    assert res["error"].startswith("LLM_BUDGET_EXCEEDED: ") and "Tier2 보류 2건" in res["error"] and "SAFE" in res["error"]
+    assert res["quality"]["tier2_budget_held"] == 2 and res["quality"]["llm_budget_exceeded"] == ["tier2"]
+
+
+def test_budget_axis_not_checked_is_partial(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, natam="partial", adjudicated=(), failed_axes=["C"],
+                                                          events=[{"stage": "risk", "scope": "job_cap"}]))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "partial") and "단계 risk" in res["error"]
+
+
+def test_budget_with_all_required_judgment_failed_is_failed(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, natam="failed", adjudicated=(),
+                                                          events=[{"stage": "risk", "scope": "job_cap"}]))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("LLM_BUDGET_EXCEEDED: ")
+
+
+def test_budget_never_becomes_retry_later_even_with_transient_gaps(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _budget_report(
+        out, natam="partial", natam_transient=True, failed_axes=["B"],
+        adjudicated=(HELD, {"adjudication": "unverified", "transient": True})))
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == "partial" and code == 0 and "retry_after_sec" not in res   # 자동 재실행 금지
+
+
+def test_budget_exception_stops_without_retry(tmp_path, monkeypatch):
+    def analyze(out):
+        raise RuntimeError("전사 실패: 403 PERMISSION_DENIED lavcca-proxy: LLM_BUDGET_EXCEEDED")
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("LLM_BUDGET_EXCEEDED: ")
+
+
+def test_refine_only_budget_is_partial(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(), events=[{"stage": "refine", "scope": "job_cap"}]))
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == "partial" and "단계 refine" in res["error"]   # 교정 일부 원문 유지 — 결과는 있지만 완전하지 않다
+
+
+def test_no_budget_event_keeps_old_behavior(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(), events=()))
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "ok"
+
+
+def test_budget_text_in_transient_wrapper_is_not_retried(tmp_path, monkeypatch):
+    def analyze(out):   # 엔진이 조각 실패를 일시 장애로 감싸도 원인이 예산 소진이면 다시 돌리지 않는다
+        raise TransientAPIError("전사 조각 실패: lavcca-proxy: LLM_BUDGET_EXCEEDED", 30.0)
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and "retry_after_sec" not in res

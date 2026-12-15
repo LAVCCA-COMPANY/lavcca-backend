@@ -361,8 +361,9 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     natam = meta.get("natam_evaluation_status")
     adjudicated = (report.get("two_tier") or {}).get("adjudicated") or []
     unverified = [a for a in adjudicated if a.get("adjudication") == "unverified"]
+    budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
-    permanent_n = len(unverified) - transient_n
+    permanent_n = len(unverified) - transient_n - budget_n
     retry, fail = [], []
     if natam == "failed":
         (retry if meta.get("natam_transient") else fail).append(
@@ -381,7 +382,13 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "natam_evaluation_status": natam,
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
+        "tier2_budget_held": budget_n,
+        "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_budget_exceeded") or [])
+                                       if isinstance(e, dict)}),
     }, retry, fail
+
+
+BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분류·원장 정산 기록이 이것으로 예산 소진을 가른다
 
 
 # ── 제한 시간·중지 신호 ──────────────────────────────────────────────
@@ -624,8 +631,18 @@ def run_job(args) -> dict:
 
         result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path)
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
+        q = result["quality"]
+        budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
             result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"
+        elif budget_hit:
+            # PM 2026-12-15: 예산 소진은 자동 재실행하지 않는다(retry_later 아님). 필수 판정(NATAM)이 전부 실패했거나
+            # 예산과 무관한 영구 실패가 있으면 failed, 아니면 유효한 결과가 있으므로 partial. 미판정은 SAFE 가 아니다
+            what = "·".join(q["llm_budget_exceeded"]) or "tier2"
+            held = f", Tier2 보류 {q['tier2_budget_held']}건" if q["tier2_budget_held"] else ""
+            result["status"] = "failed" if fail_reasons else "partial"
+            result["error"] = (f"{BUDGET_EXCEEDED}: 분석 예산 한도로 일부 미판정(단계 {what}{held}) — SAFE 로 읽지 말 것"
+                               + (". " + ", ".join(fail_reasons + retry_reasons) if fail_reasons or retry_reasons else ""))[:500]
         elif fail_reasons:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
         elif retry_reasons:
@@ -646,8 +663,10 @@ def run_job(args) -> dict:
     except Exception as e:
         traceback.print_exc()
         result["error"] = f"{type(e).__name__}: {e}"
+        if BUDGET_EXCEEDED in str(e):   # 예산 소진이 분석 전체를 멈춤(예: 전사 403) — 재시도하지 않는다
+            result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
-        if is_transient:
+        if is_transient and BUDGET_EXCEEDED not in str(e):
             result["status"] = "retry_later"
             result["retry_after_sec"] = retry_after
     finally:
