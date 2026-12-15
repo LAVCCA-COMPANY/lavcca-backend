@@ -327,6 +327,8 @@ Resources:
           SUPABASE_SECRET_ARN: !Ref LambdaSecret
           DAILY_JOB_LIMIT: !Ref DailyJobLimit
           MAX_UPLOAD_MB: !Ref MaxUploadMb
+          MAX_VIDEO_SEC: "1800"                  # 4g 제출 단계 길이 상한 = 공용 워커 MAX_VIDEO_SEC(기본·상한 1800)
+          SANDBOX_MAX_VIDEO_SEC: "900"           # = lavcca-sandbox-dev 워커 MAX_VIDEO_SEC
           INTERNAL_ACCOUNT_ID: !Ref AWS::AccountId   # /internal/* SigV4 서명자 계정 확인(internal_auth.py)
           QUEUE_MAPPING_ENABLED: !Ref QueueMappingEnabled      # 내부 제출 차단 조건 1(api.internal_submit_enabled)
           INTERNAL_SUBMIT_ENABLED: !Ref InternalSubmitEnabled  # 내부 제출 차단 조건 2(PM 스위치)

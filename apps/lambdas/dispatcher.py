@@ -559,6 +559,14 @@ def reconcile(event=None, context=None):
         if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                              _failed("대기열에서 처리되지 않음(시간 초과)")):
             out["failed"].append(job["id"])
+    # 사용자 취소(0016): API 는 StopTask 권한이 없다 → 최근 취소된 작업의 살아 있는 태스크를 여기서 멈춘다(정산은 task_stopped)
+    for job in supabase().select("jobs", {"status": "eq.canceled", "lane": f"eq.{lane()}", "finished_at": f"gt.{_ago(hard)}",
+                                          "select": "id", "limit": "50"}):
+        tasks = live_tasks(job["id"]) if JOB_ID_RE.match(job["id"]) else []
+        for arn in tasks:
+            _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca: 사용자 취소")
+        if tasks:
+            out["stopped"].append(job["id"])
     out["retried"] = []
     limit, delay = int(_env("RETRY_LATER_MAX", "1")), int(_env("RETRY_LATER_DELAY_SEC", "600"))
     since = retry_later_since()   # None = 4c 꺼짐. 이 시각 전에 제출된 작업은 재투입하지 않는다(배포 전 작업의 비승인 재실행 방지)
@@ -588,3 +596,52 @@ def reconcile(event=None, context=None):
     except Exception as e:
         print(f"budget sweep 실패: {type(e).__name__}")
     return out
+
+
+REDRIVE_BATCH_MAX = 5
+
+
+def redrive(event=None, context=None):
+    """관리자 재처리(DLQ·실패 작업, 2026-12-15 PM 방향). 관리자가 원인을 확인한 failed 작업만, 승인 번호와 함께 직접 부른다.
+    event = {"job_ids": [...], "approval": "<PM 승인 기록>", "dry_run": true(기본)}. 자동·무조건 재처리 없음.
+    - 한 번에 REDRIVE_BATCH_MAX(5)건, 작업별 태스크 실행 횟수(bind) < REDRIVE_MAX_RUNS(기본 2)일 때만 → 비용 반복 상한
+    - failed → queued 조건부 1회(동시 호출·다른 처리와 겹쳐도 한 번), 이전 오류는 error 에 남긴다(이력)
+    - 새 실행은 dispatcher prepare_run 이 새 예약(예산 한도·중단·보류 재확인, 작업당 예약 5개 상한) — 예산을 넘으면 실행 안 함
+    - submitted_at 을 지금으로(6시간 대기 한도를 새로 센다). DLQ 메시지는 지우지 않는다(원인 기록 — 관리자가 확인 후 비움)"""
+    event = event or {}
+    ids, approval, dry = event.get("job_ids") or [], str(event.get("approval") or "").strip(), event.get("dry_run", True) is not False
+    if not isinstance(ids, list) or not 0 < len(ids) <= REDRIVE_BATCH_MAX or not all(isinstance(j, str) and JOB_ID_RE.match(j) for j in ids):
+        raise ValueError(f"job_ids: 1~{REDRIVE_BATCH_MAX}개의 작업 id")
+    if not dry and not approval:
+        raise ValueError("실제 재처리는 approval(PM 승인 기록)이 필요하다")
+    max_runs = int(_env("REDRIVE_MAX_RUNS", "2"))
+    out = {"dry_run": dry, "approval": approval, "jobs": []}
+    for jid in ids:
+        rows = supabase().select("jobs", {"id": f"eq.{jid}", "lane": f"eq.{lane()}", "select": "*"})
+        job = rows[0] if rows else None
+        runs = supabase().count("cost_ledger", {"job_id": f"eq.{jid}", "kind": "eq.bind"}) if job else 0
+        if not job or job.get("status") != "failed":
+            verdict = "skip: failed 아님" if job else "skip: 없음(또는 다른 lane)"
+        elif runs >= max_runs:
+            verdict = f"skip: 실행 {runs}회(상한 {max_runs})"
+        elif dry:
+            verdict = "would_requeue"
+        else:
+            note = f"관리자 재처리({approval[:60]}, 실행 {runs}회 뒤). 이전: {(job.get('error') or '')[:300]}"
+            same = {"id": f"eq.{jid}", "status": "eq.failed", "lane": f"eq.{lane()}"}
+            if not supabase().update("jobs", same, {"status": "queued", "error": note[:500], "finished_at": None,
+                                                    "submitted_at": _utcnow().isoformat()}):
+                verdict = "skip: 그 사이 상태 바뀜"
+            else:
+                try:
+                    _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+                        jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
+                    verdict = "requeued"
+                except Exception as e:
+                    supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
+                                      _failed(f"재처리 전송 실패: {type(e).__name__}. {note}"[:500]))
+                    verdict = f"failed: 전송 실패 {type(e).__name__}"
+        out["jobs"].append({"job_id": jid, "runs": runs, "verdict": verdict})
+    print(f"redrive: {json.dumps(out, ensure_ascii=False)}")   # 감사 기록(CloudWatch)
+    return out
+

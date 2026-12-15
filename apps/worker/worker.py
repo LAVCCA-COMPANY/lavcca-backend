@@ -283,12 +283,12 @@ class JobStatus:
             return None
         return r
 
-    def update(self, job_id: str, attempt_id: str | None = None, **fields):
+    def update(self, job_id: str, attempt_id: str | None = None, when_status: str = "running", **fields):
         """True = 1행 갱신, False = 0행(소유권 잃음)·행 수 확인 불가, None = 호출 실패(꺼짐·HTTP 오류·예외 — 다시 시도할 만함).
         attempt_id 가 있으면 그 시도가 아직 현재 running 일 때만 쓴다."""
         path = f"jobs?id=eq.{job_id}"
         if attempt_id:
-            path += f"&status=eq.running&attempt_id=eq.{attempt_id}"
+            path += f"&status=eq.{when_status}&attempt_id=eq.{attempt_id}"
         r = self._call("PATCH", path, fields, prefer="return=minimal, count=exact")
         if r is None:
             return None
@@ -751,6 +751,10 @@ def _main(args, deadline: Deadline) -> int:
                                   llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))
         if committed is not None:
             break
+    if committed is False and args.attempt_id:
+        # 사용자 취소(canceled)가 먼저 썼을 수 있다 — 결과는 공개하지 않고, 정산 근거인 실제 LLM 비용만 그 시도 행에 남긴다
+        status.update(args.job_id, attempt_id=args.attempt_id, when_status="canceled",
+                      llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))
     if status.errors != before:
         result["status_write_errors"] = status.error_count()
         _write()

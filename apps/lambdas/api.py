@@ -43,6 +43,7 @@ import json
 import os
 import re
 import uuid
+from datetime import datetime, timezone
 
 import internal_auth
 import jobmsg
@@ -55,8 +56,8 @@ MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo
 VIDEO_EXTS = set(MIME)
 CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 결과 폴더 바로 아래에 두는 고객용 파일
 INTERNAL_FILES = CUSTOMER_FILES + ("_internal/report.json",)   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
-JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files)\Z")
-INTERNAL_JOB_RE = re.compile(r"^/internal/v1/(sandbox/)?jobs/([A-Za-z0-9_-]{1,64})(/submit|/files)?\Z")
+JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files|cancel)\Z")
+INTERNAL_JOB_RE = re.compile(r"^/internal/v1/(sandbox/)?jobs/([A-Za-z0-9_-]{1,64})(/submit|/files|/cancel)?\Z")
 INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error"
 INTERNAL_FILE_FIELDS = "id,status,report_prefix,lane,owner_principal"   # 결과 폴더가 lane·팀원에 따라 다르다
 INTERNAL_LIST_LIMIT = 50
@@ -123,6 +124,54 @@ def safe_file_name(name: str) -> str | None:
 
 def _max_bytes() -> int:
     return int(_env("MAX_UPLOAD_MB", "500")) * 1024 * 1024
+
+
+MP4_FAMILY = {".mp4", ".mov", ".m4a"}   # ISO BMFF: mvhd 에 전체 길이가 있다
+VIDEO_TOLERANCE_SEC = 1                   # worker.VIDEO_TOLERANCE_SEC 와 같은 허용(인코더 패딩)
+
+
+def _range(key: str, start: int, n: int) -> bytes:
+    return s3().get_object(Bucket=_env("UPLOAD_BUCKET"), Key=key, Range=f"bytes={start}-{start + n - 1}")["Body"].read()
+
+
+def probe_duration(key: str, size: int) -> float | None:
+    """업로드된 파일 자체의 길이(초, 4g). 클라이언트가 신고한 값은 쓰지 않는다. 못 읽으면 None → 워커 ffprobe 가 다시 잰다.
+    shortcut: MP4·MOV·M4A 만 읽는다(최상위 상자 헤더 몇 번 + moov 앞 4 KB). mkv·webm·avi·mp3·wav 는 워커 몫 — 업로드 비중이 크면 추가."""
+    if os.path.splitext(key)[1] not in MP4_FAMILY:
+        return None
+    pos = 0
+    for _ in range(16):   # ftyp·free·mdat·moov 정도. 상자가 이보다 많으면 포기(워커가 잰다)
+        if pos + 8 > size:
+            return None
+        h = _range(key, pos, 16)
+        n, kind, hdr = int.from_bytes(h[:4], "big"), h[4:8], 8
+        if n == 1:
+            n, hdr = int.from_bytes(h[8:16], "big"), 16
+        elif n == 0:
+            n = size - pos
+        if n < hdr:
+            return None
+        if kind == b"moov":
+            return _mvhd_seconds(_range(key, pos + hdr, min(n - hdr, 4096)))
+        pos += n
+    return None
+
+
+def _mvhd_seconds(b: bytes) -> float | None:
+    i = 0
+    while i + 8 <= len(b):
+        n, kind = int.from_bytes(b[i:i + 4], "big"), b[i + 4:i + 8]
+        if kind == b"mvhd":
+            v1 = b[i + 8:i + 9] == b"\x01"
+            ts = int.from_bytes(b[i + 28:i + 32] if v1 else b[i + 20:i + 24], "big")
+            raw = b[i + 32:i + 40] if v1 else b[i + 24:i + 28]
+            if len(raw) < (8 if v1 else 4) or not ts or raw == b"\xff" * len(raw):   # 잘림·0·길이 모름
+                return None
+            return int.from_bytes(raw, "big") / ts
+        if n < 8:
+            return None
+        i += n
+    return None
 
 
 def _owned_job(user_id, job_id):
@@ -210,6 +259,16 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
     if (not isinstance(size, int) or not 0 < size <= _max_bytes()
             or ctype != MIME.get(os.path.splitext(job["input_key"])[1])):
         return _err(400, "UPLOAD_MISMATCH", "업로드된 파일의 크기·형식이 요청과 다릅니다.")
+    # 4g: 예약·큐 전에 실제 파일 길이로 거른다(유료 실행 0). 상한은 lane 별(공용 1800, Sandbox 900 — 워커 MAX_VIDEO_SEC 와 같은 값)
+    limit = int(_env("SANDBOX_MAX_VIDEO_SEC" if queue_env == "SANDBOX_QUEUE_URL" else "MAX_VIDEO_SEC", "1800"))
+    try:
+        seconds = probe_duration(job["input_key"], size)
+    except Exception as e:   # 읽기 실패는 막지 않는다 — 워커가 엔진 전에 다시 잰다
+        print(f"길이 확인 건너뜀: {job_id} {type(e).__name__}")
+        seconds = None
+    if seconds is not None and seconds > limit + VIDEO_TOLERANCE_SEC:
+        print(f"길이 초과 거부: {job_id} {seconds:.1f}s > {limit}s")
+        return _err(400, "VIDEO_TOO_LONG", f"영상 길이 {seconds / 60:.1f}분이 상한 {limit // 60}분을 넘습니다.")
 
     # 예약과 uploading→queued 를 DB 한 트랜잭션으로(0011). 동시에 두 번 눌러도 한 번만 예약·queued, 진 쪽은 아무것도 바꾸지 않는다
     try:
@@ -237,6 +296,68 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
             _release(job_id, "sqs_send_failed")
         raise
     return _resp(202, {"job_id": job_id, "status": "queued"})
+
+
+CANCELABLE = ("uploading", "queued", "retry_later", "running")
+
+
+def cancel_job(job, job_id, owner: dict):
+    """사용자 취소. 이전 상태를 조건으로 한 번만 바꾼다 — 워커 완료·dispatcher 잡기와 겹치면 먼저 쓴 쪽만 남는다.
+    queued·retry_later: 아직 실행 안 함 → 열린 예약 해제. running: 태스크 중지는 reconcile(StopTask 권한)이 다음 주기에,
+    정산은 task_stopped 가 실제 실행 시간·LLM 비용으로(발생 비용은 지우지 않는다). 이용권 환불은 하지 않는다(PM 결정 사항)."""
+    if not job:
+        return _err(404, "JOB_NOT_FOUND", "작업 없음")
+    was = job["status"]
+    if was not in CANCELABLE:
+        return _err(409, "NOT_CANCELABLE", f"취소할 수 없는 상태(status={was})")
+    done = supabase().update("jobs", dict({"id": f"eq.{job_id}", "status": f"eq.{was}"}, **owner),
+                             {"status": "canceled", "error": f"사용자 취소({was})",
+                              "finished_at": datetime.now(timezone.utc).isoformat()})
+    if not done:
+        return _err(409, "STATE_CHANGED", "그 사이 작업 상태가 바뀌었습니다. 다시 확인하세요.")
+    if was in ("queued", "retry_later"):
+        _release(job_id, "canceled")
+    return _resp(200, {"job_id": job_id, "status": "canceled", "was": was})
+
+
+# 4d 실패 분류 — jobs.error 는 코드가 쓰는 고정 문구라 읽을 때 나눈다(DB 변경 없음). (코드, 분류, 다시 시도 가능, 고객 문구)
+FAILURE = {
+    "INVALID_INPUT": ("user_input", False, "영상을 읽을 수 없습니다. 다른 파일로 다시 올려 주세요."),
+    "VIDEO_TOO_LONG": ("user_input", False, "영상이 지원 길이를 넘습니다. 잘라서 다시 올려 주세요."),
+    "INFRA_TRANSIENT": ("infra_transient", True, "일시적인 서버 문제로 분석하지 못했습니다. 잠시 후 다시 시도해 주세요."),
+    "MODEL_TRANSIENT": ("model_transient", True, "AI 모델이 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."),
+    "BUDGET": ("budget", False, "분석 예산이 부족해 실행하지 않았습니다. 관리자에게 문의해 주세요."),
+    "SYSTEM_FAILURE": ("system_permanent", False, "분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요."),
+    "PARTIAL_JUDGMENT": ("partial", False, "일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요."),
+    "CANCELED": ("canceled", False, "취소한 작업입니다."),
+}
+_INFRA_MARKS = ("워커 시작 실패", "태스크 중지", "태스크 없음", "디스패치 중단", "재투입 실패", "대기열", "S3 업로드 실패",
+                "SIGTERM", "실행 시간 초과")
+
+
+def classify_failure(status: str, error: str | None) -> dict | None:
+    e = error or ""
+    if status == "canceled":
+        code = "CANCELED"
+    elif status == "partial":
+        code = "PARTIAL_JUDGMENT"
+    elif status == "retry_later":
+        code = "MODEL_TRANSIENT" if ("Gemini" in e or "429" in e) else "INFRA_TRANSIENT"
+    elif status == "failed":
+        if e.startswith("VIDEO_TOO_LONG"):
+            code = "VIDEO_TOO_LONG"
+        elif e.startswith("VIDEO_UNREADABLE"):
+            code = "INVALID_INPUT"
+        elif e.startswith(("BUDGET_", "HALTED")):
+            code = "BUDGET"
+        elif any(m in e for m in _INFRA_MARKS):
+            code = "INFRA_TRANSIENT"
+        else:
+            code = "SYSTEM_FAILURE"   # 모르는 문구는 안전한 쪽(자동 재시도 대상 아님)
+    else:
+        return None
+    category, retryable, message = FAILURE[code]
+    return {"code": code, "category": category, "retryable": retryable, "message": message}
 
 
 def _release(job_id, reason):
@@ -328,6 +449,8 @@ def _internal_route(event, method, path):
             return _err(403, "SUBMIT_DISABLED", "지금은 내부 분석 제출이 꺼져 있습니다(PM 승인 필요).")
         return _submit(_job_by_owner(owner, m.group(2)), m.group(2), {"p_principal": who.principal_id, "p_user_id": None},
                        "SANDBOX_QUEUE_URL" if lane == "sandbox" else "QUEUE_URL", _json_body(event))
+    if m and method == "POST" and m.group(3) == "/cancel":
+        return cancel_job(_job_by_owner(owner, m.group(2), "id,status"), m.group(2), owner)
     if m and method == "GET" and m.group(3) == "/files":
         return _files(_job_by_owner(owner, m.group(2), INTERNAL_FILE_FIELDS), m.group(2), INTERNAL_FILES)
     if path == "/internal/v1/budget" and method == "GET":
@@ -414,6 +537,7 @@ def _job_view(job, with_owner=False):
     v = dict({"job_id": job["id"]}, **{k: job.get(k) for k in INTERNAL_JOB_FIELDS.split(",") if k != "id"})
     if with_owner:
         v["owner_principal"] = job.get("owner_principal")
+    v["failure"] = classify_failure(job.get("status"), job.get("error"))
     return v
 
 
@@ -453,4 +577,7 @@ def _route(event):
         return submit_job(user, m.group(1), _json_body(event))
     if m and method == "GET" and m.group(2) == "files":
         return job_files(user, m.group(1))
+    if m and method == "POST" and m.group(2) == "cancel":
+        owner = {"user_id": f"eq.{user['id']}"}
+        return cancel_job(_job_by_owner(owner, m.group(1), "id,status"), m.group(1), owner)
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")

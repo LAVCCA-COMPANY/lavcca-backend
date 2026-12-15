@@ -162,3 +162,14 @@ def test_output_prefix_must_be_this_attempts_folder(lab, output):
     with pytest.raises(SystemExit):
         worker.parse_args(["--job-id", "j1", "--input", "s3://up/uploads/j1/a.mp4", "--output-dir", "o",
                            "--output-s3", output, ATTEMPT_ARG, A])
+
+
+# ── 사용자 취소(0016)가 먼저 쓴 시도: 결과는 공개하지 않고 실제 LLM 비용만 남긴다(정산 근거) ──────────
+def test_canceled_attempt_records_llm_cost_only(lab):
+    def user_cancels_meanwhile(key):
+        lab.db.job.update(status="canceled", error="사용자 취소(running)")
+    lab.s3.on_upload = user_cancels_meanwhile
+    assert lab.run(A, b"A") != 0
+    assert lab.db.job["status"] == "canceled" and lab.db.job["report_prefix"] is None   # 공개 안 됨
+    q, body, matched = lab.db.patches[-1]
+    assert q["status"] == "eq.canceled" and q["attempt_id"] == f"eq.{A}" and set(body) == {"llm_cost_usd"} and matched
