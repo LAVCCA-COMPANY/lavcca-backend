@@ -112,7 +112,13 @@ def _match(row, key, cond):
         return str(v) in arg.strip("()").split(",")
     if op == "lt":
         return v is not None and datetime.fromisoformat(v) < datetime.fromisoformat(arg)
+    if op == "is" and arg == "null":
+        return v is None
     raise AssertionError(cond)
+
+
+def _or(row, cond):   # PostgREST or=(a.op.x,b.op.y)
+    return any(_match(row, c.split(".", 1)[0], c.split(".", 1)[1]) for c in cond.strip("()").split(","))
 
 
 class SimSupa:
@@ -125,13 +131,16 @@ class SimSupa:
         return self.budget.call(fn, args)
 
     def _rows(self, filters):
-        return [j for j in self.jobs.values()
-                if all(_match(j, k, c) for k, c in filters.items() if k not in ("select", "order", "limit"))]
+        rows = [j for j in self.jobs.values()
+                if all(_or(j, c) if k == "or" else _match(j, k, c) for k, c in filters.items() if k not in ("select", "order", "limit"))]
+        return sorted(rows, key=lambda j: (j.get("submitted_at") or "", j["id"]))
 
     def select(self, table, params):
         return [dict(j) for j in self._rows(params)]
 
     def count(self, table, params):
+        if table == "cost_ledger":   # 태스크를 띄운 횟수(bind 행)
+            return len(self.budget.rows(params["job_id"][3:], "bind"))
         return len(self._rows(params))
 
     def update(self, table, filters, fields):
@@ -205,7 +214,7 @@ def test_crash_after_claim_is_reconciled(world, monkeypatch):
     world.poll()                                       # 재전달: queued 가 아니라 건너뜀 → 아직 고착
     assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "running"
 
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}   # 유예(10분) 전에는 손대지 않음
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}   # 유예(10분) 전에는 손대지 않음
     world.clock.advance(600)
     assert dispatcher.reconcile()["requeued"] == ["j1"]
     assert world.db.jobs["j1"]["status"] == "queued" and world.db.jobs["j1"]["error"].startswith(dispatcher.REQUEUE_MARK)
@@ -277,12 +286,12 @@ def test_queued_without_message_eventually_fails(world):
 
 
 def test_reconcile_never_touches_finished_or_fresh_jobs(world):
-    for jid, status in (("a", "ok"), ("b", "partial"), ("c", "failed"), ("d", "retry_later"), ("e", "uploading")):
+    for jid, status in (("a", "ok"), ("b", "partial"), ("c", "failed"), ("e", "uploading")):   # retry_later 는 4c 재투입 대상(따로 시험)
         world.db.jobs[jid] = {"id": jid, "status": status, "started_at": "2026-11-01T00:00:00+00:00",
                               "created_at": "2026-11-01T00:00:00+00:00", "error": None}
     before = json.dumps(world.db.jobs, sort_keys=True)
     world.clock.advance(30 * 24 * 3600)
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}
     assert json.dumps(world.db.jobs, sort_keys=True) == before and world.ecs.tasks == {}
 
 

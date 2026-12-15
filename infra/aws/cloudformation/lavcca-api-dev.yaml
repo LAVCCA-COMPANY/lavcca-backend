@@ -354,6 +354,7 @@ Resources:
           QUEUE_URL: !Ref JobsQueue
           MAX_RUNNING: !Ref MaxRunning
           MAX_RECEIVES: !Ref MaxReceives
+          QUEUED_MAX_SEC: "21600"             # reconciler 와 같은 값: 대기 한도(MAX_DEFERS 기본 = 이 값의 절반 ÷ DEFER)
           SUPABASE_SECRET_ARN: !Ref LambdaSecret
 
   DispatcherQueueMapping:

@@ -310,10 +310,10 @@ def test_reconcile_calls_sweep_and_survives_its_failure(env, monkeypatch):
     sb = FakeSupa(jobs={})
     sb.select = lambda table, params: []
     dispatcher._clients = {"supa": sb, "ecs": FakeECS(), "sqs": FakeSQS()}
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}
     assert _calls(sb, "sweep") == [{}]
     sb.budget.fail.add("lavcca_budget_sweep")
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}
 
 
 # ── 전체 흐름(장애 주입 세계): 디스패치 → 정산, 재조정 재투입은 이전 시도 전액 정산 ──

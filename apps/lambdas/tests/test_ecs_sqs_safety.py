@@ -51,7 +51,7 @@ def test_live_tasks_uses_started_by_as_only_filter(world):
     world.submit("j1")
     _drain(world, rounds=2)
     assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "running"
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}
 
 
 # ── 1. RUNNING·PENDING 모두 상한에 든다 ─────────────────────────────────
@@ -198,7 +198,7 @@ def test_template_env_is_enough_for_each_handler(world, monkeypatch, function, h
         world.db.jobs.update({"r1": dict(world.db.jobs["j1"], id="r1", status="running", started_at=ago(1000), submitted_at=ago(1000)),   # 태스크 없음
                               "r2": dict(world.db.jobs["j1"], id="r2", status="running", started_at=ago(8000))})  # 시간 초과
         world.ecs.run_task(startedBy="job-r2", overrides={"containerOverrides": [{"command": ["--job-id", "r2"]}]})
-        assert dispatcher.reconcile() == {"requeued": ["r1"], "failed": ["j1"], "stopped": ["r2"]}
+        assert dispatcher.reconcile() == {"requeued": ["r1"], "failed": ["j1"], "stopped": ["r2"], "retried": []}
     else:
         world.db.jobs["j1"].update(status="running", attempt_id="0b7f2a3e-1111-4c1a-9d2e-00000000000a")
         assert dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [

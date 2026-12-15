@@ -32,7 +32,7 @@ ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALI
 
 # 문서 §5 상태 전이 — 람다가 하는 조건부 갱신(이전 상태 필터 → 새 상태)
 ALLOWED = {("uploading", "queued"), ("queued", "uploading"), ("queued", "running"), ("running", "queued"),
-           ("running", "failed"), ("queued", "retry_later")}
+           ("running", "failed"), ("queued", "retry_later"), ("retry_later", "queued")}   # 마지막: reconcile 4c
 
 
 def _body(r):
@@ -238,6 +238,11 @@ def test_all_transitions_are_in_contract(env, monkeypatch):
     dispatcher._clients = {"supa": sb}
     dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
         {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", stamp]}]}, "containers": [{"name": "worker", "exitCode": 137}]}})
+    seen |= _transitions(sb)
+    # reconcile: retry_later 재투입(4c)
+    sb = FakeSupa(jobs={"j9": {"id": "j9", "status": "retry_later", "input_key": "uploads/j9/a.mp4", "include_copyright": True}})
+    dispatcher._clients = {"ecs": FakeECS(), "sqs": FakeSQS(), "supa": sb}
+    dispatcher.reconcile()
     seen |= _transitions(sb)
     assert seen <= ALLOWED, seen - ALLOWED
     assert seen == ALLOWED   # 표의 전이는 전부 실제로 일어난다(죽은 규칙 없음)
