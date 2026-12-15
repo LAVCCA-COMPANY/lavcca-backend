@@ -15,6 +15,10 @@ DB: service_role 이 아니라 전용 최소 권한 역할 lavcca_llm_proxy 로 
   ③ 작업 토큰(jobtoken, dispatcher 발급): job·attempt 가 ②와 같음
   ④ DB(모든 경로가 같은 lavcca_sandbox_live): lane=sandbox · running · 현재 attempt · 그 attempt 에 묶인 열린 예약
      → 토큰 만료(4800초)와 상관없이 작업 종료·정산·attempt 변경 즉시 그 토큰으로는 아무것도 못 한다.
+단계(0015, LLM_STAGE_BUDGET=true 일 때만): 엔진이 x-lavcca-stage(transcribe·refine·ocr·stage1·tier2·genre·risk) 를 보내면 DB 가
+  risk 가 아닌 호출에 "위험 판정 보호 몫"을 남기게 한다. 누락·목록 밖은 other(가장 제한적). stage 는 상한·예약을 바꾸지 못한다(DB 가 판단).
+  예산 거부 본문에 google.rpc.ErrorInfo(reason=코드, metadata.scope=job_cap|risk_reserved, stage) — 엔진 연동 계약.
+  워커는 엔진 전에 잰 영상 길이를 PATCH jobs {"video_sec": 초} 로 보낸다 → lavcca_sandbox_set_video_sec(길이 비례 상한, 시도당 1번).
 HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). 예산·중단·소유권 거부는 403(재시도 없음),
   작업당 동시 호출 초과만 429, Proxy 쪽 일시 장애(계량 DB·countTokens)는 503·502.
 비용 상한: 호출 전 최악값 = countTokens 입력 × 입력 단가 + maxOutputTokens(상한 강제) × LLM_OUTPUT_RESERVE_FACTOR × 출력 단가.
@@ -51,7 +55,10 @@ CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([
 GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
 BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
-JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}
+BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED")
+STAGES = ("transcribe", "refine", "ocr", "stage1", "tier2", "genre", "risk", "other")   # 0015 llm_calls_stage_check 와 같다
+VIDEO_SEC_MAX = 3600                # 0015 sandbox_job_video.video_sec 범위와 같다
+JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}   # + video_sec(단독, 0015)
 WORKER_STATUSES = {"running", "ok", "partial", "failed", "retry_later"}
 STEP_FIELDS = {"job_id", "name", "sec", "maxrss_mb"}
 REASONS = {400: "INVALID_ARGUMENT", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 409: "ABORTED", 413: "INVALID_ARGUMENT",
@@ -154,11 +161,15 @@ SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
     "lavcca_llm_record": ("text", "text", "numeric", "integer", "integer", "jsonb"),
     "lavcca_sandbox_job_update": ("text", "text", "jsonb"),
     "lavcca_sandbox_add_steps": ("text", "text", "jsonb"),
+    # 0015 (LLM_STAGE_BUDGET=true 일 때만 부른다)
+    "lavcca_sandbox_authorize_v2": ("text", "text", "boolean", "numeric", "text"),
+    "lavcca_llm_gate_v2": ("text", "text", "text", "text", "numeric", "text", "integer"),
+    "lavcca_sandbox_set_video_sec": ("text", "text", "numeric"),
 }
 
 
 class Db:
-    """lavcca_llm_proxy 역할로 0012 함수만 부른다. 연결은 Lambda 인스턴스당 1개(예약 동시성 4 → 최대 4, 역할 접속 상한 8)."""
+    """lavcca_llm_proxy 역할로 0012(+0015) 함수만 부른다. 연결은 Lambda 인스턴스당 1개(예약 동시성 4 → 최대 4, 역할 접속 상한 8)."""
 
     def __init__(self, secret: dict | None = None):
         self.s = secret     # None(운영): 연결할 때마다 캐시된 최신 시크릿을 쓴다 → 비밀번호 교체 뒤 새 연결은 새 값
@@ -236,10 +247,19 @@ def _resp(code: int, body, headers=None) -> dict:
             "body": body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)}
 
 
-def _err(code: int, reason: str) -> dict:
-    """Google API 오류 모양 — google-genai 가 APIError(code, status, message)로 읽는다."""
-    return _resp(code, {"error": {"code": code, "status": REASONS.get(code, "PERMISSION_DENIED"),
-                                  "message": f"lavcca-proxy: {reason}"}})
+def _err(code: int, reason: str, details: list | None = None) -> dict:
+    """Google API 오류 모양 — google-genai 가 APIError(code, status, message, details)로 읽는다."""
+    e = {"code": code, "status": REASONS.get(code, "PERMISSION_DENIED"), "message": f"lavcca-proxy: {reason}"}
+    # 모든 Proxy 자체 오류에 ErrorInfo(domain=lavcca-proxy): 엔진이 Proxy 대기·거부와 Gemini 의 진짜 모델 제한(429 등, 이 표시 없음)을 가른다
+    details = details or [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": str(reason), "domain": "lavcca-proxy"}]
+    return _resp(code, {"error": {**e, "details": details}})
+
+
+def _budget_info(code: str, r) -> list:
+    """예산 거부의 기계용 표시(엔진 연동 계약): ErrorInfo.reason = 코드, metadata 값은 문자열(google.rpc 규약)."""
+    r = r if isinstance(r, dict) else {}
+    meta = {"scope": str(r.get("scope") or "job_cap"), "stage": str(r.get("stage") or "other")}
+    return [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "lavcca-proxy", "metadata": meta}]
 
 
 def _log(**kv):
@@ -374,13 +394,14 @@ def _until_budget(ctx: dict, call_id: str, end: float, check) -> tuple[dict, str
             return r, "TASK_GONE"
 
 
-def _busy(ctx: dict, call_id: str) -> dict:
+def _busy(ctx: dict, call_id: str, r=None) -> dict:
     """진행 중 예약 때문에 아직 자리가 없다 → 429 + RetryInfo. 엔진은 retryDelay 만큼(최대 60초) 기다렸다 새 call_id 로 다시 부른다
     (모델당 4번, 대체 모델 4번). Gemini 는 부르지 않았고 예약도 없다 — 다시 불러도 중복 과금 없음."""
     sec = int(_env("LLM_BUDGET_RETRY_SEC", "30"))
     _log(job=ctx["job"], call=call_id, code=BUDGET_BUSY, retry_sec=sec)
     return _resp(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": f"lavcca-proxy: {BUDGET_BUSY}",
-                                 "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": f"{sec}s"}]}})
+                                 "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": f"{sec}s"},
+                                             *_budget_info(BUDGET_BUSY, r)]}})
 
 
 def generate_enabled() -> bool:
@@ -389,6 +410,28 @@ def generate_enabled() -> bool:
     if v not in ("true", "false"):
         _log(code="LLM_GENERATE_ENABLED_INVALID")
     return v == "true"
+
+
+def stage_budget_enabled() -> bool:
+    """LLM_STAGE_BUDGET: 없으면 false(0014 함수 — 0015 없는 DB 에서도 그대로). 정확히 true/false 가 아니면 false + 로그
+    (어느 쪽이든 상한은 DB 가 지킨다 — false 는 단계 보호만 없다)."""
+    v = os.environ.get("LLM_STAGE_BUDGET", "false").strip().lower()
+    if v not in ("true", "false"):
+        _log(code="LLM_STAGE_BUDGET_INVALID")
+    return v == "true"
+
+
+def _stage(headers: dict) -> str:
+    """x-lavcca-stage → 허용 목록 값 또는 other. 정확히 같은 소문자만(대소문자·공백 변형도 other — 위조·누락은 가장 제한적)."""
+    v = headers.get("x-lavcca-stage", "")
+    return v if v in STAGES else "other"
+
+
+def _risk_calls(headers: dict):
+    """x-lavcca-risk-calls(이 시도의 위험 판정 호출 수 신고, 1~24 정수) → int 또는 None. 형식이 틀리면 없는 것으로(DB 가 첫 신고만 남기고
+    최소·상한으로 자르므로 믿지 않는다 — 부풀리면 자기 다른 단계만 막힌다)."""
+    v = headers.get("x-lavcca-risk-calls", "")
+    return int(v) if v.isascii() and v.isdigit() and len(v) <= 2 and 1 <= int(v) <= 24 else None
 
 
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
@@ -412,16 +455,31 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     gc["maxOutputTokens"] = min(mot or cap, cap)
     out_reserve = gc["maxOutputTokens"] * float(_env("LLM_OUTPUT_RESERVE_FACTOR", "2"))
 
+    staged = stage_budget_enabled()
+    stage = _stage(headers)
+    risk_calls = _risk_calls(headers)
+    if staged:
+        def auth_fn():
+            return db().call("lavcca_sandbox_authorize_v2", ctx["job"], ctx["attempt"], True, min_usd, stage)
+
+        def gate_fn():
+            return db().call("lavcca_llm_gate_v2", ctx["job"], ctx["attempt"], call_id, model, max_usd, stage, risk_calls)
+    else:
+        def auth_fn():
+            return db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True, min_usd)
+
+        def gate_fn():
+            return db().call("lavcca_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd)
+
     # 0) 외부 호출 전 DB 확인(행 없음): 끝난 작업·중단·보류·포화·출력분 최소 비용 > 남은 몫이면 여기서 끝(countTokens 도 안 부름)
     min_usd = min(PER_CALL_MAX_USD, _ceil6(_usd(out_reserve, price["out"])))
     wait_end = time.time() + min(float(_env("LLM_BUDGET_WAIT_SEC", "20")), _remaining_sec(context) - 120)
-    pre, pcode = _until_budget(ctx, call_id, wait_end,
-                               lambda: db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True, min_usd))
+    pre, pcode = _until_budget(ctx, call_id, wait_end, auth_fn)
     if pcode == "BUSY_RETRY_LATER":
-        return _busy(ctx, call_id)
+        return _busy(ctx, call_id, pre)
     if pcode != "LIVE":
-        _log(job=ctx["job"], call=call_id, authorize=pcode)
-        return _err(GATE_HTTP.get(pcode, 403), str(pcode))
+        _log(job=ctx["job"], call=call_id, authorize=pcode, stage=stage, scope=(pre or {}).get("scope"))
+        return _err(GATE_HTTP.get(pcode, 403), str(pcode), _budget_info(pcode, pre) if pcode in BUDGET_CODES else None)
     # countTokens 분당 상한(작업별, 이 인스턴스). 예약 동시성 4 → 전체 최대 4배. 넘으면 429(엔진이 잠시 뒤 재시도)
     now = time.time()
     recent = [x for x in _count_calls.get(ctx["job"], []) if x > now - 60]
@@ -447,13 +505,13 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(403, "CALL_TOO_EXPENSIVE")
 
     # 2) 원자적 통제(0012, 원장 잠금 안): halt·보류·소유권·묶인 예약·동시 4·LLM 상한·call_id 중복
-    g, code = _until_budget(ctx, call_id, wait_end,
-                            lambda: db().call("lavcca_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd))
-    _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in)
+    g, code = _until_budget(ctx, call_id, wait_end, gate_fn)
+    _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in, stage=stage,
+         **({"scope": g.get("scope")} if isinstance(g, dict) and g.get("scope") else {}))
     if code == "BUSY_RETRY_LATER":
-        return _busy(ctx, call_id)
+        return _busy(ctx, call_id, g)
     if code != "GRANTED":
-        return _err(GATE_HTTP.get(code, 403), str(code))
+        return _err(GATE_HTTP.get(code, 403), str(code), _budget_info(code, g) if code in BUDGET_CODES else None)
 
     # 3) 호출 1회(재시도 없음) → 4) 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)
     status, cost, usage = "failed", None, {}
@@ -520,6 +578,8 @@ def update_job(ctx: dict, query: str, body: bytes) -> dict:
         f = json.loads(body)
     except ValueError:
         return _err(400, "BODY_NOT_JSON")
+    if isinstance(f, dict) and set(f) == {"video_sec"}:
+        return set_video_sec(ctx, f["video_sec"])
     if not isinstance(f, dict) or not f or not set(f) <= JOB_FIELDS:
         return _err(400, "FIELDS")
     if ("status" in f and f["status"] not in WORKER_STATUSES
@@ -532,6 +592,22 @@ def update_job(ctx: dict, query: str, body: bytes) -> dict:
     n = int(db().call("lavcca_sandbox_job_update", ctx["job"], ctx["attempt"], f))
     _log(job=ctx["job"], update=sorted(f), status=f.get("status"), rows=n)
     return {"statusCode": 204, "headers": {"content-range": f"*/{n}"}, "body": ""}
+
+
+def set_video_sec(ctx: dict, sec) -> dict:
+    """워커가 잰 영상 길이(0015 길이 비례 상한). LLM_STAGE_BUDGET=false 면 DB 를 부르지 않고 0행(0015 없는 DB 에서도 안전).
+    같은 값 재보고 204, 다른 값 409(첫 값 유지), 소유권 없음 403."""
+    if isinstance(sec, bool) or not isinstance(sec, (int, float)) or not 0 < sec <= VIDEO_SEC_MAX:
+        return _err(400, "FIELD_VALUE")
+    if not stage_budget_enabled():
+        _log(job=ctx["job"], video_sec=sec, code="STAGE_BUDGET_OFF")
+        return {"statusCode": 204, "headers": {"content-range": "*/0"}, "body": ""}
+    r = db().call("lavcca_sandbox_set_video_sec", ctx["job"], ctx["attempt"], sec)
+    code = (r or {}).get("code")
+    _log(job=ctx["job"], video_sec=sec, code=code)
+    if code == "SET":
+        return {"statusCode": 204, "headers": {"content-range": "*/1"}, "body": ""}
+    return _err(409, "VIDEO_SEC_ALREADY_SET") if code == "ALREADY_SET" else _err(403, str(code))
 
 
 def add_steps(ctx: dict, body: bytes) -> dict:

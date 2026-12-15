@@ -3,6 +3,8 @@
 인자: <host> <port> <password> <job> <attempt> <scenario> [container]
 scenario: long(12호출·동시4) short(5호출) exhaust(실비 큼) timeout(멈춘 pending) dup(같은 call_id 6) settle(대기 중 태스크 멈춤)
           cancel(대기 중 작업 정산) slots(Lambda 슬롯 SLOTS 개 흉내 + 엔진 동시 6 + 상태 기록 스레드)
+STAGE_PLAN(0015, run_isolated_0015.sh): "tier2:9,risk:3" → 호출 순서대로 x-lavcca-stage 를 붙이고 단계별 결과를 따로 센다.
+          RISK_OUT_TOKENS: risk 호출만 다른 출력 토큰(기본 = 시나리오 값).
 엔진 흉내: 429 면 retryDelay(없으면 짧은 백오프)만큼 기다렸다 새 call_id 로 최대 8번(ai ca30843: 모델당 4 × 2 모델)."""
 import re
 import json
@@ -54,7 +56,8 @@ def fake_gemini(model, method, body, timeout, key=None):
     time.sleep(GEN_SEC)
     with lock:
         live["now"] -= 1
-    return 200, json.dumps({"candidates": [], "usageMetadata": {"promptTokenCount": 4000, "candidatesTokenCount": OUT_TOKENS - 500,
+    out = int(os.getenv("RISK_OUT_TOKENS", OUT_TOKENS)) if getattr(tl, "stage", None) == "risk" else OUT_TOKENS
+    return 200, json.dumps({"candidates": [], "usageMetadata": {"promptTokenCount": 4000, "candidatesTokenCount": out - 500,
                                                                   "thoughtsTokenCount": 500}}).encode()
 
 
@@ -71,7 +74,8 @@ def invoke(call_id):
     if slot and not slot.acquire(blocking=False):
         return 429, "LAMBDA_THROTTLE", None
     try:
-        r = llm_proxy.generate(ctx, "gemini-3.8-flash", body, {"x-lavcca-call-id": call_id})
+        h = {"x-lavcca-call-id": call_id, **({"x-lavcca-stage": tl.stage} if getattr(tl, "stage", None) else {})}
+        r = llm_proxy.generate(ctx, "gemini-3.8-flash", body, h)
     finally:
         if slot:
             slot.release()
@@ -83,6 +87,7 @@ def invoke(call_id):
 
 def one(call_id):
     t = time.time()
+    tl.stage = stage_of.get(call_id)
     for attempt in range(8 if scen != "dup" else 1):
         st, why, delay = invoke(call_id)
         if st != 429:
@@ -107,6 +112,9 @@ def status_writer(stop):
 
 n = {"long": 12, "short": 5, "exhaust": 12, "timeout": 1, "dup": 6, "settle": 1, "cancel": 1, "slots": 12}[scen]
 ids = [str(uuid.uuid4()) for _ in range(n)] if scen != "dup" else [str(uuid.uuid4())] * n
+plan = [st for part in filter(None, os.getenv("STAGE_PLAN", "").split(",")) for st in [part.split(":")[0]] * int(part.split(":")[1])]
+assert not plan or len(plan) == n, "STAGE_PLAN 호출 수"
+stage_of = dict(zip(ids, plan))
 if scen == "settle":   # 대기 2초 뒤 태스크가 멈췄다고 표시(Proxy 는 매 대기마다 소유 재확인)
     threading.Timer(2.0, lambda: open(f"/tmp/d8_gone_{job}", "w").close()).start()
 t0 = time.time()
@@ -120,5 +128,9 @@ stop.set()
 codes = {}
 for c, _ in res:
     codes[str(c)] = codes.get(str(c), 0) + 1
-print(json.dumps({"scenario": scen, "codes": codes, "gemini_calls": live["gen"], "max_concurrent_gemini": live["max"],
+by_stage = {}
+for i, (c, _) in zip(ids, res):
+    k = f"{stage_of.get(i, '-')}:{c}"
+    by_stage[k] = by_stage.get(k, 0) + 1
+print(json.dumps({"scenario": scen, "codes": codes, "by_stage": by_stage, "gemini_calls": live["gen"], "max_concurrent_gemini": live["max"],
                   "sec": round(time.time() - t0, 1), "max_call_sec": max(s for _, s in res), "writer": writer}, sort_keys=True))

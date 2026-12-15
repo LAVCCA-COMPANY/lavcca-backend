@@ -31,6 +31,7 @@ class LaneSupa(FakeSupa):
 
     def rpc(self, fn, args):
         self.rpcs.append(fn)
+        self.last_args = args
         if fn == "lavcca_sandbox_settle":
             return {"ok": True, "code": "SETTLED", "settled_usd": 0.01}
         return super().rpc(fn, args)
@@ -117,3 +118,14 @@ def test_bad_lane_does_nothing(env, monkeypatch):
         dispatcher.lane()
     dispatcher.dispatch(_sqs_event(MSG))
     assert ecs.runs == []
+
+
+@pytest.mark.parametrize("error,attempt,marked", [
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 risk)", ATT, True),
+    ("NATAM 일부 미검사: C축", ATT, False),
+    ("LLM_BUDGET_EXCEEDED: x", "0b7f2a3e-1111-4c1a-9d2e-00000000000b", False)])   # 다른 시도의 기록은 믿지 않는다
+def test_sandbox_settle_marks_budget_exceeded_in_ledger(env, monkeypatch, error, attempt, marked):
+    _, sb = _world("sandbox", {"j1": _job("sandbox", status="partial", attempt_id=attempt, error=error)}, monkeypatch)
+    out = dispatcher.task_stopped(_stopped(0))
+    assert out["settle"]["code"] == "SETTLED" and sb.jobs["j1"]["status"] == "partial"
+    assert (sb.last_args["p_detail"].get("job_error_code") == "LLM_BUDGET_EXCEEDED") is marked

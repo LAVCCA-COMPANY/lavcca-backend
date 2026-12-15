@@ -143,3 +143,67 @@ def test_signer_exits_cleanly_on_sigterm():
         assert p.wait(timeout=5) == 0      # 신호 처리 없으면 -15(여기) 또는 PID 1 에서는 무시 → 137
     finally:
         p.kill()
+
+
+# ── 0015: Sandbox 만 영상 길이 보고(최선 노력) ─────────────────────────
+@pytest.fixture
+def sandbox_lab(lab, monkeypatch):
+    monkeypatch.setattr(worker.JobStatus, "from_env", classmethod(
+        lambda cls: cls("http://127.0.0.1:8080", "sb_secret_TEST", session=lab.db)))
+    monkeypatch.setattr(worker, "wait_for_signer", lambda url, **k: True)
+    return lab
+
+
+def _video_patches(lab):
+    return [(i, body) for i, (q, body, _) in enumerate(lab.db.patches) if "video_sec" in (body or {})]
+
+
+def test_sandbox_reports_video_sec_once_before_engine(sandbox_lab):
+    assert sandbox_lab.run(A, b"A") == 0 and sandbox_lab.db.job["status"] == "ok"
+    v = _video_patches(sandbox_lab)
+    assert len(v) == 1 and v[0][1] == {"video_sec": 60.0}                       # conftest: 60초
+    statuses = [b.get("status") for _, b, _ in sandbox_lab.db.patches]
+    assert statuses.index("running") < v[0][0] < len(statuses) - 1            # 시작 기록 뒤, 최종 기록 전
+
+
+def test_sandbox_video_report_failure_is_not_fatal_nor_counted(sandbox_lab, no_sleep, tmp_path):
+    real = sandbox_lab.db.request
+
+    def req(method, url, json=None, **kw):
+        if method == "PATCH" and json and "video_sec" in json:
+            return Resp(400)                                                    # 이전 Proxy: FIELDS
+        return real(method, url, json=json, **kw)
+    sandbox_lab.db.request = req
+    assert sandbox_lab.run(A, b"A") == 0 and sandbox_lab.db.job["status"] == "ok"
+    import json as _j
+    res = _j.loads((tmp_path / "A" / "job_result.json").read_text())
+    assert res["status_write_errors"] == 0
+
+
+def test_public_lane_never_sends_video_sec(lab):
+    assert lab.run(A, b"A") == 0 and _video_patches(lab) == []
+
+
+def test_signer_forwards_stage_header_signed_and_drops_others():
+    pytest.importorskip("botocore")
+    from botocore.credentials import Credentials
+    sys.path.insert(0, str(HERE))
+    import sandbox_signer
+    seen = {}
+
+    class _R(_Ok):
+        headers = {}
+
+        def read(self):
+            return b"{}"
+
+    def opener(req, timeout):
+        seen.update({k.lower(): v for k, v in req.header_items()})
+        return _R()
+    sandbox_signer.forward("POST", "/v1beta/models/m:generateContent",
+                           {"X-Lavcca-Stage": "risk", "X-Lavcca-Risk-Calls": "6", "x-goog-api-key": "K", "Content-Type": "application/json"}, b"{}",
+                           url="https://proxy.example", token="T", creds=Credentials("AK", "SK"), region="ap-northeast-2",
+                           opener=opener)
+    assert seen["x-lavcca-stage"] == "risk" and "x-goog-api-key" not in seen
+    assert "x-lavcca-stage" in seen["authorization"]          # 서명 대상(SignedHeaders)에 들어가 중간 변조 불가
+    assert seen["x-lavcca-risk-calls"] == "6" and "x-lavcca-risk-calls" in seen["authorization"]

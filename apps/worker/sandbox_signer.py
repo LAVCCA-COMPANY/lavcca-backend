@@ -24,7 +24,7 @@ MAX_BODY = 6 * 1024 * 1024
 ALLOWED = (("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:generateContent\Z"), False),
            ("PATCH", re.compile(r"^/rest/v1/jobs\Z"), True),      # True: 쿼리 유지(PostgREST 필터)
            ("POST", re.compile(r"^/rest/v1/job_steps\Z"), False))
-PASS_REQ = ("content-type", "prefer")
+PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls")   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
 PASS_RESP = ("content-type", "content-range")
 
 

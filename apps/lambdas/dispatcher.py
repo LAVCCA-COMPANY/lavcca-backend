@@ -492,10 +492,16 @@ def _settle(job_id: str, attempt_id: str, detail: dict, exit_code) -> dict:
     """정산. LLM 추정은 그 시도가 jobs 의 현재 시도일 때만 믿는다(아니면 null → DB 가 예약의 LLM 상한 전액을 쓴다).
     예외는 그대로 올린다 — Lambda 비동기 재시도, 끝내 실패하면 sweep 이 전액 정산(정산 누락이 한도를 넘기지 못한다)."""
     if lane() == "sandbox":   # LLM = Proxy 계량 합계(엔진 추정 아님). 계량 합산과 정산이 DB 한 트랜잭션·같은 잠금
+        info = {"exit_code": exit_code, "task_arn": str(detail.get("taskArn", ""))[-120:],
+                "stop_code": str(detail.get("stopCode", ""))[:64]}
+        try:   # 원장에서 예산 소진 작업을 가른다(워커가 jobs.error 앞머리에 남김). 조회 실패는 정산을 막지 않는다
+            rows = supabase().select("jobs", {"id": f"eq.{job_id}", "lane": "eq.sandbox", "select": "attempt_id,error"})
+            if rows and rows[0].get("attempt_id") == attempt_id and str(rows[0].get("error") or "").startswith("LLM_BUDGET_EXCEEDED"):
+                info["job_error_code"] = "LLM_BUDGET_EXCEEDED"
+        except Exception as e:
+            print(f"정산 표시 조회 실패(정산은 계속): {job_id} {type(e).__name__}")
         r = supabase().rpc("lavcca_sandbox_settle", {
-            "p_job_id": job_id, "p_attempt_id": attempt_id, "p_fargate_sec": fargate_seconds(detail),
-            "p_detail": {"exit_code": exit_code, "task_arn": str(detail.get("taskArn", ""))[-120:],
-                         "stop_code": str(detail.get("stopCode", ""))[:64]}})
+            "p_job_id": job_id, "p_attempt_id": attempt_id, "p_fargate_sec": fargate_seconds(detail), "p_detail": info})
         code = r.get("code") if isinstance(r, dict) else None
         print(f"정산(sandbox): {job_id} {code} {r.get('settled_usd') if isinstance(r, dict) else ''}")
         return {"code": code, "settled_usd": r.get("settled_usd") if isinstance(r, dict) else None}

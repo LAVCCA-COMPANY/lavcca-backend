@@ -311,6 +311,15 @@ class JobStatus:
                 return r
         return None
 
+    def report_video_sec(self, job_id: str, attempt_id: str, sec: float) -> bool:
+        """Sandbox 길이 비례 LLM 상한용(0015). 최선 노력: 실패해도 분석을 계속하고 status_write_errors 에 세지 않는다
+        (길이가 없으면 예약의 LLM 몫이 상한 — 상한은 그대로 지켜진다)."""
+        before = self.errors
+        ok = bool(self.update(job_id, attempt_id=attempt_id, video_sec=round(sec, 3)))
+        self.errors = before
+        print(f"🎞️ 영상 길이 보고 {sec:.1f}초: {'반영' if ok else '미반영(정책 꺼짐·이전 Proxy·오류 — 분석은 계속)'}")
+        return ok
+
     def add_steps(self, job_id: str, steps: list):
         if steps:
             self._call("POST", "job_steps", [dict(s, job_id=job_id) for s in steps])
@@ -352,8 +361,9 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     natam = meta.get("natam_evaluation_status")
     adjudicated = (report.get("two_tier") or {}).get("adjudicated") or []
     unverified = [a for a in adjudicated if a.get("adjudication") == "unverified"]
+    budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
-    permanent_n = len(unverified) - transient_n
+    permanent_n = len(unverified) - transient_n - budget_n
     retry, fail = [], []
     if natam == "failed":
         (retry if meta.get("natam_transient") else fail).append(
@@ -372,7 +382,13 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "natam_evaluation_status": natam,
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
+        "tier2_budget_held": budget_n,
+        "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_budget_exceeded") or [])
+                                       if isinstance(e, dict)}),
     }, retry, fail
+
+
+BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분류·원장 정산 기록이 이것으로 예산 소진을 가른다
 
 
 # ── 제한 시간·중지 신호 ──────────────────────────────────────────────
@@ -590,6 +606,8 @@ def run_job(args) -> dict:
             video = steps.run("download", download_input, video, tmp)
         try:   # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed
             result["duration_sec"] = steps.run("duration_check", check_duration, video, max_video_sec())
+            if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
+                args.report_video_sec(result["duration_sec"])
         except VideoRejected:
             result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 거부"}
             raise
@@ -613,8 +631,18 @@ def run_job(args) -> dict:
 
         result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path)
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
+        q = result["quality"]
+        budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
             result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"
+        elif budget_hit:
+            # PM 2026-12-15: 예산 소진은 자동 재실행하지 않는다(retry_later 아님). 필수 판정(NATAM)이 전부 실패했거나
+            # 예산과 무관한 영구 실패가 있으면 failed, 아니면 유효한 결과가 있으므로 partial. 미판정은 SAFE 가 아니다
+            what = "·".join(q["llm_budget_exceeded"]) or "tier2"
+            held = f", Tier2 보류 {q['tier2_budget_held']}건" if q["tier2_budget_held"] else ""
+            result["status"] = "failed" if fail_reasons else "partial"
+            result["error"] = (f"{BUDGET_EXCEEDED}: 분석 예산 한도로 일부 미판정(단계 {what}{held}) — SAFE 로 읽지 말 것"
+                               + (". " + ", ".join(fail_reasons + retry_reasons) if fail_reasons or retry_reasons else ""))[:500]
         elif fail_reasons:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
         elif retry_reasons:
@@ -635,8 +663,10 @@ def run_job(args) -> dict:
     except Exception as e:
         traceback.print_exc()
         result["error"] = f"{type(e).__name__}: {e}"
+        if BUDGET_EXCEEDED in str(e):   # 예산 소진이 분석 전체를 멈춤(예: 전사 403) — 재시도하지 않는다
+            result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
-        if is_transient:
+        if is_transient and BUDGET_EXCEEDED not in str(e):
             result["status"] = "retry_later"
             result["retry_after_sec"] = retry_after
     finally:
@@ -663,6 +693,11 @@ def main(argv=None) -> int:
         return _main(args, deadline)
     finally:
         deadline.disarm()
+
+
+def _is_loopback(url: str) -> bool:
+    import urllib.parse
+    return urllib.parse.urlsplit(url or "").hostname in ("127.0.0.1", "localhost")
 
 
 def wait_for_signer(url: str, limit_sec: int = SIGNER_WAIT_SEC, opener=None, sleep=time.sleep, clock=time.monotonic) -> bool:
@@ -703,6 +738,9 @@ def _main(args, deadline: Deadline) -> int:
     elif not status.update_retrying(args.job_id, args.attempt_id, status="running"):
         print("⚠️ 이 시도가 현재 시도가 아님(또는 기록 실패) — 분석하지 않음")
         return 1
+
+    if args.attempt_id and _is_loopback(status.url):   # Sandbox(signer → Proxy)만. 공용 Supabase 에는 video_sec 열이 없다
+        args.report_video_sec = lambda sec: status.report_video_sec(args.job_id, args.attempt_id, sec)
 
     secrets_dir = Path(tempfile.mkdtemp(prefix="natam_sec_"))   # 결과 폴더(S3 업로드 대상) 밖
     try:
