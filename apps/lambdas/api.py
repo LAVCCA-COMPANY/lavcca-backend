@@ -327,6 +327,9 @@ FAILURE = {
     "INFRA_TRANSIENT": ("infra_transient", True, "일시적인 서버 문제로 분석하지 못했습니다. 잠시 후 다시 시도해 주세요."),
     "MODEL_TRANSIENT": ("model_transient", True, "AI 모델이 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."),
     "BUDGET": ("budget", False, "분석 예산이 부족해 실행하지 않았습니다. 관리자에게 문의해 주세요."),
+    # 엔진 v2.3.5 실행 중 LLM 예산 소진(Proxy 403) — 자동 재실행 안 함(PM 2026-12-15). partial·failed 둘 다
+    "LLM_BUDGET_EXCEEDED": ("budget", False, "분석 예산 한도에 도달해 판정하지 못한 항목이 있습니다. 판정되지 않은 항목은 안전으로 "
+                                             "보지 마세요. 자동으로 다시 실행하지 않습니다."),
     "SYSTEM_FAILURE": ("system_permanent", False, "분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요."),
     "PARTIAL_JUDGMENT": ("partial", False, "일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요."),
     "CANCELED": ("canceled", False, "취소한 작업입니다."),
@@ -339,6 +342,8 @@ def classify_failure(status: str, error: str | None) -> dict | None:
     e = error or ""
     if status == "canceled":
         code = "CANCELED"
+    elif status in ("partial", "failed") and e.startswith("LLM_BUDGET_EXCEEDED"):   # 워커가 붙이는 앞머리
+        code = "LLM_BUDGET_EXCEEDED"
     elif status == "partial":
         code = "PARTIAL_JUDGMENT"
     elif status == "retry_later":

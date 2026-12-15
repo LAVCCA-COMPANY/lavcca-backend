@@ -99,6 +99,10 @@ def test_canceled_running_task_is_stopped_and_settled(world, monkeypatch):
     ("retry_later", "태스크 중지 요청(SIGTERM)", "INFRA_TRANSIENT", True),
     ("partial", "NATAM 일부 미검사: C축 판정 실패 — SAFE 로 읽지 말 것", "PARTIAL_JUDGMENT", False),
     ("canceled", "사용자 취소(running)", "CANCELED", False),
+    ("partial", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것",
+     "LLM_BUDGET_EXCEEDED", False),
+    ("failed", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 중단. RuntimeError: 대기열", "LLM_BUDGET_EXCEEDED", False),
+    ("failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부", "BUDGET", False),   # 실행 전 예산 거부와는 다른 코드
 ])
 def test_failure_classes(status, error, code, retry):
     f = api.classify_failure(status, error)

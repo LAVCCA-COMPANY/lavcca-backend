@@ -76,6 +76,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `INFRA_TRANSIENT` | infra_transient | 예 | retry_later(모델 외) 또는 failed + 워커 시작 실패·태스크 중지·태스크 없음·재투입 실패·대기열·S3 업로드 실패·실행 시간 초과 | 일시적인 서버 문제로 분석하지 못했습니다. 잠시 후 다시 시도해 주세요. |
 | `MODEL_TRANSIENT` | model_transient | 예 | retry_later + Gemini·429 | AI 모델이 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요. |
 | `BUDGET` | budget | 아니오 | failed + `BUDGET_*`·`HALTED`(실행 전 거부). 제출 단계는 HTTP 402·423·503 | 분석 예산이 부족해 실행하지 않았습니다. 관리자에게 문의해 주세요. |
+| `LLM_BUDGET_EXCEEDED` | budget | 아니오(자동 재실행 금지) | partial·failed + `LLM_BUDGET_EXCEEDED:`(워커, 엔진 v2.3.5 실행 중 Proxy 403). 유효 판정 있으면 partial, 필수 판정 전부 실패면 failed. 미판정 축 = NOT_CHECKED·사유 `budget_exceeded`(UNKNOWN, SAFE 아님), Tier2 = `hold_reason=budget_exceeded` | 분석 예산 한도에 도달해 판정하지 못한 항목이 있습니다. 판정되지 않은 항목은 안전으로 보지 마세요. 자동으로 다시 실행하지 않습니다. |
 | `SYSTEM_FAILURE` | system_permanent | 아니오 | 그 밖의 failed(모르는 문구 포함 — 안전한 쪽) | 분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요. |
 | `PARTIAL_JUDGMENT` | partial | 아니오 | partial | 일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요. |
 | `CANCELED` | canceled | 아니오 | canceled(0016) | 취소한 작업입니다. |
