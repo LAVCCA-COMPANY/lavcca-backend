@@ -51,6 +51,17 @@ def test_stage_header_allowlist_else_other(w, on, hdr, stage):
     assert gate["p_stage"] == stage and w.sb.auths[0][4] == stage
 
 
+@pytest.mark.parametrize("hdr,want", [
+    ("6", 6), ("1", 1), ("24", 24), (None, None), ("0", None), ("25", None), ("-3", None), ("6.0", None),
+    (" 6", None), ("٣", None), ("999999999999", None), ("", None),
+])
+def test_risk_calls_header_is_strict_int_1_24_else_none(w, on, hdr, want):
+    h = {"x-lavcca-stage": "tier2"} | ({} if hdr is None else {"x-lavcca-risk-calls": hdr})
+    assert llm_proxy.handler(ev(headers=h))["statusCode"] == 200
+    gate = next(a for f, a in w.sb.rpcs if f == "lavcca_llm_gate_v2")
+    assert gate["p_risk_calls"] == want
+
+
 def test_stage_is_not_forwarded_to_gemini(w, on):
     llm_proxy.handler(ev(headers={"x-lavcca-stage": "risk"}))
     assert all("x-lavcca-stage" not in h for _, h, _ in w.gem.reqs)
@@ -83,10 +94,10 @@ def test_old_db_reply_without_scope_defaults(w):
     assert r["statusCode"] == 403 and details(r)[0]["metadata"] == {"scope": "job_cap", "stage": "other"}
 
 
-def test_non_budget_denials_have_no_errorinfo(w, on):
+def test_non_budget_denials_have_only_plain_proxy_errorinfo(w, on):
     w.sb.gate = {"ok": False, "code": "HALTED"}
     r = llm_proxy.handler(ev())
-    assert r["statusCode"] == 403 and details(r) == []
+    assert r["statusCode"] == 403 and details(r) == [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "HALTED", "domain": "lavcca-proxy"}]
 
 
 # ── 영상 길이 중계 ────────────────────────────────────────────────
@@ -121,3 +132,11 @@ def test_video_sec_bad_values_or_mixed_fields_400(w, on, body):
 def test_video_sec_needs_same_ownership(w, on):
     r = llm_proxy.handler(ev("/rest/v1/jobs", method="PATCH", query=Q, body={"video_sec": 60}, token="bad"))
     assert r["statusCode"] == 403 and not w.sb.videos
+
+
+# ── Proxy 자체 429(동시 호출 초과)는 domain=lavcca-proxy. Gemini 응답은 손대지 않고 중계하므로 이 표시가 없다 ──
+def test_proxy_own_429_carries_lavcca_domain(w, on):
+    w.sb.gate = {"ok": False, "code": "TOO_MANY_INFLIGHT"}
+    r = llm_proxy.handler(ev(headers={"x-lavcca-stage": "tier2"}))
+    d = json.loads(r["body"])["error"]["details"]
+    assert r["statusCode"] == 429 and {"reason": "TOO_MANY_INFLIGHT", "domain": "lavcca-proxy"}.items() <= d[0].items()

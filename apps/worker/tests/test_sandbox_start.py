@@ -201,8 +201,9 @@ def test_signer_forwards_stage_header_signed_and_drops_others():
         seen.update({k.lower(): v for k, v in req.header_items()})
         return _R()
     sandbox_signer.forward("POST", "/v1beta/models/m:generateContent",
-                           {"X-Lavcca-Stage": "risk", "x-goog-api-key": "K", "Content-Type": "application/json"}, b"{}",
+                           {"X-Lavcca-Stage": "risk", "X-Lavcca-Risk-Calls": "6", "x-goog-api-key": "K", "Content-Type": "application/json"}, b"{}",
                            url="https://proxy.example", token="T", creds=Credentials("AK", "SK"), region="ap-northeast-2",
                            opener=opener)
     assert seen["x-lavcca-stage"] == "risk" and "x-goog-api-key" not in seen
     assert "x-lavcca-stage" in seen["authorization"]          # 서명 대상(SignedHeaders)에 들어가 중간 변조 불가
+    assert seen["x-lavcca-risk-calls"] == "6" and "x-lavcca-risk-calls" in seen["authorization"]

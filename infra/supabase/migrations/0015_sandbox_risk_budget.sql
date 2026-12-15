@@ -8,7 +8,11 @@
 --   3) sandbox_job_video: 워커가 엔진 전에 잰 영상 길이(시도당 1번, 고칠 수 없음).
 --   4) Sandbox 예약(활성 정책에 길이 상한이 있을 때만): LLM 몫 = max(floor, a + b × (max_video_sec + tol)). 공용(lane=public) 예약은 그대로.
 --   5) 작업 실효 LLM 상한 = least(예약 LLM 몫, max(floor, a + b × (잰 길이 + tol))). 길이 미보고 → 예약 LLM 몫(예약을 넘지 않는다).
---   6) risk 가 아닌 호출은 "보호 몫 = risk_protect_usd − 이 작업 risk 사용액(실비·진행 중 최악값)"을 남겨야 통과. risk 호출은 보호 몫까지 쓴다.
+--   6) risk 가 아닌 호출은 위험 판정 "보호 몫"을 남겨야 통과(risk 호출은 보호 몫까지 쓴다). 두 방식(정책 하나에 하나만):
+--      동적(기본 v1): 남은 필수 risk 호출 n = max(최소 3축, 엔진 신고 수(시도당 1번, 상한 있음)) − 이미 시작한 risk 호출 수,
+--                     보호 몫 = (n − 1) × 호출당 실비 추정 + 호출당 최악 예약. 추정·최악은 이 작업 risk 관측값이 크면 그 값.
+--      고정(비교용): 보호 몫 = risk_protect_usd − 이 작업 risk 사용액.
+--      정책은 예약할 때의 사본(예약 detail)을 쓴다 → 실행 중 정책을 바꿔도 그 작업의 상한·보호 규칙은 그대로.
 --      거부 코드: LLM_BUDGET_BUSY(진행 중 예약이 끝나면 들어감 → Proxy 429) / LLM_BUDGET_EXCEEDED(403) + scope(job_cap | risk_reserved).
 --   7) 기존 gate(5인자)·authorize(4인자)는 v2(stage='other') 위임. 활성 정책이 없으면 0014 와 같은 결과(예외: 상한 null 이면 authorize 도 EXCEEDED).
 -- stage 를 믿지 않는다: 어떤 stage 도 작업 상한·호출당 상한·동시 4·call_id 중복·사용자/풀/프로그램 예산·예약액을 바꾸지 못한다.
@@ -28,15 +32,27 @@ end $$;
 
 -- ── 1. 정책 ─────────────────────────────────────────────────────
 create function public.lavcca_sandbox_policy_valid(p jsonb) returns boolean language plpgsql immutable set search_path = '' as $$
-declare k text; n numeric; len text[] := array['llm_a', 'llm_b', 'llm_floor_usd', 'max_video_sec', 'video_tolerance_sec'];
+declare k text; n numeric;
+        len text[] := array['llm_a', 'llm_b', 'llm_floor_usd', 'max_video_sec', 'video_tolerance_sec'];
+        dyn text[] := array['risk_min_calls', 'risk_max_calls', 'risk_call_reserve_usd', 'risk_call_est_usd'];
 begin   -- 순서대로 본다(형 검사 뒤에만 숫자 변환). 어느 경우든 true/false 만(null 이면 CHECK 가 통과시키므로)
   if p is null or jsonb_typeof(p) <> 'object' then return false; end if;
   for k in select jsonb_object_keys(p) loop
-    if k <> 'risk_protect_usd' and k <> all (len) then return false; end if;
+    if k <> 'risk_protect_usd' and k <> all (len) and k <> all (dyn) then return false; end if;
     if jsonb_typeof(p->k) <> 'number' then return false; end if;
   end loop;
-  if not p ? 'risk_protect_usd' or (p->>'risk_protect_usd')::numeric not between 0 and 0.6 then return false; end if;
-  if not (p ?| len) then return true; end if;                      -- 보호 몫만 있는 정책
+  if p ? 'risk_protect_usd' then                                   -- 고정 보호(비교용)
+    if p ?| dyn or (p->>'risk_protect_usd')::numeric not between 0 and 0.6 then return false; end if;
+  elsif p ?& dyn then                                              -- 동적 보호
+    if (p->>'risk_min_calls')::numeric not in (1, 2, 3, 4, 5, 6) or (p->>'risk_max_calls')::numeric <> trunc((p->>'risk_max_calls')::numeric)
+       or (p->>'risk_max_calls')::numeric < (p->>'risk_min_calls')::numeric or (p->>'risk_max_calls')::numeric > 24
+       or (p->>'risk_call_reserve_usd')::numeric not between 0.05 and 1 or (p->>'risk_call_est_usd')::numeric not between 0 and 1 then
+      return false;
+    end if;
+  else
+    return false;                                                  -- 보호 방식은 반드시 하나
+  end if;
+  if not (p ?| len) then return true; end if;                      -- 길이 상한 없는 정책
   if not (p ?& len) then return false; end if;                     -- 길이 상한은 다섯 항목 모두
   if (p->>'llm_a')::numeric < 0 or (p->>'llm_b')::numeric <= 0 or (p->>'llm_b')::numeric > 0.01
      or (p->>'llm_floor_usd')::numeric not between 0 and 2
@@ -90,20 +106,34 @@ create table public.sandbox_job_video (
 create trigger sandbox_job_video_append_only before update or delete on public.sandbox_job_video
   for each row execute function public.lavcca_append_only();
 
+-- 엔진이 신고한 이 시도의 risk 호출 수(축 × 자막 묶음). 첫 신고만(시도당 1번, 고칠 수 없음). 믿지 않는다: 최소 3·상한 정책값으로 자르고,
+-- 크게 신고하면 자기 다른 단계만 막히고 작게 신고하면 자기 판정 몫만 준다(어느 쪽도 상한·예약을 못 넘는다)
+create table public.sandbox_job_plan (
+  job_id      text not null check (job_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  attempt_id  text not null check (attempt_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+  risk_calls  smallint not null check (risk_calls between 1 and 24),
+  set_at      timestamptz not null default now(),
+  primary key (job_id, attempt_id)
+);
+create trigger sandbox_job_plan_append_only before update or delete on public.sandbox_job_plan
+  for each row execute function public.lavcca_append_only();
+
 -- ── 4·5. 예약·실효 상한 ─────────────────────────────────────────
 create function public.lavcca_sandbox_estimate(p_est jsonb) returns jsonb language plpgsql stable set search_path = '' as $$
-declare p jsonb; llm numeric; rnd numeric;
+declare p jsonb; llm numeric; rnd numeric; snap jsonb;
 begin
   p := public.lavcca_sandbox_llm_policy();
-  if p_est is null or p is null or not (p ? 'llm_b') then return p_est; end if;
+  if p_est is null or p is null then return p_est; end if;
+  -- 예약 detail 에 정책 사본을 남긴다: 이 작업의 상한·보호 규칙은 실행 중 정책이 바뀌어도 이 사본을 따른다
+  snap := jsonb_build_object('sandbox_policy', (select version from public.sandbox_llm_policy where active), 'sandbox_policy_params', p);
+  if not (p ? 'llm_b') then return p_est || snap; end if;
   llm := round(greatest((p->>'llm_floor_usd')::numeric, (p->>'llm_a')::numeric
                  + (p->>'llm_b')::numeric * ((p->>'max_video_sec')::numeric + (p->>'video_tolerance_sec')::numeric)), 6);
   rnd := (p_est->'params'->>'round_to')::numeric;
-  return p_est || jsonb_build_object(
+  return p_est || snap || jsonb_build_object(
     'llm_cap_usd', llm,
     'reserve_usd', ceil((llm + (p_est->>'fargate_cap_usd')::numeric + (p_est->>'vision_usd')::numeric) / rnd) * rnd,
-    'video_sec_basis', (p->>'max_video_sec')::numeric + (p->>'video_tolerance_sec')::numeric,
-    'sandbox_policy', (select version from public.sandbox_llm_policy where active));
+    'video_sec_basis', (p->>'max_video_sec')::numeric + (p->>'video_tolerance_sec')::numeric);
 end $$;
 
 create function public.lavcca_sandbox_llm_cap(p_job_id text, p_attempt_id text, p_reserved numeric, p jsonb) returns numeric
@@ -174,27 +204,44 @@ end $$;
 create function public.lavcca_llm_budget_check(p_job_id text, p_attempt_id text, p_seq smallint, p_reserved numeric,
                                                p_usd numeric, p_stage text) returns jsonb
 language plpgsql stable set search_path = '' as $$
-declare pol jsonb; cap numeric; prot numeric; spent numeric; fresh numeric; risk_used numeric; risk_fresh numeric; hold numeric; hold_opt numeric;
+declare pol jsonb; cap numeric; spent numeric; fresh numeric; risk_used numeric; risk_fresh numeric; risk_n integer;
+        risk_maxres numeric; risk_maxcost numeric; declared integer; n_need integer; n_left integer; hold numeric; hold_opt numeric;
 begin
-  pol := public.lavcca_sandbox_llm_policy();
+  -- 정책 = 이 예약의 사본(없으면 정책 없이 예약된 작업 → 0014 와 같은 판단)
+  select detail->'sandbox_policy_params' into pol from public.cost_ledger
+    where job_id = p_job_id and seq = p_seq and kind = 'reserve';
   cap := public.lavcca_sandbox_llm_cap(p_job_id, p_attempt_id, p_reserved, pol);
-  prot := coalesce((pol->>'risk_protect_usd')::numeric, 0);
   select coalesce(sum(case status when 'done' then cost_usd when 'failed' then greatest(cost_usd, max_usd) else max_usd end), 0),
          coalesce(sum(max_usd) filter (where status = 'pending' and created_at > now() - interval '15 minutes'), 0),
          coalesce(sum(case status when 'done' then cost_usd when 'failed' then greatest(cost_usd, max_usd) else max_usd end)
                     filter (where stage = 'risk'), 0),
-         coalesce(sum(max_usd) filter (where stage = 'risk' and status = 'pending' and created_at > now() - interval '15 minutes'), 0)
-    into spent, fresh, risk_used, risk_fresh
+         coalesce(sum(max_usd) filter (where stage = 'risk' and status = 'pending' and created_at > now() - interval '15 minutes'), 0),
+         count(*) filter (where stage = 'risk'),
+         coalesce(max(max_usd) filter (where stage = 'risk'), 0),
+         coalesce(max(cost_usd) filter (where stage = 'risk' and status = 'done'), 0)
+    into spent, fresh, risk_used, risk_fresh, risk_n, risk_maxres, risk_maxcost
     from public.llm_calls where job_id = p_job_id and seq = p_seq;
-  hold := case when p_stage = 'risk' then 0 else greatest(0, prot - risk_used) end;
-  if cap is not null and spent + p_usd + hold <= cap then
-    return jsonb_build_object('ok', true, 'cap_usd', cap, 'spent_usd', spent, 'risk_hold_usd', hold);
+  if p_stage = 'risk' or p_stage is null or pol is null then   -- null = 옛 Proxy 경로(스위치 꺼짐): 보호 몫 없이 0014 판단(상한만 사본)
+    hold := 0; hold_opt := 0;
+  elsif pol ? 'risk_protect_usd' then
+    hold := greatest(0, (pol->>'risk_protect_usd')::numeric - risk_used);
+    hold_opt := greatest(0, (pol->>'risk_protect_usd')::numeric - (risk_used - risk_fresh));
+  else
+    select risk_calls into declared from public.sandbox_job_plan where job_id = p_job_id and attempt_id = p_attempt_id;
+    n_need := least((pol->>'risk_max_calls')::integer, greatest((pol->>'risk_min_calls')::integer, coalesce(declared, 0)));
+    n_left := greatest(0, n_need - risk_n);
+    hold := case when n_left = 0 then 0
+                 else (n_left - 1) * greatest((pol->>'risk_call_est_usd')::numeric, risk_maxcost)
+                      + greatest((pol->>'risk_call_reserve_usd')::numeric, risk_maxres) end;
+    hold_opt := hold;   -- 진행 중 호출이 끝나도 남은 호출 수는 그대로(관측 실비는 커질 수만 있다)
   end if;
-  hold_opt := case when p_stage = 'risk' then 0 else greatest(0, prot - (risk_used - risk_fresh)) end;
+  if cap is not null and spent + p_usd + hold <= cap then
+    return jsonb_build_object('ok', true, 'cap_usd', cap, 'spent_usd', spent, 'risk_hold_usd', round(hold, 6));
+  end if;
   return jsonb_build_object('ok', false,
     'code', case when cap is not null and spent - fresh + p_usd + hold_opt <= cap then 'LLM_BUDGET_BUSY' else 'LLM_BUDGET_EXCEEDED' end,
     'scope', case when cap is not null and spent + p_usd <= cap then 'risk_reserved' else 'job_cap' end,
-    'cap_usd', cap, 'spent_usd', spent, 'pending_usd', fresh, 'risk_hold_usd', hold, 'stage', p_stage);
+    'cap_usd', cap, 'spent_usd', spent, 'pending_usd', fresh, 'risk_hold_usd', round(hold, 6), 'stage', coalesce(p_stage, 'other'));
 end $$;
 
 create function public.lavcca_sandbox_authorize_v2(p_job_id text, p_attempt_id text, p_llm boolean, p_min_usd numeric, p_stage text)
@@ -211,12 +258,13 @@ begin
   select count(*) into inflight from public.llm_calls where job_id = p_job_id and seq = (v->>'seq')::smallint
     and status = 'pending' and created_at > now() - interval '15 minutes';
   if inflight >= 4 then return jsonb_build_object('ok', false, 'code', 'TOO_MANY_INFLIGHT'); end if;
-  b := public.lavcca_llm_budget_check(p_job_id, p_attempt_id, (v->>'seq')::smallint, (v->>'cap_usd')::numeric, p_min_usd, st);
+  b := public.lavcca_llm_budget_check(p_job_id, p_attempt_id, (v->>'seq')::smallint, (v->>'cap_usd')::numeric, p_min_usd, case when p_stage is null then null else st end);
   if not (b->>'ok')::boolean then return b; end if;
   return v || jsonb_build_object('cap_usd', b->'cap_usd', 'spent_usd', b->'spent_usd', 'stage', st);
 end $$;
 
-create function public.lavcca_llm_gate_v2(p_job_id text, p_attempt_id text, p_call_id text, p_model text, p_max_usd numeric, p_stage text)
+create function public.lavcca_llm_gate_v2(p_job_id text, p_attempt_id text, p_call_id text, p_model text, p_max_usd numeric, p_stage text,
+                                          p_risk_calls integer)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare v jsonb; s smallint; inflight integer; b jsonb; st text := public.lavcca_llm_stage(p_stage);
         c_inflight constant integer := 4; c_stale constant interval := '15 minutes';
@@ -225,7 +273,8 @@ begin
      or p_attempt_id is null or p_attempt_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
      or p_call_id is null or p_call_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
      or p_model is null or p_model !~ '^[a-z0-9][a-z0-9.-]{0,63}$'
-     or p_max_usd is null or p_max_usd <= 0 or p_max_usd > 1 then
+     or p_max_usd is null or p_max_usd <= 0 or p_max_usd > 1
+     or (p_risk_calls is not null and p_risk_calls not between 1 and 24) then
     raise exception 'lavcca_llm_gate: 잘못된 인자' using errcode = '22023';
   end if;
   perform pg_advisory_xact_lock(hashtextextended('lavcca_budget', 0));
@@ -235,12 +284,16 @@ begin
   v := public.lavcca_sandbox_live(p_job_id, p_attempt_id, true);
   if not (v->>'ok')::boolean then return v; end if;
   s := (v->>'seq')::smallint;
+  if p_risk_calls is not null then   -- 첫 신고만 남는다(같은 잠금 안)
+    insert into public.sandbox_job_plan (job_id, attempt_id, risk_calls) values (p_job_id, p_attempt_id, p_risk_calls)
+      on conflict do nothing;
+  end if;
   select count(*) into inflight from public.llm_calls
     where job_id = p_job_id and seq = s and status = 'pending' and created_at > now() - c_stale;
   if inflight >= c_inflight then
     return jsonb_build_object('ok', false, 'code', 'TOO_MANY_INFLIGHT');
   end if;
-  b := public.lavcca_llm_budget_check(p_job_id, p_attempt_id, s, (v->>'cap_usd')::numeric, p_max_usd, st);
+  b := public.lavcca_llm_budget_check(p_job_id, p_attempt_id, s, (v->>'cap_usd')::numeric, p_max_usd, case when p_stage is null then null else st end);
   if not (b->>'ok')::boolean then return b; end if;
   insert into public.llm_calls (call_id, job_id, attempt_id, seq, model, max_usd, stage)
     values (p_call_id, p_job_id, p_attempt_id, s, p_model, p_max_usd, st);
@@ -248,14 +301,14 @@ begin
                             'spent_usd', (b->>'spent_usd')::numeric + p_max_usd, 'stage', st);
 end $$;
 
--- 7. 기존 시그니처(옛 Proxy): stage='other' 로 위임
+-- 7. 기존 시그니처(옛 Proxy·스위치 꺼짐): stage=null 로 위임 → 'other' 로 기록하되 보호 몫 없음(롤백·활성 순서 안전). 새 Proxy 는 누락 헤더도 'other'(문자열)로 보내 보호 몫을 진다
 create or replace function public.lavcca_sandbox_authorize(p_job_id text, p_attempt_id text, p_llm boolean, p_min_usd numeric)
 returns jsonb language sql stable security definer set search_path = '' as $$
-  select public.lavcca_sandbox_authorize_v2(p_job_id, p_attempt_id, p_llm, p_min_usd, 'other')
+  select public.lavcca_sandbox_authorize_v2(p_job_id, p_attempt_id, p_llm, p_min_usd, null)
 $$;
 create or replace function public.lavcca_llm_gate(p_job_id text, p_attempt_id text, p_call_id text, p_model text, p_max_usd numeric)
 returns jsonb language sql security definer set search_path = '' as $$
-  select public.lavcca_llm_gate_v2(p_job_id, p_attempt_id, p_call_id, p_model, p_max_usd, 'other')
+  select public.lavcca_llm_gate_v2(p_job_id, p_attempt_id, p_call_id, p_model, p_max_usd, null, null)
 $$;
 
 -- 영상 길이 보고(Proxy 경유, 그 작업·그 시도·running·묶인 예약일 때만). 같은 값 재보고 = SET(멱등), 다른 값 = ALREADY_SET(무시)
@@ -281,28 +334,31 @@ end $$;
 -- ── 권한 ─────────────────────────────────────────────────────────
 alter table public.sandbox_llm_policy enable row level security;
 alter table public.sandbox_job_video enable row level security;
-revoke all on table public.sandbox_llm_policy, public.sandbox_job_video from public, anon, authenticated, service_role;
-grant select on table public.sandbox_llm_policy, public.sandbox_job_video to service_role;   -- 점검용 읽기. 정책 변경은 PM(SQL Editor)
+alter table public.sandbox_job_plan enable row level security;
+revoke all on table public.sandbox_llm_policy, public.sandbox_job_video, public.sandbox_job_plan from public, anon, authenticated, service_role;
+grant select on table public.sandbox_llm_policy, public.sandbox_job_video, public.sandbox_job_plan to service_role;   -- 점검용 읽기. 정책 변경은 PM(SQL Editor)
 revoke execute on function public.lavcca_sandbox_policy_valid(jsonb), public.lavcca_sandbox_llm_policy(), public.lavcca_llm_stage(text),
   public.lavcca_sandbox_estimate(jsonb), public.lavcca_sandbox_llm_cap(text, text, numeric, jsonb),
   public.lavcca_llm_budget_check(text, text, smallint, numeric, numeric, text),
   public.lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text),
-  public.lavcca_llm_gate_v2(text, text, text, text, numeric, text), public.lavcca_sandbox_set_video_sec(text, text, numeric)
+  public.lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer), public.lavcca_sandbox_set_video_sec(text, text, numeric)
   from public, anon, authenticated, service_role;
 grant execute on function public.lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text),
-  public.lavcca_llm_gate_v2(text, text, text, text, numeric, text), public.lavcca_sandbox_set_video_sec(text, text, numeric)
+  public.lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer), public.lavcca_sandbox_set_video_sec(text, text, numeric)
   to lavcca_llm_proxy;
 do $$ begin   -- create or replace 는 기존 권한을 유지한다: 옛 gate·authorize 는 여전히 Proxy 역할만
   if not has_function_privilege('lavcca_llm_proxy', 'public.lavcca_llm_gate(text, text, text, text, numeric)', 'execute')
      or has_function_privilege('anon', 'public.lavcca_llm_gate(text, text, text, text, numeric)', 'execute')
-     or has_function_privilege('authenticated', 'public.lavcca_llm_gate_v2(text, text, text, text, numeric, text)', 'execute')
+     or has_function_privilege('authenticated', 'public.lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer)', 'execute')
      or has_function_privilege('service_role', 'public.lavcca_sandbox_set_video_sec(text, text, numeric)', 'execute') then
     raise exception '0015: 권한이 예상과 다르다';
   end if;
 end $$;
 
--- ── 시드(비활성). 근거: 14건 회귀(2026-12-15) — 보호 0.30 + 길이 상한(하한 0.89433)에서 현 엔진 순서로 14/14 통과
+-- ── 시드(비활성). 근거: 14건 재생(2026-12-15) — 실측 비용에서 14/14 통과, risk 호출당 실비 2배 가정에서 risk 거부 0(고정 0.30 은 2건)
+--   risk_call_reserve_usd 0.28 = 관측 최대 예약 0.267(입력 14천 + 출력 16,384 × 2) 위, risk_call_est_usd 0.03 = 관측 중앙 0.02·최대 0.07(관측값이 크면 그 값)
 insert into public.sandbox_llm_policy (version, active, params, note) values (1, false, jsonb_build_object(
-  'risk_protect_usd', 0.30, 'llm_a', 0.489, 'llm_b', 0.000698, 'llm_floor_usd', 0.89433, 'max_video_sec', 900, 'video_tolerance_sec', 1),
-  '위험 판정 보호 0.30 + 길이 비례 LLM 상한(하한 0.89433 = 현행, 15분 1.117898). 예약 1.30 → 1.50. PM 활성 승인 전 false');
+  'risk_min_calls', 3, 'risk_max_calls', 12, 'risk_call_reserve_usd', 0.28, 'risk_call_est_usd', 0.03,
+  'llm_a', 0.489, 'llm_b', 0.000698, 'llm_floor_usd', 0.89433, 'max_video_sec', 900, 'video_tolerance_sec', 1),
+  '동적 위험 판정 보호(남은 risk 호출 수 기준) + 길이 비례 LLM 상한(하한 0.89433 = 현행, 15분 1.117898). 예약 1.30 → 1.50. PM 활성 승인 전 false');
 commit;

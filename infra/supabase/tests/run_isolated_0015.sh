@@ -8,11 +8,13 @@ FX="$HERE/fixtures/sandbox_14jobs_20261215.json"
 c6_busy() { sed "s/assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/assert pg_temp.code(r) = 'LLM_BUDGET_BUSY' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/" \
               "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.sql"; }
 policy() { sql postgres -c "update public.sandbox_llm_policy set active = $1 where version = 1" >/dev/null; }
-replay() { docker exec -i "$A" psql -U supabase_admin -h localhost -d postgres -X -q -At -F '|' -v ON_ERROR_STOP=1 -v policy="$1" -v fx="$(cat "$FX")" < "$HERE/0015_replay.sql"; }
+replay() {   # <on|fixed|off> [riskx] [riskfloor] [declare 0|1]
+  docker exec -i "$A" psql -U supabase_admin -h localhost -d postgres -X -q -At -F '|' -v ON_ERROR_STOP=1 -v policy="$1" \
+    -v riskx="${2:-1}" -v riskfloor="${3:-0}" -v declare="${4:-0}" -v fx="$(cat "$FX")" < "$HERE/0015_replay.sql"; }
 py_ok() { python3 -c "import sys;rows=[l.split('|') for l in open(sys.argv[1]).read().splitlines()];sys.exit(0 if eval(sys.argv[2]) else 1)" "$1" "$2" || { cat "$1"; return 1; }; }
 race() {   # <job> <attempt> <n> <usd> <stage> → codes. 같은 작업에 n 개 동시 gate_v2
   local pids=() i
-  for i in $(seq 1 "$3"); do px "select public.lavcca_llm_gate_v2('$1', '$2', '$(cid "$((i + $6))")', 'gemini-3.8-flash', $4, '$5')->>'code'" > "$WORK/rc_$1_$5_$i" & pids+=($!); done
+  for i in $(seq 1 "$3"); do px "select public.lavcca_llm_gate_v2('$1', '$2', '$(cid "$((i + $6))")', 'gemini-3.8-flash', $4, '$5', null)->>'code'" > "$WORK/rc_$1_$5_$i" & pids+=($!); done
   for i in "${pids[@]}"; do wait "$i" || return 1; done
 }
 
@@ -36,19 +38,19 @@ policy true
 check "회귀: 0011_test PASS(공용 예약, 정책 켬 — 공용은 그대로)" test_pass tests/0011_test.sql
 policy false
 
-# 동시 예약 겹침(정책 켬, 길이 57초 → 상한 0.89433, 보호 0.30)
+# 동시 예약 겹침(정책 켬 v1 동적, 길이 57초 → 상한 0.89433, risk 시작 전 보호 2×0.03+0.28 = 0.34)
 policy true
 mkrun r15a_1 'cccccccc-0000-4000-8000-000000000001' >/dev/null && sql postgres -c "select public.lavcca_sandbox_set_video_sec('r15a_1','cccccccc-0000-4000-8000-000000000001',57)" >/dev/null
 race r15a_1 cccccccc-0000-4000-8000-000000000001 10 0.3 tier2 0
-check "동시 other 10×0.3: 1건만(0.3+0.3+보호 0.3 ≤ 0.894, 두 번째는 0.9) → GRANTED 1·BUSY 9" same "$(codes "rc_r15a_1_tier2")" "GRANTED=1,LLM_BUDGET_BUSY=9"
+check "동시 other 10×0.3: 1건만(0.3+보호 0.34 ≤ 0.894, 두 번째는 0.94) → GRANTED 1·BUSY 9" same "$(codes "rc_r15a_1_tier2")" "GRANTED=1,LLM_BUDGET_BUSY=9"
 race r15a_1 cccccccc-0000-4000-8000-000000000001 10 0.3 risk 100
 check "이어서 동시 risk 10×0.3: 보호 몫까지 1건 더(0.6) → GRANTED 1·BUSY 9" same "$(codes "rc_r15a_1_risk")" "GRANTED=1,LLM_BUDGET_BUSY=9"
 check "  예약 합계 ≤ 상한(0.6)" same "$(sql postgres -c "select sum(max_usd) from public.llm_calls where job_id = 'r15a_1'")" 0.600000
 cleanup r15a_
 mkrun r15b_1 'cccccccc-0000-4000-8000-000000000002' >/dev/null && sql postgres -c "select public.lavcca_sandbox_set_video_sec('r15b_1','cccccccc-0000-4000-8000-000000000002',57)" >/dev/null
 ( race r15b_1 cccccccc-0000-4000-8000-000000000002 6 0.2 tier2 0 ) & ( race r15b_1 cccccccc-0000-4000-8000-000000000002 6 0.2 risk 100 ) & wait
-check "섞어서 동시 other 6 + risk 6(각 0.2, 동시 4 상한): 예약 합계 ≤ 상한, other 예약 + 남은 보호 ≤ 상한" same "$(sql postgres -c "
-  select (sum(max_usd) <= 0.89433 and sum(max_usd) filter (where stage <> 'risk') + greatest(0, 0.30 - coalesce(sum(max_usd) filter (where stage = 'risk'), 0)) <= 0.89433)::text
+check "섞어서 동시 other 6 + risk 6(각 0.2, 동시 4 상한): 예약 합계 ≤ 상한, 어떤 순서로 와도 risk 2건 이상 자리(other 는 보호 0.34 를 남김)" same "$(sql postgres -c "
+  select (sum(max_usd) <= 0.89433 and count(*) filter (where stage = 'risk') >= 2)::text
   from public.llm_calls where job_id = 'r15b_1'")" true
 cleanup r15b_
 policy false
@@ -72,7 +74,7 @@ if [ -n "${PROXY_PY:-}" ]; then
     "d['by_stage'].get('risk:200')==3 and any(k.startswith('tier2:403:LLM_BUDGET_EXCEEDED') for k in d['by_stage'])"
   check "  상한 안" same "$(sql postgres -c "select (sum(case status when 'done' then cost_usd else max_usd end) <= 0.89433)::text from public.llm_calls where job_id = 'r15q_1'")" true
   cleanup r15q_
-  # 한계(판정 안 함, 관측만): 보호 몫은 금액(0.30)이다. risk 호출이 실측보다 훨씬 비싸면(호출당 약 \$0.11) 마지막 축은 여전히 거부될 수 있다
+  # 관측(판정 안 함): risk 도 호출당 약 \$0.11 — 57초 영상 상한 0.894 안에서 tier2 9건 뒤 risk 3건이 들어가는지(물리적 한도 확인용)
   R="$(prace r15s_1 cccccccc-0000-4000-8000-000000000014 exhaust tier2:9,risk:3)"; echo "      관측(risk 도 \$0.11/호출) $R"
   cleanup r15s_
   policy false
@@ -83,8 +85,8 @@ else
   echo "SKIP  Proxy 실연동(PROXY_PY 없음 — pg8000 있는 python 경로)"
 fi
 
-# 14건 재생(순차): 정책 꺼짐 = 실제 결과 재현, 켬 = 전부 통과
-replay off > "$WORK/rp_off"; replay on > "$WORK/rp_on"
+# 14건 재생(순차): 정책 꺼짐 = 실제 결과 재현, 켬(v1 동적) = 전부 통과, 고정 0.30 비교, 고비용·신고 경계
+replay off > "$WORK/rp_off"; replay on > "$WORK/rp_on"; replay fixed > "$WORK/rp_fixed"
 echo "      꺼짐:"; sed 's/^/        /' "$WORK/rp_off"; echo "      켬:"; sed 's/^/        /' "$WORK/rp_on"
 check "재생 꺼짐: 913c8e5b·a2ca252b 만 risk 거부(실제 장애 재현), 나머지 12건 거부 없음" py_ok "$WORK/rp_off" \
   "len(rows)==14 and sorted(r[0] for r in rows if r[6]!='{}')==['913c8e5b','a2ca252b'] and all(set(eval(r[6]))=={'risk'} for r in rows if r[6]!='{}')"
@@ -92,6 +94,20 @@ check "재생 켬: 14건 모두 거부 0(B 는 추정 호출 포함)" py_ok "$WO
 check "재생 켬: 작업마다 계량 합계 ≤ 실효 상한 ≤ 1.117898, 정산 합계 ≤ 예약 1.50" py_ok "$WORK/rp_on" \
   "len(rows)==14 and all(float(r[7])<=float(r[3])<=1.117898 and float(r[9])<=float(r[4])==1.5 for r in rows)"
 check "재생 꺼짐: 계량 합계 ≤ 0.89433, 예약 1.30" py_ok "$WORK/rp_off" "len(rows)==14 and all(float(r[7])<=0.89433 and float(r[4])==1.3 for r in rows)"
+check "재생 고정 0.30(비교): 14건 모두 거부 0" py_ok "$WORK/rp_fixed" "len(rows)==14 and all(r[6]=='{}' for r in rows)"
+SAFE="len(rows)==14 and all(float(r[7])<=float(r[3])+1e-9 and float(r[9])<=float(r[4]) for r in rows)"
+# 고비용 경계: risk 호출당 실비 ≥ \$0.111. 물리적으로 가능한 작업은 거부 0, 불가능한 작업(전 호출 실비 합 > 상한)은 명시적 거부로 남아야 한다
+for m in on fixed; do
+  replay $m 1 0.111 > "$WORK/rp_hi_$m"; echo "      고비용(risk ≥ 0.111) $m:"; sed 's/^/        /' "$WORK/rp_hi_$m"
+  check "고비용 $m: 가능한 작업은 거부 0, 불가능한 작업(5bede913·a2ca252b)은 명시적 거부, 상한·예약 안" py_ok "$WORK/rp_hi_$m" \
+    "$SAFE and all((r[6]=='{}')==(r[10]=='t') for r in rows) and sorted(r[0] for r in rows if r[10]=='f')==['5bede913','a2ca252b']"
+done
+# risk 실비 2배: 가능하지만 마지막 risk 의 최악 예약(약 0.27)이 들어갈 자리가 없는 작업이 남는다 — 관측(결과는 보고서에 그대로)
+for m in on fixed off; do replay $m 2 0 > "$WORK/rp_x2_$m"; check "risk ×2 $m: 상한·예약 안(거부는 관측)" py_ok "$WORK/rp_x2_$m" "$SAFE"
+  echo "        거부: $(python3 -c "import sys;[print(l.split('|')[0],l.split('|')[6],'가능' if l.split('|')[10]=='t' else '불가능',end='; ') for l in open(sys.argv[1]).read().splitlines() if l.split('|')[6]!='{}']" "$WORK/rp_x2_$m")"; done
+# 엔진이 risk 호출 수를 신고(B=6): 현행 risk 예약(16,384×2)으로는 긴 작업 2건의 tier2 가 막힌다 — 관측(출력 상한을 낮춘 뒤 신고하라는 계약 근거)
+replay on 1 0 1 > "$WORK/rp_decl"; check "신고 6(현행 예약): 상한·예약 안(거부는 관측)" py_ok "$WORK/rp_decl" "$SAFE"
+echo "        거부: $(python3 -c "import sys;[print(l.split('|')[0],l.split('|')[6],end='; ') for l in open(sys.argv[1]).read().splitlines() if l.split('|')[6]!='{}']" "$WORK/rp_decl")"
 
 # 되돌리기 → 0014 상태 그대로 → 다시 적용
 check "되돌리기 적용" sql postgres -1 < "$D15"

@@ -1,5 +1,5 @@
 -- 0015 되돌리기: gate·authorize 를 0014 본문으로, Sandbox 예약을 0011 본문으로, llm_calls 가드를 0012 본문으로 되돌리고 0015 객체를 지운다.
--- 지워지는 것: 정책 표, 영상 길이 표, llm_calls.stage 열(단계 표시만 — 금액·상태·토큰은 그대로). 이미 1.50 으로 잡힌 열린 예약은 그 금액대로 정산된다.
+-- 지워지는 것: 정책 표, 영상 길이 표, risk 호출 수 신고 표, llm_calls.stage 열(단계 표시만 — 금액·상태·토큰은 그대로). 이미 1.50 으로 잡힌 열린 예약은 그 금액대로 정산된다.
 -- 1차 되돌리기는 이 파일이 아니라 정책 비활성(update public.sandbox_llm_policy set active = false)이다.
 begin;
 create or replace function public.lavcca_sandbox_authorize(p_job_id text, p_attempt_id text, p_llm boolean, p_min_usd numeric)
@@ -130,7 +130,7 @@ begin
 end $$;
 
 drop function public.lavcca_sandbox_set_video_sec(text, text, numeric);
-drop function public.lavcca_llm_gate_v2(text, text, text, text, numeric, text);
+drop function public.lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer);
 drop function public.lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text);
 drop function public.lavcca_llm_budget_check(text, text, smallint, numeric, numeric, text);
 drop function public.lavcca_sandbox_llm_cap(text, text, numeric, jsonb);
@@ -138,6 +138,7 @@ drop function public.lavcca_sandbox_estimate(jsonb);
 drop function public.lavcca_llm_stage(text);
 drop function public.lavcca_sandbox_llm_policy();
 drop table public.sandbox_job_video;
+drop table public.sandbox_job_plan;
 drop table public.sandbox_llm_policy;
 drop function public.lavcca_sandbox_policy_valid(jsonb);
 alter table public.llm_calls drop column stage;

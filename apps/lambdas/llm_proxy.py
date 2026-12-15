@@ -163,7 +163,7 @@ SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
     "lavcca_sandbox_add_steps": ("text", "text", "jsonb"),
     # 0015 (LLM_STAGE_BUDGET=true 일 때만 부른다)
     "lavcca_sandbox_authorize_v2": ("text", "text", "boolean", "numeric", "text"),
-    "lavcca_llm_gate_v2": ("text", "text", "text", "text", "numeric", "text"),
+    "lavcca_llm_gate_v2": ("text", "text", "text", "text", "numeric", "text", "integer"),
     "lavcca_sandbox_set_video_sec": ("text", "text", "numeric"),
 }
 
@@ -250,7 +250,9 @@ def _resp(code: int, body, headers=None) -> dict:
 def _err(code: int, reason: str, details: list | None = None) -> dict:
     """Google API 오류 모양 — google-genai 가 APIError(code, status, message, details)로 읽는다."""
     e = {"code": code, "status": REASONS.get(code, "PERMISSION_DENIED"), "message": f"lavcca-proxy: {reason}"}
-    return _resp(code, {"error": {**e, "details": details} if details else e})
+    # 모든 Proxy 자체 오류에 ErrorInfo(domain=lavcca-proxy): 엔진이 Proxy 대기·거부와 Gemini 의 진짜 모델 제한(429 등, 이 표시 없음)을 가른다
+    details = details or [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": str(reason), "domain": "lavcca-proxy"}]
+    return _resp(code, {"error": {**e, "details": details}})
 
 
 def _budget_info(code: str, r) -> list:
@@ -425,6 +427,13 @@ def _stage(headers: dict) -> str:
     return v if v in STAGES else "other"
 
 
+def _risk_calls(headers: dict):
+    """x-lavcca-risk-calls(이 시도의 위험 판정 호출 수 신고, 1~24 정수) → int 또는 None. 형식이 틀리면 없는 것으로(DB 가 첫 신고만 남기고
+    최소·상한으로 자르므로 믿지 않는다 — 부풀리면 자기 다른 단계만 막힌다)."""
+    v = headers.get("x-lavcca-risk-calls", "")
+    return int(v) if v.isascii() and v.isdigit() and len(v) <= 2 and 1 <= int(v) <= 24 else None
+
+
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
     price = prices().get(model)
     if not price:
@@ -448,12 +457,13 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
 
     staged = stage_budget_enabled()
     stage = _stage(headers)
+    risk_calls = _risk_calls(headers)
     if staged:
         def auth_fn():
             return db().call("lavcca_sandbox_authorize_v2", ctx["job"], ctx["attempt"], True, min_usd, stage)
 
         def gate_fn():
-            return db().call("lavcca_llm_gate_v2", ctx["job"], ctx["attempt"], call_id, model, max_usd, stage)
+            return db().call("lavcca_llm_gate_v2", ctx["job"], ctx["attempt"], call_id, model, max_usd, stage, risk_calls)
     else:
         def auth_fn():
             return db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True, min_usd)

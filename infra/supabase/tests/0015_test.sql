@@ -18,7 +18,10 @@ begin
   return r;
 end $$;
 create function pg_temp.gate(p_job text, p_att int, p_call int, p_usd numeric, p_stage text) returns jsonb language sql as $$
-  select public.lavcca_llm_gate_v2(p_job, pg_temp.att(p_att), pg_temp.cid(p_call), 'gemini-3.8-flash', p_usd, p_stage)
+  select public.lavcca_llm_gate_v2(p_job, pg_temp.att(p_att), pg_temp.cid(p_call), 'gemini-3.8-flash', p_usd, p_stage, null)
+$$;
+create function pg_temp.gate(p_job text, p_att int, p_call int, p_usd numeric, p_stage text, p_rc int) returns jsonb language sql as $$
+  select public.lavcca_llm_gate_v2(p_job, pg_temp.att(p_att), pg_temp.cid(p_call), 'gemini-3.8-flash', p_usd, p_stage, p_rc)
 $$;
 create function pg_temp.done(p_call int, p_cost numeric) returns void language sql as $$
   select public.lavcca_llm_record(pg_temp.cid(p_call), 'done', p_cost, 1, 1, null)
@@ -34,7 +37,16 @@ begin
     '{"risk_protect_usd": 0.7}', '{"risk_protect_usd": "0.3"}', '{"risk_protect_usd": 0.3, "x": 1}', '{}',
     '{"risk_protect_usd": 0.3, "llm_a": 0.489, "llm_b": 0.000698}',                                             -- 길이 항목 일부만
     '{"risk_protect_usd": 0.3, "llm_a": 0.489, "llm_b": 0.002, "llm_floor_usd": 0.9, "max_video_sec": 900, "video_tolerance_sec": 1}',  -- 2.29 > $2
-    '{"risk_protect_usd": 0.3, "llm_a": 0.489, "llm_b": 0.000698, "llm_floor_usd": 0.9, "max_video_sec": 2000, "video_tolerance_sec": 1}'
+    '{"risk_protect_usd": 0.3, "llm_a": 0.489, "llm_b": 0.000698, "llm_floor_usd": 0.9, "max_video_sec": 2000, "video_tolerance_sec": 1}',
+    -- 동적 보호: 두 방식 섞기·일부만·범위 밖
+    '{"risk_protect_usd": 0.3, "risk_min_calls": 3, "risk_max_calls": 12, "risk_call_reserve_usd": 0.28, "risk_call_est_usd": 0.03}',
+    '{"risk_min_calls": 3, "risk_max_calls": 12, "risk_call_reserve_usd": 0.28}',
+    '{"risk_min_calls": 0, "risk_max_calls": 12, "risk_call_reserve_usd": 0.28, "risk_call_est_usd": 0.03}',
+    '{"risk_min_calls": 3, "risk_max_calls": 2, "risk_call_reserve_usd": 0.28, "risk_call_est_usd": 0.03}',
+    '{"risk_min_calls": 3, "risk_max_calls": 25, "risk_call_reserve_usd": 0.28, "risk_call_est_usd": 0.03}',
+    '{"risk_min_calls": 3, "risk_max_calls": 12.5, "risk_call_reserve_usd": 0.28, "risk_call_est_usd": 0.03}',
+    '{"risk_min_calls": 3, "risk_max_calls": 12, "risk_call_reserve_usd": 0.01, "risk_call_est_usd": 0.03}',
+    '{"risk_min_calls": 3, "risk_max_calls": 12, "risk_call_reserve_usd": 0.28, "risk_call_est_usd": -1}'
   ]::jsonb[] loop
     begin
       insert into public.sandbox_llm_policy (version, params) values (90, bad);
@@ -91,6 +103,10 @@ begin
 end $$;
 
 -- ── 4. 길이 보고·실효 상한 ───────────────────────────────────────
+-- 4~9 절은 고정 보호(0.30) 비교 정책 v2 로 예약한다(t15_a 는 3절의 v1 동적 사본을 그대로 쓴다)
+update public.sandbox_llm_policy set active = false where version = 1;
+insert into public.sandbox_llm_policy (version, active, params) values (2, true,
+  '{"risk_protect_usd": 0.30, "llm_a": 0.489, "llm_b": 0.000698, "llm_floor_usd": 0.89433, "max_video_sec": 900, "video_tolerance_sec": 1}');
 do $$
 declare r jsonb;
 begin
@@ -157,9 +173,9 @@ declare r jsonb;
 begin
   perform pg_temp.mk('t15_f', pg_temp.att(15));
   perform public.lavcca_sandbox_set_video_sec('t15_f', pg_temp.att(15), 57);
-  -- 누락(null)·목록 밖·대소문자 → 'other'(보호 몫을 못 씀)
-  r := pg_temp.gate('t15_f', 15, 40, 0.60, null);
-  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and r->>'scope' = 'risk_reserved' and r->>'stage' = 'other', 'null: ' || r::text;
+  -- 누락(새 Proxy 는 헤더가 없으면 빈 값·other 로 보냄)·목록 밖·대소문자 → 'other'(보호 몫을 못 씀)
+  r := pg_temp.gate('t15_f', 15, 40, 0.60, '');
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and r->>'scope' = 'risk_reserved' and r->>'stage' = 'other', '누락: ' || r::text;
   r := pg_temp.gate('t15_f', 15, 41, 0.60, 'RISK');
   assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and r->>'stage' = 'other', '대문자: ' || r::text;
   r := pg_temp.gate('t15_f', 15, 42, 0.60, 'risk; drop table x');
@@ -220,7 +236,8 @@ begin
   assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and r->>'scope' = 'risk_reserved', 'auth other: ' || r::text;
   r := public.lavcca_sandbox_authorize_v2('t15_h', pg_temp.att(17), true, 0.24576, 'risk');
   assert pg_temp.code(r) = 'LIVE' and (r->>'cap_usd')::numeric = 0.89433 and r->>'stage' = 'risk', 'auth risk: ' || r::text;
-  assert pg_temp.code(public.lavcca_sandbox_authorize('t15_h', pg_temp.att(17), true, 0.24576)) = 'LLM_BUDGET_EXCEEDED', '옛 authorize = other';
+  -- 옛 authorize(스위치 꺼짐 경로): 보호 몫 없음, 상한은 사본 그대로(0.40 + 0.246 ≤ 0.894)
+  assert pg_temp.code(public.lavcca_sandbox_authorize('t15_h', pg_temp.att(17), true, 0.24576)) = 'LIVE', '옛 authorize = 보호 없음';
   assert pg_temp.code(public.lavcca_sandbox_authorize_v2('t15_h', pg_temp.att(17), false, null, null)) = 'LIVE', 'LLM 아님: 소유 확인만';
 end $$;
 
@@ -234,16 +251,17 @@ begin
     values ('t15_b', 'jihu', 'uploading', 'internal/jihu/t15_b/a.mp4', 'a.mp4', false, 'sandbox');
   r := public.lavcca_budget_submit('t15_b', 'jihu', null, 1);
   assert pg_temp.code(r) = 'BUDGET_EXCEEDED' and r->>'scope' = 'bucket', '켬: 1.50 > 남은 1.40: ' || r::text;
-  update public.sandbox_llm_policy set active = false where version = 1;
+  update public.sandbox_llm_policy set active = false where version = 2;
   r := public.lavcca_budget_submit('t15_b', 'jihu', null, 1);
   assert (r->>'reserved_usd')::numeric = 1.30, '꺼짐: 1.30 은 들어감: ' || r::text;
-  update public.sandbox_llm_policy set active = true where version = 1;
+  update public.sandbox_llm_policy set active = true where version = 2;
+  update public.budget_buckets set default_limit_usd = 1000 where bucket = 'ai_dev';
 end $$;
 
 -- ── 10. 권한: 새 함수는 Proxy 역할만, 표는 직접 못 건드림 ───────────
 do $$
 begin
-  assert has_function_privilege('lavcca_llm_proxy', 'public.lavcca_llm_gate_v2(text, text, text, text, numeric, text)', 'execute'), 'proxy gate_v2';
+  assert has_function_privilege('lavcca_llm_proxy', 'public.lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer)', 'execute'), 'proxy gate_v2';
   assert has_function_privilege('lavcca_llm_proxy', 'public.lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text)', 'execute'), 'proxy auth_v2';
   assert has_function_privilege('lavcca_llm_proxy', 'public.lavcca_sandbox_set_video_sec(text, text, numeric)', 'execute'), 'proxy video';
   assert not has_function_privilege('lavcca_llm_proxy', 'public.lavcca_llm_budget_check(text, text, smallint, numeric, numeric, text)', 'execute'), '도우미 직접 불가';
@@ -251,9 +269,78 @@ begin
   assert not has_table_privilege('lavcca_llm_proxy', 'public.sandbox_job_video', 'insert'), 'proxy 길이 직접 쓰기 불가';
   assert not has_table_privilege('service_role', 'public.sandbox_llm_policy', 'update'), 'service_role 정책 변경 불가';
   assert has_table_privilege('service_role', 'public.sandbox_llm_policy', 'select'), 'service_role 읽기';
-  assert not has_function_privilege('service_role', 'public.lavcca_llm_gate_v2(text, text, text, text, numeric, text)', 'execute'), 'service_role gate 불가';
+  assert not has_function_privilege('service_role', 'public.lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer)', 'execute'), 'service_role gate 불가';
   assert not has_function_privilege('anon', 'public.lavcca_sandbox_set_video_sec(text, text, numeric)', 'execute'), 'anon';
   assert not has_function_privilege('authenticated', 'public.lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text)', 'execute'), 'authenticated';
+end $$;
+
+-- ── 11. 동적 보호(v1): 남은 risk 호출 수 × 관측 실비 + 마지막 1건 최악 예약 ──
+update public.sandbox_llm_policy set active = false where version = 2;
+update public.sandbox_llm_policy set active = true where version = 1;
+do $$
+declare r jsonb;
+begin
+  perform pg_temp.mk('t15_d', pg_temp.att(20));
+  perform public.lavcca_sandbox_set_video_sec('t15_d', pg_temp.att(20), 57);       -- 상한 0.89433
+  -- 신고 없음: 최소 3건 → 보호 = 2×0.03 + 0.28 = 0.34
+  assert pg_temp.code(pg_temp.gate('t15_d', 20, 100, 0.30, 'tier2')) = 'GRANTED', 'c100';
+  perform pg_temp.done(100, 0.30);
+  r := pg_temp.gate('t15_d', 20, 101, 0.26, 'tier2');                               -- 0.30+0.26+0.34 = 0.90 > 상한(고정 0.30 이면 통과)
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and r->>'scope' = 'risk_reserved' and (r->>'risk_hold_usd')::numeric = 0.34, 'c101: ' || r::text;
+  -- 엔진 신고 6건(2묶음 × 3축): 보호 = 5×0.03 + 0.28 = 0.43. 첫 신고만 남는다
+  assert pg_temp.code(pg_temp.gate('t15_d', 20, 102, 0.05, 'tier2', 6)) = 'GRANTED', 'c102';
+  perform pg_temp.done(102, 0.05);
+  assert pg_temp.code(pg_temp.gate('t15_d', 20, 103, 0.01, 'tier2', 1)) = 'GRANTED', 'c103';
+  perform pg_temp.done(103, 0.01);
+  assert (select risk_calls from public.sandbox_job_plan where job_id = 't15_d') = 6, '첫 신고만(줄여 신고 무시)';
+  begin update public.sandbox_job_plan set risk_calls = 1 where job_id = 't15_d'; assert false, '신고 수정';
+  exception when sqlstate '55000' then null; end;
+  r := pg_temp.gate('t15_d', 20, 109, 0.20, 'tier2');                               -- 0.36+0.20+0.43 = 0.99 > 상한
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'risk_hold_usd')::numeric = 0.43, '신고 6 보호: ' || r::text;
+  -- 고비용 risk(호출당 실비 0.15 ≥ 0.11): 관측값이 추정을 대신한다
+  assert pg_temp.code(pg_temp.gate('t15_d', 20, 104, 0.26, 'risk')) = 'GRANTED', 'c104 risk';
+  perform pg_temp.done(104, 0.15);                                                   -- 실비 0.51, 남은 risk 5 → 보호 4×0.15 + 0.28 = 0.88
+  r := pg_temp.gate('t15_d', 20, 105, 0.01, 'tier2');
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'risk_hold_usd')::numeric = 0.88, '고비용 관측 반영: ' || r::text;
+  -- 물리적으로 부족(0.51 + 5×0.15 = 1.26 > 0.894): risk 는 상한까지 진행하고 그다음은 명시적 EXCEEDED(job_cap) — 숨기지 않는다
+  assert pg_temp.code(pg_temp.gate('t15_d', 20, 106, 0.26, 'risk')) = 'GRANTED', 'c106';
+  perform pg_temp.done(106, 0.15);
+  r := pg_temp.gate('t15_d', 20, 107, 0.26, 'risk');
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and r->>'scope' = 'job_cap', '예산 부족은 명시적 실패: ' || r::text;
+  assert public.lavcca_llm_spent('t15_d', 1::smallint) <= 0.89433, '합계 ≤ 상한';
+  -- 과장 신고(24): 정책 상한 12 로 잘림 → 보호 11×0.03 + 0.28 = 0.61, 자기 다른 단계만 막힌다
+  perform pg_temp.mk('t15_d2', pg_temp.att(21));
+  perform public.lavcca_sandbox_set_video_sec('t15_d2', pg_temp.att(21), 57);
+  r := pg_temp.gate('t15_d2', 21, 110, 0.30, 'tier2', 24);
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'risk_hold_usd')::numeric = 0.61, '과장 신고 잘림: ' || r::text;
+  begin perform pg_temp.gate('t15_d2', 21, 111, 0.01, 'tier2', 25); assert false, '25건 신고';
+  exception when sqlstate '22023' then null; end;
+  -- risk 3건이 시작되면 보호 0(신고 없음 = 최소 3)
+  perform pg_temp.mk('t15_d3', pg_temp.att(22));
+  for i in 120..122 loop perform pg_temp.gate('t15_d3', 22, i, 0.05, 'risk'); perform pg_temp.done(i, 0.02); end loop;
+  assert pg_temp.code(pg_temp.gate('t15_d3', 22, 123, 0.80, 'tier2')) = 'GRANTED', 'risk 끝나면 보호 없음';
+end $$;
+
+-- ── 12. 실행 중 정책·스위치 변경: 작업은 예약 때 사본을 따른다 ──────
+do $$
+declare r jsonb;
+begin
+  perform pg_temp.mk('t15_e', pg_temp.att(23));                                     -- v1(동적) 사본
+  perform public.lavcca_sandbox_set_video_sec('t15_e', pg_temp.att(23), 57);
+  update public.sandbox_llm_policy set active = false where version = 1;
+  perform pg_temp.mk('t15_o', pg_temp.att(24));                                     -- 정책 없음
+  update public.sandbox_llm_policy set active = true where version = 2;               -- 실행 중 고정 정책으로 교체
+  r := pg_temp.gate('t15_e', 23, 130, 0.57, 'tier2');                               -- 동적 0.34 → 0.91 거부(고정 0.30 이면 0.87 통과)
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'risk_hold_usd')::numeric = 0.34, '사본 유지: ' || r::text;
+  -- 정책 없이 예약된 작업: 나중에 정책을 켜도 0014 판단(상한 0.89433, 보호 없음)
+  r := pg_temp.gate('t15_o', 24, 131, 0.85, 'tier2');
+  assert pg_temp.code(r) = 'GRANTED' and (r->>'cap_usd')::numeric = 0.89433, '정책 없던 작업: ' || r::text;
+  -- 스위치 꺼짐(옛 gate): 보호 없음, 상한은 사본
+  r := public.lavcca_llm_gate('t15_e', pg_temp.att(23), pg_temp.cid(132), 'gemini-3.8-flash', 0.57);
+  assert pg_temp.code(r) = 'GRANTED' and (r->>'cap_usd')::numeric = 0.89433 and (select stage from public.llm_calls where call_id = pg_temp.cid(132)) = 'other', '옛 gate: ' || r::text;
+  -- 사본 = 예약 LLM 몫과 같은 행: 상한이 예약을 넘는 조합 없음
+  assert not exists (select 1 from public.cost_ledger where kind = 'reserve' and detail ? 'llm_cap_usd'
+                       and (detail->>'llm_cap_usd')::numeric + (detail->>'fargate_cap_usd')::numeric + (detail->>'vision_usd')::numeric > amount_usd), '상한 ≤ 예약';
 end $$;
 
 select 'PASS', 0;

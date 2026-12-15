@@ -44,7 +44,7 @@ class FakeECS:
 
 
 ARGN = {"lavcca_llm_gate": ("p_job_id", "p_attempt_id", "p_call_id", "p_model", "p_max_usd"),
-        "lavcca_llm_gate_v2": ("p_job_id", "p_attempt_id", "p_call_id", "p_model", "p_max_usd", "p_stage"),
+        "lavcca_llm_gate_v2": ("p_job_id", "p_attempt_id", "p_call_id", "p_model", "p_max_usd", "p_stage", "p_risk_calls"),
         "lavcca_llm_record": ("p_call_id", "p_status", "p_cost_usd", "p_in_tokens", "p_out_tokens", "p_detail")}
 
 
