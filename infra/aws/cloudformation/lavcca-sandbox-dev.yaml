@@ -80,6 +80,11 @@ Parameters:
   CountTokensPerMin:
     Type: Number
     Default: 60
+  RetryLaterSince:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$'
+    Description: retry_later auto-requeue (4c) only for jobs submitted after this UTC time. Empty = off. Set to the deploy time so earlier jobs are never re-run.
   MaxReceives:
     Type: Number
     Default: 3
@@ -853,6 +858,7 @@ Resources:
           CLAIM_GRACE_SEC: "600"
           RUNNING_MAX_SEC: "4200"
           QUEUED_MAX_SEC: "21600"
+          RETRY_LATER_SINCE: !Ref RetryLaterSince
           SUPABASE_SECRET_ARN: !Ref LambdaSecretArn
   ReconcileSchedule:
     Type: AWS::Events::Rule

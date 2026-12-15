@@ -57,7 +57,8 @@ Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sa
           SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY,
           LANE(public|sandbox, 기본 public — 0012 적용 뒤 배포), sandbox 만 JOB_TOKEN_SECRET_ARN·SIGNER_CONTAINER_NAME(기본 signer),
           CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 4200 — 워커 제한 3600+유예 300 보다 길고, 예약의 Fargate 상한 4800초보다 짧게), QUEUED_MAX_SEC(기본 21600,
-          dispatcher 와 reconcile 이 같은 값), MAX_RUNNING_PER_OWNER(선택), RETRY_LATER_MAX(기본 1), RETRY_LATER_DELAY_SEC(기본 600)
+          dispatcher 와 reconcile 이 같은 값), MAX_RUNNING_PER_OWNER(선택), RETRY_LATER_MAX(기본 1), RETRY_LATER_DELAY_SEC(기본 600),
+          RETRY_LATER_SINCE(비면 4c 꺼짐 — 이 시각 뒤 제출 작업만 재투입)
 """
 import json
 import os
@@ -253,6 +254,18 @@ def per_owner_cap() -> int | None:
     if not 1 <= n <= MAX_RUNNING_CAP:
         raise RuntimeError(f"MAX_RUNNING_PER_OWNER 는 1~{MAX_RUNNING_CAP}: {n}")
     return n
+
+
+def retry_later_since() -> str | None:
+    """RETRY_LATER_SINCE(UTC, 예 2026-12-16T01:00:00Z). 비었으면 None(4c 꺼짐). 형식이 틀려도 꺼짐(fail closed)."""
+    v = _env("RETRY_LATER_SINCE", "")
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        print("RETRY_LATER_SINCE 형식 오류 → retry_later 재투입 꺼짐")
+        return None
 
 
 def _owner(row: dict) -> str:
@@ -548,9 +561,10 @@ def reconcile(event=None, context=None):
             out["failed"].append(job["id"])
     out["retried"] = []
     limit, delay = int(_env("RETRY_LATER_MAX", "1")), int(_env("RETRY_LATER_DELAY_SEC", "600"))
-    for job in supabase().select("jobs", {"status": "eq.retry_later", "lane": f"eq.{lane()}", "select": "*",
-                                          "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})",
-                                          "order": "submitted_at.asc", "limit": "20"}):
+    since = retry_later_since()   # None = 4c 꺼짐. 이 시각 전에 제출된 작업은 재투입하지 않는다(배포 전 작업의 비승인 재실행 방지)
+    for job in ([] if since is None else supabase().select("jobs", {
+            "status": "eq.retry_later", "lane": f"eq.{lane()}", "select": "*", "submitted_at": f"gt.{since}",
+            "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})", "order": "submitted_at.asc", "limit": "20"})):
         jid = job["id"]
         if not JOB_ID_RE.match(jid):
             continue

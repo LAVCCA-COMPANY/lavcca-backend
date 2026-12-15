@@ -240,6 +240,7 @@ def test_all_transitions_are_in_contract(env, monkeypatch):
         {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", stamp]}]}, "containers": [{"name": "worker", "exitCode": 137}]}})
     seen |= _transitions(sb)
     # reconcile: retry_later 재투입(4c)
+    monkeypatch.setenv("RETRY_LATER_SINCE", "2026-01-01T00:00:00Z")
     sb = FakeSupa(jobs={"j9": {"id": "j9", "status": "retry_later", "input_key": "uploads/j9/a.mp4", "include_copyright": True}})
     dispatcher._clients = {"ecs": FakeECS(), "sqs": FakeSQS(), "supa": sb}
     dispatcher.reconcile()

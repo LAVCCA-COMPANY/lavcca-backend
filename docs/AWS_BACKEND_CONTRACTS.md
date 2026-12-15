@@ -116,7 +116,7 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.
-`retry_later` 재투입: reconcile 이 위 조건으로 1회(기본). 넘으면 retry_later 로 남고 알람(lavcca-retry-later)으로 사람이 본다.
+`retry_later` 재투입: reconcile 이 위 조건으로 1회(기본). **`RETRY_LATER_SINCE`(스택 파라미터 `RetryLaterSince`, 배포 시각) 뒤에 제출된 작업만** — 비면 꺼짐, 배포 전 작업은 재실행하지 않는다. 넘으면 retry_later 로 남고 알람(lavcca-retry-later)으로 사람이 본다.
 
 ## 6. S3 업로드 경로·소유권·접근
 

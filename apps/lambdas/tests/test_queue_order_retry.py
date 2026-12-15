@@ -100,6 +100,7 @@ def test_without_owner_cap_order_is_plain_fifo(world, monkeypatch):
 
 # ── 4c ──────────────────────────────────────────────────────────────────
 def test_retry_later_is_requeued_once_after_delay_then_left(world, monkeypatch):
+    monkeypatch.setenv("RETRY_LATER_SINCE", "2026-11-30T00:00:00Z")   # 배포 시각(세계 시계 12-01 보다 앞)
     monkeypatch.setenv("MAX_RUNNING", "1")
     world.submit("j")
     world.poll()
@@ -117,6 +118,7 @@ def test_retry_later_is_requeued_once_after_delay_then_left(world, monkeypatch):
 
 
 def test_retry_later_from_queue_wait_limit_is_requeued(world, monkeypatch):
+    monkeypatch.setenv("RETRY_LATER_SINCE", "2026-11-30T00:00:00Z")   # 배포 시각(세계 시계 12-01 보다 앞)
     monkeypatch.setenv("MAX_RUNNING", "1")
     monkeypatch.setenv("MAX_DEFERS", "2")
     world.submit("busy")
@@ -131,10 +133,37 @@ def test_retry_later_from_queue_wait_limit_is_requeued(world, monkeypatch):
 
 
 def test_retry_later_requeue_respects_lane(world, monkeypatch):
+    monkeypatch.setenv("RETRY_LATER_SINCE", "2026-11-30T00:00:00Z")   # 배포 시각(세계 시계 12-01 보다 앞)
     world.submit("s")
     world.sqs.msgs.clear()
     world.db.jobs["s"].update(status="retry_later", lane="sandbox")
     assert dispatcher.reconcile()["retried"] == [] and world.db.jobs["s"]["status"] == "retry_later"
+
+
+def test_retry_later_requeue_never_touches_jobs_submitted_before_deploy(world, monkeypatch):
+    """배포 전에 제출된 retry_later 는 비승인 유료 재실행이 되므로 대상이 아니다. 설정이 없거나 틀리면 기능 꺼짐."""
+    world.submit("old")
+    world.sqs.msgs.clear()
+    world.db.jobs["old"]["status"] = "retry_later"
+    world.clock.advance(3600)
+    for since in (None, "", "어제", "2026-12-01T00:30:00Z"):            # 꺼짐·꺼짐·형식 오류·제출(00:00) 뒤 배포
+        if since is None:
+            monkeypatch.delenv("RETRY_LATER_SINCE", raising=False)
+        else:
+            monkeypatch.setenv("RETRY_LATER_SINCE", since)
+        assert dispatcher.reconcile()["retried"] == [] and world.db.jobs["old"]["status"] == "retry_later"
+    assert world.sqs.msgs == [] and world.ecs.started == 0
+    world.submit("new")                                                 # 배포 뒤 제출 → 대상
+    world.sqs.msgs.clear()
+    world.db.jobs["new"]["status"] = "retry_later"
+    assert dispatcher.reconcile()["retried"] == ["new"] and world.db.jobs["old"]["status"] == "retry_later"
+
+
+def test_templates_pass_retry_later_since_off_by_default():
+    root = Path(__file__).resolve().parents[3] / "infra/aws/cloudformation"
+    for name in ("lavcca-api-dev.yaml", "lavcca-sandbox-dev.yaml"):
+        t = (root / name).read_text(encoding="utf-8")
+        assert 'RetryLaterSince:\n    Type: String\n    Default: ""' in t and t.count("RETRY_LATER_SINCE: !Ref RetryLaterSince") == 1, name
 
 
 def test_templates_give_dispatcher_and_reconciler_the_same_queue_limit():

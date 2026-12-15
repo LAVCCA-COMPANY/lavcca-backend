@@ -112,6 +112,8 @@ def _match(row, key, cond):
         return str(v) in arg.strip("()").split(",")
     if op == "lt":
         return v is not None and datetime.fromisoformat(v) < datetime.fromisoformat(arg)
+    if op == "gt":
+        return v is not None and datetime.fromisoformat(v) > datetime.fromisoformat(arg)
     if op == "is" and arg == "null":
         return v is None
     raise AssertionError(cond)
