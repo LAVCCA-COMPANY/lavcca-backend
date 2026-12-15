@@ -48,6 +48,11 @@ class FakeSupa:
         return True
 
     def select(self, table, params):
+        if "id" not in params:   # 목록 조회(dispatcher 순서 보장·reconcile): status·lane 일치, submitted_at 순
+            want = {k: v[3:] for k, v in params.items() if k in ("status", "lane")}
+            rows = [dict(j) for j in self.jobs.values()
+                    if all(str(j.get(k, "public" if k == "lane" else None)) == v for k, v in want.items())]
+            return sorted(rows, key=lambda j: (j.get("submitted_at") or "", j["id"]))
         j = self.jobs.get(params["id"][3:])
         if "user_id" not in params:   # 서버 내부 조회(task_stopped 정산의 attempt_id·llm_cost_usd)
             return [dict(j)] if j else []

@@ -12,7 +12,12 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · RunTask 결과를 모름(응답 시간 초과·5xx·연결 끊김 — 태스크가 떴을 수 있음) → running 그대로 두고 메시지를 지운다.
                          다시 띄우지 않는다: ECS 조회는 최종 일관성이라 재시도 시점에 방금 뜬 태스크가 안 보일 수 있다(이중 실행).
                          안 떴으면 reconcile 이 CLAIM_GRACE_SEC 뒤 태스크 없음을 확인하고 한 번 다시 넣는다
-                       · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다
+                       · MAX_DEFERS 넘게 밀리면 jobs=retry_later 로 표시하고 메시지를 버린다(기본 = QUEUED_MAX_SEC 의 절반 ÷ DEFER_SECONDS,
+                         미룸 × DEFER 가 QUEUED_MAX_SEC 이상이면 설정 오류로 아무것도 안 함 — 대기 한도 하나로 통일, AI-04 4a)
+                       · 자리가 나면 메시지의 작업이 아니라 가장 오래 기다린 queued 작업(submitted_at 순)을 잡는다(4b). 메시지 작업은
+                         다시 미룬다(미룸 1회). 가장 오래된 작업의 자기 메시지는 나중에 "queued 아님"으로 지워진다(중복 메시지와 같은 경로).
+                         MAX_RUNNING_PER_OWNER(선택, 기본 없음)를 주면 그 소유자(owner_principal 또는 user_id)의 running 이 그 수 이상인
+                         작업은 건너뛴다(공정성, AI-05)
                        · 비용(0011): claim 뒤·RunTask 직전에 lavcca_budget_prepare_run — 긴급 중단·보류를 여기서도 보고, 열린 예약을
                          확인(없으면 새로). 거부 → failed(BUDGET_*) + 해제, RunTask 없음. RPC 오류 → RunTask 없이 기존 재시도 경로.
                          RunTask 성공 또는 결과 불명 → lavcca_budget_bind(이후 그 예약은 해제되지 않고 정산으로만 닫힘).
@@ -29,6 +34,10 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        · running 이 RUNNING_MAX_SEC 넘었고 태스크가 살아 있음 → StopTask(→ task_stopped 가 failed)
                          태스크가 없으면(중지 이벤트 유실 등) 다시 넣지 않고 failed — 시간 초과 작업을 또 돌리지 않는다
                        · 제출(submitted_at, 0005) 뒤 queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
+                       · retry_later(대기 한도·Gemini 일시 장애·태스크 중지) → RETRY_LATER_DELAY_SEC 뒤 queued 로 되돌려 다시 넣는다(4c).
+                         태스크를 띄운 횟수(cost_ledger bind 행)가 RETRY_LATER_MAX 를 넘으면 그대로 둔다(비용 상한). 새 실행은 dispatcher 의
+                         prepare_run 이 새 예약을 잡는다(작업당 예약 5개 상한, 한도·중단·보류 재확인). submitted_at 은 처음 제출 그대로라
+                         QUEUED_MAX_SEC 의 전체 대기 한도는 넘지 못한다
                        · lavcca_budget_sweep(0011): 뜬 적 없는 고아 예약 해제, 정산 누락 전액 정산, 누락 반복 시 프로그램 보류
 
 Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sandbox 클러스터·큐·역할). 모든 jobs 조회·갱신에
@@ -47,7 +56,9 @@ Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sa
             회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
           SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY,
           LANE(public|sandbox, 기본 public — 0012 적용 뒤 배포), sandbox 만 JOB_TOKEN_SECRET_ARN·SIGNER_CONTAINER_NAME(기본 signer),
-          CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 4200 — 워커 제한 3600+유예 300 보다 길고, 예약의 Fargate 상한 4800초보다 짧게), QUEUED_MAX_SEC(기본 21600)
+          CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 4200 — 워커 제한 3600+유예 300 보다 길고, 예약의 Fargate 상한 4800초보다 짧게), QUEUED_MAX_SEC(기본 21600,
+          dispatcher 와 reconcile 이 같은 값), MAX_RUNNING_PER_OWNER(선택), RETRY_LATER_MAX(기본 1), RETRY_LATER_DELAY_SEC(기본 600),
+          RETRY_LATER_SINCE(비면 4c 꺼짐 — 이 시각 뒤 제출 작업만 재투입)
 """
 import json
 import os
@@ -218,6 +229,83 @@ def max_running() -> int:
     return n
 
 
+def queued_max() -> int:
+    return int(_env("QUEUED_MAX_SEC", "21600"))
+
+
+def defer_seconds() -> int:
+    return min(int(_env("DEFER_SECONDS", "120")), 900)
+
+
+def max_defers() -> int:
+    """대기 한도(4a): retry_later 가 reconcile 의 메시지 유실 판정(QUEUED_MAX_SEC)보다 먼저 와야 한다. 어긋나면 fail closed."""
+    d = defer_seconds()
+    n = int(_env("MAX_DEFERS", str(queued_max() // 2 // d)))
+    if n < 0 or n * d >= queued_max():
+        raise RuntimeError(f"MAX_DEFERS × DEFER_SECONDS 는 QUEUED_MAX_SEC 보다 짧아야 함: {n}×{d} ≥ {queued_max()}")
+    return n
+
+
+def per_owner_cap() -> int | None:
+    v = _env("MAX_RUNNING_PER_OWNER", "")
+    if not v:
+        return None
+    n = int(v)
+    if not 1 <= n <= MAX_RUNNING_CAP:
+        raise RuntimeError(f"MAX_RUNNING_PER_OWNER 는 1~{MAX_RUNNING_CAP}: {n}")
+    return n
+
+
+def retry_later_since() -> str | None:
+    """RETRY_LATER_SINCE(UTC, 예 2026-12-16T01:00:00Z). 비었으면 None(4c 꺼짐). 형식이 틀려도 꺼짐(fail closed)."""
+    v = _env("RETRY_LATER_SINCE", "")
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        print("RETRY_LATER_SINCE 형식 오류 → retry_later 재투입 꺼짐")
+        return None
+
+
+def _owner(row: dict) -> str:
+    return f"p:{row['owner_principal']}" if row.get("owner_principal") else f"u:{row.get('user_id')}"
+
+
+def next_queued() -> dict | None:
+    """가장 오래 기다린 queued 작업(4b). 소유자 상한(AI-05)에 걸린 작업은 건너뛴다. 없으면 None, 전부 걸리면 {"blocked": True}.
+    shortcut: 앞 20건만 본다 — 한 소유자가 20건 넘게 쌓아 상한에 걸리면 그 뒤 작업은 다음 자리에서 본다."""
+    rows = supabase().select("jobs", {"status": "eq.queued", "lane": f"eq.{lane()}", "select": "*",
+                                      "order": "submitted_at.asc,id.asc", "limit": "20"})
+    cap = per_owner_cap()
+    if cap is None or not rows:
+        return rows[0] if rows else None
+    busy = {}
+    for r in supabase().select("jobs", {"status": "eq.running", "lane": f"eq.{lane()}", "select": "owner_principal,user_id",
+                                        "limit": "100"}):
+        busy[_owner(r)] = busy.get(_owner(r), 0) + 1
+    return next((r for r in rows if busy.get(_owner(r), 0) < cap), {"blocked": True})
+
+
+def _parse(body: str) -> dict:
+    return parse_sandbox(body)[0] if os.environ.get("LANE") == "sandbox" else jobmsg.parse(body, _env("UPLOAD_PREFIX", "uploads/"))
+
+
+def _defer(msg: dict) -> bool:
+    """같은 메시지를 DEFER_SECONDS 뒤로 다시 넣는다(미룸 +1). 한도를 넘으면 retry_later 로 끝내고 False."""
+    job_id, defers = msg["job_id"], msg["defers"] + 1
+    if defers > max_defers():
+        _jobs(job_id, "eq.queued", {"status": "retry_later", "error": "대기열 지연 한도 초과"})
+        print(f"retry_later: {job_id}")
+        return False
+    _client("sqs").send_message(
+        QueueUrl=_env("QUEUE_URL"),
+        MessageBody=jobmsg.build(job_id, msg["input_key"], msg["include_copyright"], defers, msg.get("genre")),
+        DelaySeconds=defer_seconds())
+    print(f"미룸({defers}회): {job_id}")
+    return True
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -263,6 +351,7 @@ def _bind(job_id: str, attempt_id: str) -> None:
 
 def dispatch(event, context=None):
     limit = max_running()
+    max_defers(), per_owner_cap()   # 설정 오류면 배치 전체 거부(아무것도 띄우지 않음)
     prefix = _env("UPLOAD_PREFIX", "uploads/")
     failures = []
     for rec in event.get("Records", []):
@@ -277,17 +366,24 @@ def dispatch(event, context=None):
         job_id = msg["job_id"]
         try:
             if running_count() >= limit:
-                defers = msg["defers"] + 1
-                if defers > int(_env("MAX_DEFERS", "30")):
-                    _jobs(job_id, "eq.queued", {"status": "retry_later", "error": "대기열 지연 한도 초과"})
-                    print(f"retry_later: {job_id}")
-                    continue
-                _client("sqs").send_message(
-                    QueueUrl=_env("QUEUE_URL"),
-                    MessageBody=jobmsg.build(job_id, msg["input_key"], msg["include_copyright"], defers, msg.get("genre")),
-                    DelaySeconds=min(int(_env("DEFER_SECONDS", "120")), 900))
-                print(f"미룸({defers}회): {job_id}")
+                _defer(msg)
                 continue
+            pick = next_queued()
+            if pick and pick.get("blocked"):   # 기다리는 작업 모두 소유자 상한 — 이 메시지는 다시 미룬다
+                _defer(msg)
+                continue
+            if pick and pick["id"] != job_id:
+                try:   # 행으로 만든 메시지도 계약 검사를 똑같이 통과해야 한다(못 하면 순서 보장만 포기하고 이 메시지 작업으로)
+                    older = _parse(jobmsg.build(pick["id"], pick["input_key"], bool(pick.get("include_copyright", True)),
+                                                genre=pick.get("risk_genre")))
+                except jobmsg.InvalidMessage:
+                    print(f"순서 보장 건너뜀(행 형식): {pick['id']}")
+                else:
+                    if _defer(msg):   # 먼저 이 메시지를 살려 두고(유실 없음) 더 오래된 작업을 잡는다
+                        print(f"먼저 온 작업 우선: {pick['id']} (메시지 {job_id})")
+                        msg, job_id = older, pick["id"]
+                    else:
+                        continue
             attempt_id = str(uuid.uuid4())
             claimed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                                         {"status": "running", "started_at": _now(), "attempt_id": attempt_id})
@@ -463,6 +559,29 @@ def reconcile(event=None, context=None):
         if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                              _failed("대기열에서 처리되지 않음(시간 초과)")):
             out["failed"].append(job["id"])
+    out["retried"] = []
+    limit, delay = int(_env("RETRY_LATER_MAX", "1")), int(_env("RETRY_LATER_DELAY_SEC", "600"))
+    since = retry_later_since()   # None = 4c 꺼짐. 이 시각 전에 제출된 작업은 재투입하지 않는다(배포 전 작업의 비승인 재실행 방지)
+    for job in ([] if since is None else supabase().select("jobs", {
+            "status": "eq.retry_later", "lane": f"eq.{lane()}", "select": "*", "submitted_at": f"gt.{since}",
+            "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})", "order": "submitted_at.asc", "limit": "20"})):
+        jid = job["id"]
+        if not JOB_ID_RE.match(jid):
+            continue
+        runs = supabase().count("cost_ledger", {"job_id": f"eq.{jid}", "kind": "eq.bind"})   # 태스크를 띄운 횟수
+        if runs > limit:
+            continue
+        same = {"id": f"eq.{jid}", "status": "eq.retry_later", "lane": f"eq.{lane()}"}
+        if not supabase().update("jobs", same, {"status": "queued", "error": f"재조정: retry_later → 재투입(실행 {runs}회 뒤)"}):
+            continue
+        try:
+            _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+                jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
+            out["retried"].append(jid)
+        except Exception as e:
+            supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
+                              _failed(f"재투입 실패: {type(e).__name__}"))
+            out["failed"].append(jid)
     print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")
     try:   # 상태 정리 뒤에(방금 failed 로 바뀐 작업도 다음 sweep 에서 본다). 실패해도 위 정리는 유지(다음 10분에 다시)
         print(f"budget sweep: {json.dumps(supabase().rpc('lavcca_budget_sweep', {}), ensure_ascii=False)}")

@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[3]
 T = (ROOT / "infra/aws/cloudformation/lavcca-ops-alarms-dev.yaml").read_text(encoding="utf-8")
 DISPATCHER = (ROOT / "apps/lambdas/dispatcher.py").read_text(encoding="utf-8")
 WORKER = (ROOT / "apps/worker/worker.py").read_text(encoding="utf-8")
+PROXY = (ROOT / "apps/lambdas/llm_proxy.py").read_text(encoding="utf-8")
 
 
 def test_filter_patterns_match_code_output():
@@ -14,12 +15,14 @@ def test_filter_patterns_match_code_output():
     assert "print(f\"🧾 job {args.job_id} → {result['status']}" in WORKER and "FilterPattern: '\"→ retry_later\"'" in T
     # 엔진(ai 저장소) 문구 "⚠️ Gemini 일시 오류(429 …)" 는 여기서 못 본다 — ai 의 로그 문구를 바꾸면 이 패턴도 고친다
     assert "FilterPattern: '\"Gemini 일시 오류(429\"'" in T
+    assert 'print(f"예산 거부(RunTask 없음): {job_id} {code}")' in DISPATCHER and T.count("FilterPattern: '\"예산 거부(RunTask 없음)\"'") == 2
+    assert '_log(job=ctx["job"], call=call_id, model=model, gate=code' in PROXY and "FilterPattern: '\"LLM_BUDGET_EXCEEDED\"'" in T
 
 
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 10 and metrics == {"RetryLater", "LongWait", "Gemini429"}
+    assert len(alarms) == 11 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 10 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 11 and "lavcca-security-alerts" not in T

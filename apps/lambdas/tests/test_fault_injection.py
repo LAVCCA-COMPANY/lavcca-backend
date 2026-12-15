@@ -112,7 +112,15 @@ def _match(row, key, cond):
         return str(v) in arg.strip("()").split(",")
     if op == "lt":
         return v is not None and datetime.fromisoformat(v) < datetime.fromisoformat(arg)
+    if op == "gt":
+        return v is not None and datetime.fromisoformat(v) > datetime.fromisoformat(arg)
+    if op == "is" and arg == "null":
+        return v is None
     raise AssertionError(cond)
+
+
+def _or(row, cond):   # PostgREST or=(a.op.x,b.op.y)
+    return any(_match(row, c.split(".", 1)[0], c.split(".", 1)[1]) for c in cond.strip("()").split(","))
 
 
 class SimSupa:
@@ -125,13 +133,16 @@ class SimSupa:
         return self.budget.call(fn, args)
 
     def _rows(self, filters):
-        return [j for j in self.jobs.values()
-                if all(_match(j, k, c) for k, c in filters.items() if k not in ("select", "order", "limit"))]
+        rows = [j for j in self.jobs.values()
+                if all(_or(j, c) if k == "or" else _match(j, k, c) for k, c in filters.items() if k not in ("select", "order", "limit"))]
+        return sorted(rows, key=lambda j: (j.get("submitted_at") or "", j["id"]))
 
     def select(self, table, params):
         return [dict(j) for j in self._rows(params)]
 
     def count(self, table, params):
+        if table == "cost_ledger":   # 태스크를 띄운 횟수(bind 행)
+            return len(self.budget.rows(params["job_id"][3:], "bind"))
         return len(self._rows(params))
 
     def update(self, table, filters, fields):
@@ -205,7 +216,7 @@ def test_crash_after_claim_is_reconciled(world, monkeypatch):
     world.poll()                                       # 재전달: queued 가 아니라 건너뜀 → 아직 고착
     assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "running"
 
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}   # 유예(10분) 전에는 손대지 않음
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}   # 유예(10분) 전에는 손대지 않음
     world.clock.advance(600)
     assert dispatcher.reconcile()["requeued"] == ["j1"]
     assert world.db.jobs["j1"]["status"] == "queued" and world.db.jobs["j1"]["error"].startswith(dispatcher.REQUEUE_MARK)
@@ -277,12 +288,12 @@ def test_queued_without_message_eventually_fails(world):
 
 
 def test_reconcile_never_touches_finished_or_fresh_jobs(world):
-    for jid, status in (("a", "ok"), ("b", "partial"), ("c", "failed"), ("d", "retry_later"), ("e", "uploading")):
+    for jid, status in (("a", "ok"), ("b", "partial"), ("c", "failed"), ("e", "uploading")):   # retry_later 는 4c 재투입 대상(따로 시험)
         world.db.jobs[jid] = {"id": jid, "status": status, "started_at": "2026-11-01T00:00:00+00:00",
                               "created_at": "2026-11-01T00:00:00+00:00", "error": None}
     before = json.dumps(world.db.jobs, sort_keys=True)
     world.clock.advance(30 * 24 * 3600)
-    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": []}
+    assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}
     assert json.dumps(world.db.jobs, sort_keys=True) == before and world.ecs.tasks == {}
 
 
@@ -335,3 +346,50 @@ def test_reconcile_requeue_keeps_user_genre(world, monkeypatch):
     _drain(world, rounds=3)
     [task] = world.ecs.tasks.values()
     assert task["command"][-2:] == ["--genre", "G08"]
+
+
+# ── AI-05: 적체 부하에서 상한·순서·공정성(모의, MAX_RUNNING 4 후보값) ─────────────────
+def _load_run(world, monkeypatch, cap=None, run_sec=600, ticks=400):
+    """A 가 12건을 먼저, 1분 뒤 B 가 3건 제출. 태스크는 run_sec 뒤 끝난다. 반환: 시작 순서·작업별 대기(초)."""
+    monkeypatch.setenv("MAX_RUNNING", "4")
+    if cap:
+        monkeypatch.setenv("MAX_RUNNING_PER_OWNER", str(cap))
+    sub, start, order = {}, {}, []
+    for owner, n in (("A", 12), ("B", 3)):
+        for i in range(n):
+            jid = f"{owner}{i:02d}"
+            world.submit(jid)
+            world.db.jobs[jid]["user_id"] = owner
+            sub[jid] = world.clock.t
+            world.clock.advance(1)
+        world.clock.advance(60)
+    for _ in range(ticks):
+        world.poll()
+        for arn, t in list(world.ecs.tasks.items()):
+            if t["status"] == "RUNNING" and t["job_id"] not in start:
+                start[t["job_id"]] = world.clock.t
+                order.append(t["job_id"])
+            elif t["status"] == "RUNNING" and (world.clock.t - start[t["job_id"]]).total_seconds() >= run_sec:
+                world.db.jobs[t["job_id"]]["status"] = "ok"
+                dispatcher.task_stopped(world.ecs.stopped_event(arn, 0))
+        world.clock.advance(30)
+    wait = {j: (start[j] - sub[j]).total_seconds() for j in start}
+    return order, wait
+
+
+def test_load_without_owner_cap_is_fifo_and_capped(world, monkeypatch):
+    order, wait = _load_run(world, monkeypatch)
+    assert world.ecs.peak == 4 and world.ecs.started == 15 and world.sqs.dlq == []   # 상한 초과·중복·DLQ 0
+    assert order == sorted(order, key=lambda j: world.db.jobs[j]["submitted_at"])   # 역전 0(4b)
+    assert all(j["status"] == "ok" for j in world.db.jobs.values())
+    assert min(wait[f"B{i:02d}"] for i in range(3)) >= 1800   # 상한 없으면 B 는 A 의 적체 뒤(공정성 문제의 재현)
+
+
+def test_load_with_owner_cap_lets_second_owner_in_early(world, monkeypatch):
+    order, wait = _load_run(world, monkeypatch, cap=2)
+    assert world.ecs.peak == 4 and world.ecs.started == 15 and world.sqs.dlq == []
+    assert all(j["status"] == "ok" for j in world.db.jobs.values())
+    assert max(wait[f"B{i:02d}"] for i in range(2)) < 900      # B 의 두 건은 A 적체와 무관하게 다음 빈자리에
+    a = [j for j in order if j[0] == "A"]
+    assert a == sorted(a)                                        # 같은 소유자 안에서는 여전히 먼저 온 순서
+    # 대가: 상한은 엄격(빈자리가 있어도 A 는 2개까지) → 이 부하에서 전체 완료가 약 35분 → 55분. 그래서 기본은 꺼짐

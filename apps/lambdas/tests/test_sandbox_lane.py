@@ -23,6 +23,8 @@ class LaneSupa(FakeSupa):
         self.counts, self.rpcs = [], []
 
     def count(self, table, params):
+        if table == "cost_ledger":
+            return 0
         self.counts.append(params)
         return sum(1 for j in self.jobs.values()
                    if j["status"] == "running" and params.get("lane") == f"eq.{j.get('lane', 'public')}")

@@ -105,9 +105,9 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 주체 | 이전 → 다음 |
 |---|---|
 | api | uploading→queued(0011 `lavcca_budget_submit` 안에서 예약과 함께), queued→uploading(큐 실패 — 이 되돌림이 실제로 일어났을 때만 예약 해제) |
-| dispatcher | queued→running(잡기, 새 `attempt_id`), running→queued(RunTask 확실한 실패), running→failed(마지막 수신 실패) — 둘 다 자기가 잡은 시도일 때만, queued→retry_later(지연 한도) |
+| dispatcher | queued→running(잡기, 새 `attempt_id` — 자리가 나면 메시지 작업이 아니라 **가장 오래 기다린 queued**(submitted_at 순, 선택 `MAX_RUNNING_PER_OWNER` 상한에 걸린 소유자는 건너뜀)), running→queued(RunTask 확실한 실패), running→failed(마지막 수신 실패) — 둘 다 자기가 잡은 시도일 때만, queued→retry_later(지연 한도 `MAX_DEFERS`, 기본 = `QUEUED_MAX_SEC`/2 ÷ `DEFER_SECONDS` = 90회 ≈ 3시간. 미룸 × DEFER ≥ QUEUED_MAX_SEC 이면 설정 오류로 배치 거부) |
 | task_stopped | **현재 시도의** running→failed(이벤트 커맨드의 `--attempt-id` = `jobs.attempt_id` 일 때만, 없거나 형식이 틀리면 무시) |
-| reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
+| reconcile | running→queued(태스크 없음, 1회), running→failed(두 번째 또는 실행 시간 초과 후 태스크 없음), queued→failed(제출 후 6시간), **retry_later→queued**(끝난 지 `RETRY_LATER_DELAY_SEC` 600초 뒤, 태스크를 띄운 횟수 = cost_ledger bind 행 ≤ `RETRY_LATER_MAX` 1 일 때만. 새 실행은 prepare_run 이 새 예약 — 작업당 예약 5개 상한. submitted_at 은 처음 제출 그대로라 6시간 전체 한도 유지) — 태스크가 살아 있는 시간 초과는 StopTask 로 task_stopped 에 맡김 |
 | 워커 | **현재 시도의** running→ok·partial·failed·retry_later(`id + status=running + attempt_id` 조건, 0행이면 소유권 잃음 → 공개 안 함·0 아닌 종료). 로컬 수동 실행(시도 없음)만 조건 없이 |
 
 비용 원장(0011, 상세 `docs/COST_CONTROL_RUNBOOK.md`): 제출 = 예약(reserve) → dispatcher 가 RunTask 직전 `prepare_run`(중단·보류·한도 재확인) →
@@ -116,7 +116,7 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.
-`retry_later` 재투입은 아직 없다(후속).
+`retry_later` 재투입: reconcile 이 위 조건으로 1회(기본). **`RETRY_LATER_SINCE`(스택 파라미터 `RetryLaterSince`, 배포 시각) 뒤에 제출된 작업만** — 비면 꺼짐, 배포 전 작업은 재실행하지 않는다. 넘으면 retry_later 로 남고 알람(lavcca-retry-later)으로 사람이 본다.
 
 ## 6. S3 업로드 경로·소유권·접근
 
