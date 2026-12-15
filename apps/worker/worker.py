@@ -311,6 +311,15 @@ class JobStatus:
                 return r
         return None
 
+    def report_video_sec(self, job_id: str, attempt_id: str, sec: float) -> bool:
+        """Sandbox 길이 비례 LLM 상한용(0015). 최선 노력: 실패해도 분석을 계속하고 status_write_errors 에 세지 않는다
+        (길이가 없으면 예약의 LLM 몫이 상한 — 상한은 그대로 지켜진다)."""
+        before = self.errors
+        ok = bool(self.update(job_id, attempt_id=attempt_id, video_sec=round(sec, 3)))
+        self.errors = before
+        print(f"🎞️ 영상 길이 보고 {sec:.1f}초: {'반영' if ok else '미반영(정책 꺼짐·이전 Proxy·오류 — 분석은 계속)'}")
+        return ok
+
     def add_steps(self, job_id: str, steps: list):
         if steps:
             self._call("POST", "job_steps", [dict(s, job_id=job_id) for s in steps])
@@ -590,6 +599,8 @@ def run_job(args) -> dict:
             video = steps.run("download", download_input, video, tmp)
         try:   # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed
             result["duration_sec"] = steps.run("duration_check", check_duration, video, max_video_sec())
+            if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
+                args.report_video_sec(result["duration_sec"])
         except VideoRejected:
             result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 거부"}
             raise
@@ -665,6 +676,11 @@ def main(argv=None) -> int:
         deadline.disarm()
 
 
+def _is_loopback(url: str) -> bool:
+    import urllib.parse
+    return urllib.parse.urlsplit(url or "").hostname in ("127.0.0.1", "localhost")
+
+
 def wait_for_signer(url: str, limit_sec: int = SIGNER_WAIT_SEC, opener=None, sleep=time.sleep, clock=time.monotonic) -> bool:
     """상태 기록 주소가 같은 태스크의 signer(127.0.0.1·localhost)면 GET /healthz 가 200 일 때까지 기다린다(1초 간격, 상한).
     다른 주소(공용 lane 의 Supabase)는 기다리지 않는다."""
@@ -703,6 +719,9 @@ def _main(args, deadline: Deadline) -> int:
     elif not status.update_retrying(args.job_id, args.attempt_id, status="running"):
         print("⚠️ 이 시도가 현재 시도가 아님(또는 기록 실패) — 분석하지 않음")
         return 1
+
+    if args.attempt_id and _is_loopback(status.url):   # Sandbox(signer → Proxy)만. 공용 Supabase 에는 video_sec 열이 없다
+        args.report_video_sec = lambda sec: status.report_video_sec(args.job_id, args.attempt_id, sec)
 
     secrets_dir = Path(tempfile.mkdtemp(prefix="natam_sec_"))   # 결과 폴더(S3 업로드 대상) 밖
     try:

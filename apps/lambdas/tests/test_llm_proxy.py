@@ -44,6 +44,7 @@ class FakeECS:
 
 
 ARGN = {"lavcca_llm_gate": ("p_job_id", "p_attempt_id", "p_call_id", "p_model", "p_max_usd"),
+        "lavcca_llm_gate_v2": ("p_job_id", "p_attempt_id", "p_call_id", "p_model", "p_max_usd", "p_stage"),
         "lavcca_llm_record": ("p_call_id", "p_status", "p_cost_usd", "p_in_tokens", "p_out_tokens", "p_detail")}
 
 
@@ -53,7 +54,8 @@ class FakeDb:
     def __init__(self):
         self.gate = {"ok": True, "code": "GRANTED"}
         self.auth = {"ok": True, "code": "LIVE"}
-        self.rpcs, self.auths, self.updates, self.inserts = [], [], [], []
+        self.rpcs, self.auths, self.updates, self.inserts, self.videos = [], [], [], [], []
+        self.video = {"ok": True, "code": "SET"}
         self.fail = set()
         self.reject = {}          # 함수 → DbRejected http
         self.running = True
@@ -64,9 +66,12 @@ class FakeDb:
             raise llm_proxy.Unavailable(f"db {fn}")
         if fn in self.reject:
             raise llm_proxy.DbRejected(self.reject[fn], "22023")
-        if fn == "lavcca_sandbox_authorize":
+        if fn in ("lavcca_sandbox_authorize", "lavcca_sandbox_authorize_v2"):
             self.auths.append(args)
             return self.auth
+        if fn == "lavcca_sandbox_set_video_sec":
+            self.videos.append(args)
+            return self.video
         if fn == "lavcca_sandbox_job_update":
             self.updates.append(args)
             return 1 if self.running else 0
@@ -74,7 +79,7 @@ class FakeDb:
             self.inserts.append(args)
             return len(args[2]) if self.running else 0
         self.rpcs.append((fn, dict(zip(ARGN[fn], args))))
-        return self.gate if fn == "lavcca_llm_gate" else {"ok": True, "code": "RECORDED"}
+        return self.gate if fn in ("lavcca_llm_gate", "lavcca_llm_gate_v2") else {"ok": True, "code": "RECORDED"}
 
 
 class FakeGemini:
