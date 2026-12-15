@@ -198,7 +198,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: lavcca-retry-later
-      AlarmDescription: retry_later 발생(대기 한도 초과·Gemini 일시 장애·태스크 중지). reconcile 이 10분 뒤 1회 자동 재투입(RETRY_LATER_MAX) — 반복되면 작업 확인.
+      AlarmDescription: retry_later 발생(대기 한도 초과·Gemini 일시 장애·태스크 중지). RetryLaterSince 뒤 제출 작업은 reconcile 이 10분 뒤 1회 자동 재투입(배포 전 작업·꺼진 경우는 수동) — 작업 확인.
       Namespace: Lavcca/Ops
       MetricName: RetryLater
       Statistic: Sum
