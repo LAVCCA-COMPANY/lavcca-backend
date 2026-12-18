@@ -388,6 +388,17 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     }, retry, fail
 
 
+def axis_completeness(report: dict) -> dict:
+    """C-12(PM 2026-12-18): 축별 검사 완전성 — 엔진이 이미 낸 축 정보(risk_scoring.axes, 옛 형식은 natam_risk.axes)를 옮겨 적기만 한다.
+    등급·작업 상태 계산은 바꾸지 않는다. 축 정보가 없는 옛 엔진 결과는 {}."""
+    axes = next((x["axes"] for x in (report.get("risk_scoring"), report.get("natam_risk"))
+                 if isinstance(x, dict) and isinstance(x.get("axes"), dict)), {})
+    return {a: {"complete": not v.get("incomplete"), "record_only": bool(v.get("record_only")),
+                "incomplete_items": list(v.get("incomplete_items") or [])}
+            for a, v in sorted(axes.items()) if isinstance(v, dict)}
+
+
+RECORD_ONLY_PARTIAL = "PARTIAL_RECORD_ONLY"   # jobs.error 앞머리(C-12) — 최종 등급 축은 완전, 기록 전용 축만 판정 불가
 BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분류·원장 정산 기록이 이것으로 예산 소진을 가른다
 
 
@@ -632,6 +643,7 @@ def run_job(args) -> dict:
         result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path)
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
         q = result["quality"]
+        q["axis_completeness"] = axis_completeness(report or {})
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
             result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"
@@ -652,7 +664,14 @@ def run_job(args) -> dict:
             # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
             incomplete = result["quality"]["natam_evaluation_status"] == "partial"
             result["status"] = "ok" if result["copyright_ok"] is not False and not incomplete else "partial"
-            if incomplete:
+            gaps = {a: v for a, v in q["axis_completeness"].items() if not v["complete"]}
+            if incomplete and gaps and all(v["record_only"] for v in gaps.values()) \
+                    and not (report.get("meta") or {}).get("natam_failed_axes") and result["copyright_ok"] is not False:
+                # 상태는 partial 그대로(PM C-12: partial 을 ok 로 바꾸지 않음). 고객 표기만 나눈다
+                items = "·".join(i for v in gaps.values() for i in v["incomplete_items"]) or "·".join(gaps)
+                result["error"] = (f"{RECORD_ONLY_PARTIAL}: 기록용 항목 일부 판정 불가({items}) — 최종 등급 축은 완전, "
+                                   "판정 불가 항목은 SAFE 로 읽지 말 것")[:500]
+            elif incomplete:
                 axes = (report.get("meta") or {}).get("natam_failed_axes") or []
                 result["error"] = ("NATAM 일부 미검사: " + (f"{'·'.join(axes)}축 판정 실패" if axes
                                                              else "판정 불가 항목 있음") + " — SAFE 로 읽지 말 것")

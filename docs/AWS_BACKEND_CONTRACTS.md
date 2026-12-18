@@ -81,7 +81,11 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `LLM_BUDGET_EXCEEDED` | budget | 아니오(자동 재실행 금지) | partial·failed + `LLM_BUDGET_EXCEEDED:`(워커, 엔진 v2.3.5 실행 중 Proxy 403). 유효 판정 있으면 partial, 필수 판정 전부 실패면 failed. 미판정 축 = NOT_CHECKED·사유 `budget_exceeded`(UNKNOWN, SAFE 아님), Tier2 = `hold_reason=budget_exceeded` | 분석 예산 한도에 도달해 판정하지 못한 항목이 있습니다. 판정되지 않은 항목은 안전으로 보지 마세요. 자동으로 다시 실행하지 않습니다. |
 | `SYSTEM_FAILURE` | system_permanent | 아니오 | 그 밖의 failed(모르는 문구 포함 — 안전한 쪽) | 분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요. |
 | `PARTIAL_JUDGMENT` | partial | 아니오 | partial | 일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요. |
+| `PARTIAL_RECORD_ONLY` | partial | 아니오 | partial + `PARTIAL_RECORD_ONLY:`(워커 C-12: 빈 축이 모두 기록 전용, 축 판정 실패 없음, 저작권 실패 아님). 상태·등급은 그대로, 축별 완전성은 `job_result.quality.axis_completeness` | 최종 등급 항목은 모두 판정했습니다. 기록용 항목 일부는 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요. |
+| `LLM_RESULT_UNKNOWN` | system_transient_billed | 아니오(자동 재실행 없음 · 재제출은 새 분석) | failed + `LLM_RESULT_UNKNOWN:`(워커 R-4e, backend #144) — C-11. partial + 같은 앞머리는 `PARTIAL_JUDGMENT` 문구 끝에 "일부 항목은 AI 응답을 확인하지 못해 판정하지 않았습니다." | AI 분석 서버의 응답을 확인하지 못해 분석을 끝내지 못했습니다. 같은 영상을 다시 제출할 수 있으며, 이 경우 분석이 처음부터 다시 진행됩니다. |
 | `CANCELED` | canceled | 아니오 | canceled(0016) | 취소한 작업입니다. |
+
+C-11·C-12(PM 승인 2026-12-18 11차): DB·이용권·등급 계산 변경 없음. `quality.axis_completeness = {축: {complete, record_only, incomplete_items}}` 는 엔진 결과(`risk_scoring.axes`, 옛 형식 `natam_risk.axes`)를 옮긴 것(엔진 변경 불필요), 축 정보 없는 옛 결과는 `{}` → 기존 partial 문구. `LLM_RESULT_UNKNOWN:` 앞머리는 #144 병합 뒤부터 생긴다.
 
 NO_SPEECH·NO_AUDIO: 리포트를 만들지 않음(미검사를 SAFE 로 표시하지 않음). 정산은 다른 종료와 같음(Fargate 실측 + 그때까지의 LLM + Vision 고정, 내부 원장). 이용권 차감·환불은 새로 정하지 않음 — 아래 r3.5 미결 항목 그대로.
 
