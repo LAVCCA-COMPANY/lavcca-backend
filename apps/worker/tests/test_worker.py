@@ -322,9 +322,11 @@ def _run(tmp_path, monkeypatch, *extra):
 def test_run_ok(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
     code, res = _run(tmp_path, monkeypatch)
+    assert res["quality"].pop("axis_completeness") == {}   # C-12: 축 정보 없는 결과(별도 줄 — #144 의 같은 단언 변경과 겹치지 않게)
+
     assert (code, res["status"]) == (0, "ok")
     assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0,
-                                 "tier2_budget_held": 0, "llm_budget_exceeded": [], "axis_completeness": {}}
+                                 "tier2_budget_held": 0, "llm_budget_exceeded": []}
     assert res["status_write_errors"] is None                     # 기록 꺼짐
 
 
