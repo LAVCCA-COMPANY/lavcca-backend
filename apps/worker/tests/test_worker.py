@@ -360,6 +360,20 @@ def test_run_retry_later_on_transient_error(tmp_path, monkeypatch):
     assert "429" in res["error"]
 
 
+@pytest.mark.parametrize("name,msg", [("NoSpeechError", "말소리를 찾지 못함(전사 0구간) — 분석할 발화 없음"),
+                                      ("NoAudioError", "오디오 트랙 없음 — 소리가 없는 영상은 분석할 수 없음")])
+def test_run_no_speech_no_audio_is_failed_not_retried(tmp_path, monkeypatch, name, msg):
+    """ai #27 의 입력 오류(ValueError 하위) → failed, 재시도 없음, 리포트 없음. 오류 앞머리는 4d 분류(C-1)가 읽는다."""
+    err = type(name, (ValueError,), {})
+    def analyze(out):
+        raise err(msg)
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and "retry_after_sec" not in res
+    assert res["error"] == f"{name}: {msg}"
+    assert not res["outputs"].get("pdf")
+
+
 def test_run_failed_on_permanent_gap(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, natam="failed",
                                                   adjudicated=[{"adjudication": "unverified"}]))

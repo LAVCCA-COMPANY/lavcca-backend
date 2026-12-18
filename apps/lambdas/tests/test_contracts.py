@@ -23,16 +23,18 @@ ROOT = Path(__file__).resolve().parents[3]
 SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
-ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH"},
+ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG"},
                401: {"UNAUTHENTICATED"}, 403: {"SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 403 은 내부 API(§1-1)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
-               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY"}, 429: {"DAILY_LIMIT"},
+               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "NOT_CANCELABLE", "STATE_CHANGED"}, 429: {"DAILY_LIMIT"},
                500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE", "HALTED", "BUDGET_UNAVAILABLE"},
                402: {"BUDGET_EXCEEDED"}, 423: {"BUDGET_HOLD"}}   # 402·423·503 예산 코드는 제출(0011)
 
 # 문서 §5 상태 전이 — 람다가 하는 조건부 갱신(이전 상태 필터 → 새 상태)
 ALLOWED = {("uploading", "queued"), ("queued", "uploading"), ("queued", "running"), ("running", "queued"),
-           ("running", "failed"), ("queued", "retry_later"), ("retry_later", "queued")}   # 마지막: reconcile 4c
+           ("running", "failed"), ("queued", "retry_later"), ("retry_later", "queued"),   # reconcile 4c
+           ("uploading", "canceled"), ("queued", "canceled"), ("retry_later", "canceled"), ("running", "canceled"),   # 사용자 취소(0016)
+           ("failed", "queued")}   # 관리자 재처리(redrive, 승인 기록 필요)
 
 
 def _body(r):
@@ -238,6 +240,17 @@ def test_all_transitions_are_in_contract(env, monkeypatch):
     dispatcher._clients = {"supa": sb}
     dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
         {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", stamp]}]}, "containers": [{"name": "worker", "exitCode": 137}]}})
+    seen |= _transitions(sb)
+    # 사용자 취소(0016)
+    for st in ("uploading", "queued", "retry_later", "running"):
+        sb = FakeSupa(jobs={"j1": _job(st)})
+        api._clients = {"supa": sb, "s3": FakeS3(), "sqs": FakeSQS()}
+        api.handler(_ev("POST", "/jobs/j1/cancel"))
+        seen |= _transitions(sb)
+    # 관리자 재처리
+    sb = FakeSupa(jobs={"j8": {"id": "j8", "status": "failed", "input_key": "uploads/j8/a.mp4", "include_copyright": True}})
+    dispatcher._clients = {"ecs": FakeECS(), "sqs": FakeSQS(), "supa": sb}
+    dispatcher.redrive({"job_ids": ["j8"], "dry_run": False, "approval": "PM-test"})
     seen |= _transitions(sb)
     # reconcile: retry_later 재투입(4c)
     monkeypatch.setenv("RETRY_LATER_SINCE", "2026-01-01T00:00:00Z")

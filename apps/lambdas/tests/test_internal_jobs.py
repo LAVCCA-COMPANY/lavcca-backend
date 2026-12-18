@@ -125,7 +125,8 @@ def test_create_invalid_json(supa):
 def test_status_own_job_only(supa):
     b = ok(iam_ev("GET", "/internal/v1/jobs/j_jihu", JIHU))
     assert b["job_id"] == "j_jihu" and b["status"] == "uploading"
-    assert set(b) == {"job_id", "status", "input_name", "include_copyright", "created_at", "submitted_at", "started_at", "finished_at", "error"}
+    assert set(b) == {"job_id", "status", "input_name", "include_copyright", "created_at", "submitted_at", "started_at", "finished_at", "error", "failure"}
+    assert b["failure"] is None                                                # uploading: 실패 아님(4d)
     for jid in ("j_gyun", "c_cust", "nope"):                                   # 남의 작업·고객 작업·없는 작업 = 같은 404
         assert call(iam_ev("GET", f"/internal/v1/jobs/{jid}", JIHU)) == (404, {"error": "작업 없음", "code": "JOB_NOT_FOUND"})
     assert supa.job_selects[-1]["owner_principal"] == "eq.jihu"

@@ -12,6 +12,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|---|
 | `POST /jobs` `{"file_name": str, "size_bytes": int, "include_copyright"?: bool(기본 true)}` | 201 | `{"job_id", "upload": {"url", "fields"}, "expires_in": 900}` |
 | `POST /jobs/{id}/submit` `{"genre"?: "auto"\|"G01"~"G20"}` | 202 | `{"job_id", "status": "queued"}` — `genre` = 사용자가 고른 리스크 라벨 장르(없으면 엔진 기본값 auto). `jobs.risk_genre`(0013, PM 승인 대기)에도 기록 — 예약·queued 를 이긴 요청만, 메시지 전송 전에(진·거부된 요청은 안 씀, 기록 실패 시 되돌림). 내부·sandbox submit 도 같은 본문 |
+| `POST /jobs/{id}/cancel` (초안, r3.5 — 0016 적용 전 배포 금지) | 200 | `{"job_id", "status": "canceled", "was": "<이전 상태>"}` — uploading·queued·retry_later·running 만. 본인 작업만(남의 작업 = 404). queued·retry_later 는 열린 예약 해제, running 은 reconcile 이 다음 주기(최대 10분)에 태스크 중지, 정산은 실제 실행분. 이용권 환불 없음(PM 결정 사항) |
 | `GET /jobs/{id}/files` | 200 | `{"job_id", "status", "files": [{"name", "bytes", "url"}], "expires_in": 600}` |
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
@@ -20,9 +21,11 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|---|---|
 | 400 | `INVALID_JSON` · `UNSUPPORTED_FILE` · `INVALID_SIZE` · `INVALID_OPTION` · `INVALID_GENRE` | 요청 형식(`INVALID_OPTION`: `include_copyright` 가 bool 아님 — `"false"`·`0`·`null` 도 거부 / `INVALID_GENRE`: submit `genre` 가 `auto`·`G01`~`G20` 아님) | 고쳐서 |
 | 400 | `UPLOAD_MISSING` · `UPLOAD_MISMATCH` | 업로드 없음 / 크기·Content-Type 이 요청과 다름 | 다시 업로드 |
+| 400 | `VIDEO_TOO_LONG` | 제출: 업로드된 MP4·MOV·M4A 의 실제 길이(mvhd)가 lane 상한(공용 `MAX_VIDEO_SEC` 1800, Sandbox `SANDBOX_MAX_VIDEO_SEC` 900)+1초 초과(4g). 예약·큐 전이라 비용 0, 상태는 uploading 그대로. 다른 형식·읽기 실패는 막지 않고 워커가 엔진 전에 다시 잰다 | 잘라서 새 작업 |
 | 401 | `UNAUTHENTICATED` | 토큰 없음·만료·위조 | 재로그인 |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업 **또는 남의 작업**(존재를 알리지 않음) / 없는 경로 | 아니오 |
 | 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음 | 상태 확인 후 |
+| 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
 | 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
@@ -61,6 +64,28 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업·**남의 작업·고객 작업** / 정의되지 않은 경로·메서드(인증 뒤. 인증 전에는 401·403) |
 | 503 | `UPSTREAM_UNAVAILABLE` | Supabase 조회 오류(허용으로 넘어가지 않음) |
 | 503 | `IAM_UNAVAILABLE` | SSO 역할 확인(`iam:GetRole`) 일시 오류(쓰로틀 등). 허용으로 넘어가지 않음 |
+
+### 1-2. 실패 분류 (4d, 고객 계약 r3.5 개정안 초안 — PM 확정 전)
+
+`GET /internal/v1/jobs/{id}` 의 `failure`(고객 결과 API 에도 같은 칸을 둘 안). `jobs.error` 문구를 읽을 때 나누므로 DB·기존 오류 형식은 그대로(호환). 끝나지 않았거나 ok 면 `null`.
+
+| `failure.code` | category | 다시 시도 | 판정 근거(jobs) | 고객 문구 |
+|---|---|---|---|---|
+| `INVALID_INPUT` | user_input | 아니오 | failed + `VIDEO_UNREADABLE:` | 영상을 읽을 수 없습니다. 다른 파일로 다시 올려 주세요. |
+| `VIDEO_TOO_LONG` | user_input | 아니오 | failed + `VIDEO_TOO_LONG:`(워커) — 제출 단계는 HTTP 400 같은 코드 | 영상이 지원 길이를 넘습니다. 잘라서 다시 올려 주세요. |
+| `NO_SPEECH` | unanalyzable_input | 아니오 | failed + `NoSpeechError:`(엔진 ai #27: 전사 0구간) — C-1 PM 승인 2026-12-18 | 영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다. |
+| `NO_AUDIO` | unanalyzable_input | 아니오 | failed + `NoAudioError:`(엔진 ai #27: 오디오 트랙 없음, LLM 호출 전) — C-1 | 영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다. |
+| `INFRA_TRANSIENT` | infra_transient | 예 | retry_later(모델 외) 또는 failed + 워커 시작 실패·태스크 중지·태스크 없음·재투입 실패·대기열·S3 업로드 실패·실행 시간 초과 | 일시적인 서버 문제로 분석하지 못했습니다. 잠시 후 다시 시도해 주세요. |
+| `MODEL_TRANSIENT` | model_transient | 예 | retry_later + Gemini·429 | AI 모델이 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요. |
+| `BUDGET` | budget | 아니오 | failed + `BUDGET_*`·`HALTED`(실행 전 거부). 제출 단계는 HTTP 402·423·503 | 분석 예산이 부족해 실행하지 않았습니다. 관리자에게 문의해 주세요. |
+| `LLM_BUDGET_EXCEEDED` | budget | 아니오(자동 재실행 금지) | partial·failed + `LLM_BUDGET_EXCEEDED:`(워커, 엔진 v2.3.5 실행 중 Proxy 403). 유효 판정 있으면 partial, 필수 판정 전부 실패면 failed. 미판정 축 = NOT_CHECKED·사유 `budget_exceeded`(UNKNOWN, SAFE 아님), Tier2 = `hold_reason=budget_exceeded` | 분석 예산 한도에 도달해 판정하지 못한 항목이 있습니다. 판정되지 않은 항목은 안전으로 보지 마세요. 자동으로 다시 실행하지 않습니다. |
+| `SYSTEM_FAILURE` | system_permanent | 아니오 | 그 밖의 failed(모르는 문구 포함 — 안전한 쪽) | 분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요. |
+| `PARTIAL_JUDGMENT` | partial | 아니오 | partial | 일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요. |
+| `CANCELED` | canceled | 아니오 | canceled(0016) | 취소한 작업입니다. |
+
+NO_SPEECH·NO_AUDIO: 리포트를 만들지 않음(미검사를 SAFE 로 표시하지 않음). 정산은 다른 종료와 같음(Fargate 실측 + 그때까지의 LLM + Vision 고정, 내부 원장). 이용권 차감·환불은 새로 정하지 않음 — 아래 r3.5 미결 항목 그대로.
+
+r3.5 에서 정할 것: 고객 결과 JSON 의 위치(`failure` 객체), D6 `LEGACY_RESULT` 와 분석 전 실패(R35-2), 이용권 차감·환불(취소·인프라 실패).
 
 ## 2. SQS 작업 메시지 v1 (`apps/lambdas/jobmsg.py`)
 
@@ -116,6 +141,8 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.
+사용자 취소(0016 뒤): API 가 uploading·queued·retry_later·running → canceled(이전 상태 조건부, 본인 작업만). reconcile 이 최근(RUNNING_MAX_SEC 안) 취소된 작업의 살아 있는 태스크를 StopTask(사유 `lavcca: 사용자 취소`), task_stopped 가 실제 실행분을 정산하고 canceled 는 그대로 둔다. 워커는 최종 기록이 0행이면 같은 시도의 canceled 행에 `llm_cost_usd` 만 남긴다(결과 비공개).
+관리자 재처리(`dispatcher.redrive`, 배포 형태는 PM 승인 후): failed → queued, 승인 기록 필수·기본 dry run·5건·작업당 실행 2회 미만, 이전 오류는 error 에 보존, submitted_at 새로, 새 실행은 새 예약(예산 경로 그대로). DLQ 메시지는 지우지 않는다.
 `retry_later` 재투입: reconcile 이 위 조건으로 1회(기본). **`RETRY_LATER_SINCE`(스택 파라미터 `RetryLaterSince`, 배포 시각) 뒤에 제출된 작업만** — 비면 꺼짐, 배포 전 작업은 재실행하지 않는다. 넘으면 retry_later 로 남고 알람(lavcca-retry-later)으로 사람이 본다.
 
 ## 6. S3 업로드 경로·소유권·접근
