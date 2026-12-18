@@ -7,6 +7,9 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
   · 받은 키 헤더(x-goog-api-key·apikey·authorization 등)는 버린다 — sandbox 의 키는 더미 값이다.
   · 요청마다 x-lavcca-call-id(uuid4)와 x-lavcca-job-token(dispatcher 가 이 컨테이너 환경변수로만 넣음)을 붙인다.
   · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
+  · 엔진이 붙인 x-lavcca-request-id(논리 호출, 재시도 내내 같음)·x-lavcca-request-attempt(1~16)는 그대로 넘긴다(Proxy 는 로그만, R-4e 1단계).
+  · Proxy 에 못 닿거나 응답을 못 받으면 502 + ErrorInfo(domain=lavcca-proxy, reason=SIGNER_UPSTREAM) = "과금 모름"
+    (요청이 이미 Proxy·Gemini 에 닿았을 수 있다). 엔진은 이 표시로 대체 모델 전환을 하지 않는다.
 환경: LLM_PROXY_URL(함수 URL), LAVCCA_JOB_TOKEN, AWS_REGION, SIGNER_PORT(기본 8787)
 실행: python sandbox_signer.py   (태스크 정의에서 이 컨테이너의 command)
 """
@@ -24,8 +27,12 @@ MAX_BODY = 6 * 1024 * 1024
 ALLOWED = (("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:generateContent\Z"), False),
            ("PATCH", re.compile(r"^/rest/v1/jobs\Z"), True),      # True: 쿼리 유지(PostgREST 필터)
            ("POST", re.compile(r"^/rest/v1/job_steps\Z"), False))
-PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls")   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
+PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls",   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
+            "x-lavcca-request-id", "x-lavcca-request-attempt")                    # R-4e 1단계: 논리 호출·시도 번호(Proxy 가 형식 검사 뒤 로그만)
 PASS_RESP = ("content-type", "content-range")
+# Proxy 오류와 같은 모양(google-genai APIError 가 details 를 읽는다). 결과 모름 → 엔진은 같은 모델로만 제한 재시도
+UPSTREAM_502 = (b'{"error":{"code":502,"status":"UNAVAILABLE","message":"lavcca-proxy: SIGNER_UPSTREAM","details":'
+                b'[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"lavcca-proxy","reason":"SIGNER_UPSTREAM"}]}}')
 
 
 def route(method: str, raw_path: str) -> str | None:
@@ -83,9 +90,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
                                     creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
-        except OSError as e:   # Proxy 에 닿지 못함 → 502(엔진이 새 call_id 로 재시도)
-            sys.stderr.write(f"signer upstream {type(e).__name__}\n")
-            code, h, data = 502, {"content-type": "application/json"}, b'{"error":{"code":502,"status":"UNAVAILABLE"}}'
+        except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
+            # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
+            kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1beta/") else "db"
+            sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\n")
+            code, h, data = 502, {"content-type": "application/json"}, UPSTREAM_502
         self._reply(code, h, data)
 
     def do_GET(self):

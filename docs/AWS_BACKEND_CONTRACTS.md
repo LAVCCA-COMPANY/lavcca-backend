@@ -260,3 +260,109 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 - 0006 전 워커 이미지·수동 실행은 조건 없이 쓴다 — 배포 순서로만 막는다(DB 트리거로 끝난 상태 변경을 막는 안은 운영 수정까지 막아 넣지 않음).
 - 공개되지 않은 시도 폴더는 지워지지 않는다(수명 주기 규칙 없음 — 비용 작음, 정리 정책은 PM 결정).
 - 실제 ECS 이벤트의 `overrides.containerOverrides[].command` 전달, PostgREST uuid 필터·Content-Range, S3 IAM 은 **실환경 미검증**.
+
+## LLM 호출 결과 불명확·과금 분류 — R-4e 1단계 (2026-12-18, DB 변경 없음)
+
+근거: 이지후 「R-4e 중복과금방지 답변」(12-18), PM 승인(1단계 최소안 개발만). 0016 은 backend #143(AI-04) 용 번호 — R-4e 2단계가 DB 를 바꾸면 그때 남은 번호를 새로 잡는다.
+
+### 오류 코드별 과금 여부 (Sandbox: 엔진 → signer → Proxy → Gemini)
+
+| 응답 | 어디서 | Gemini 호출 | 과금 | 원장(llm_calls) |
+|---|---|---|---|---|
+| 403 OWNERSHIP·LLM_DISABLED·HALTED 등 authorize 거부, 403/429 예산(BUSY·EXCEEDED·TOO_MANY_INFLIGHT), 409 DUPLICATE | Proxy, Gemini 전 | 없음 | 없음 | 행 없음 |
+| 429 COUNT_TOKENS_RATE · 502 COUNT_TOKENS_FAILED · 503 UNAVAILABLE(DB) · 400 형식 오류 | Proxy, generateContent 전 | countTokens 만(무료) 또는 없음 | 없음 | 행 없음 |
+| Google 이 HTTP 오류로 답함(4xx·5xx 원문, ErrorInfo 없음) | Gemini | 1회 | 없음(공급자 규칙, [가정]) | done, 0 |
+| 200 + usageMetadata | Gemini | 1회 | 있음(실비) | done, 실비 |
+| 200 인데 usage 없음·본문 이상 | Gemini | 1회 | 모름 | failed → 최악값 |
+| **504 UPSTREAM_ERROR** | Proxy(Gemini 응답 못 받음) | 1회(결과 모름) | **모름** | failed → 최악값 · 로그 `billing=unknown` |
+| **502 SIGNER_UPSTREAM** | signer(Proxy 응답 못 받음) | 0회 또는 1회 | **모름** | Proxy 에 닿았으면 그쪽 기록(done 실비 가능), 아니면 행 없음 |
+| Lambda 함수 URL 자체 오류(스로틀 429·런타임 5xx, ErrorInfo 없음) | AWS | 모름 | 모름(관측 0건) | 진행 중이던 행은 pending → 최악값 |
+
+규칙: **결과 불명확은 과금 없음으로 처리하지 않는다.** 원장은 최악값(0012 `greatest(cost, max_usd)`)으로 세므로 작업 상한은 넘지 않는다.
+"내부 이중 정산 방지"(같은 call_id 409, 최악값 정산)와 "공급자 중복 비용 방지"는 다르다 — 1단계는 후자를 막지 못한다(응답 유실 뒤 재시도 = 공급자 과금 2번, `test_response_lost_after_provider_charged_is_duplicate_cost_on_retry`).
+
+### 식별자
+
+| 이름 | 누가 만듦 | 범위 | 1단계 처리 |
+|---|---|---|---|
+| `x-lavcca-call-id` | signer, HTTP 요청마다 | 원장 행 1개 | 기존: DB 중복 409 |
+| `x-lavcca-request-id` (uuid4 소문자) | 엔진, 논리 호출 1건(재시도 내내 같음) | 같은 질문의 시도 묶음 | signer 통과(서명 대상) · Proxy 형식 검사 뒤 `req` 로 로그만. 틀리면 무시(거부 안 함). DB 없음 |
+| `x-lavcca-request-attempt` (1~16) | 엔진 | 논리 호출 안의 시도 번호 | 같음, `try` 로 로그 |
+| 작업 시도(attempt_id) | dispatcher | 작업 1회 실행 | 기존: 재투입마다 새 시도·새 예약 |
+
+### 재시도 중첩 (논리 호출 1건, 결과 불명확이 계속될 때 공급자 요청 최대 수)
+
+| 층 | 지금(main) | 1단계 백엔드만 | + 엔진 변경(이지후) |
+|---|---|---|---|
+| SDK google-genai 1.72 | 0(retry_options 없으면 1번, 확인) | 0 | 0 |
+| 엔진 `_patched` | 같은 모델 4 + (signer 502 는 Proxy 표시 없어) 대체 모델 4 = 8 | SIGNER_UPSTREAM 에 표시 → 대체 모델 안 감: 4 | 결과 불명확 2(모델 고정) |
+| signer · Proxy · 함수 URL | 0 · 0 · 0 | 0 | 0 |
+| 작업 재투입(retry_later, RETRY_LATER_MAX=1) | ×2 | ×1(아래 R-D4) | ×1 |
+| **합계(작업 전체 기준)** | **16** | **4** | **2** |
+
+### 결과 불명확 상한 소진 → 자동 재투입 제외 (PM R-D4 승인 2026-12-18)
+
+| 엔진이 알리는 방법 | 워커 판정 | 상태 | jobs.error 앞머리 | 고객 코드(#143 현행 표) |
+|---|---|---|---|---|
+| 분석이 예외로 끝남 — 예외(또는 `__cause__`·`__context__` 5단계 안)의 메시지에 `lavcca-proxy: UPSTREAM_ERROR`·`lavcca-proxy: SIGNER_UPSTREAM` | `result_unknown(e)` | **failed**(retry_later 아님, 수동 재처리만) | `LLM_RESULT_UNKNOWN:` | SYSTEM_FAILURE |
+| 리포트는 나옴 — `meta.llm_result_unknown`(엔진이 상한 소진 단계를 `{stage, reason, model}` 목록으로, ai 쪽 추가 필요) **그리고** 일시 장애 판정 누락이 있음 | `quality.llm_result_unknown` | 영구 누락 있으면 failed, 아니면 **partial** | `LLM_RESULT_UNKNOWN:` (… SAFE 로 읽지 말 것) | SYSTEM_FAILURE / PARTIAL_JUDGMENT |
+| 예산 소진(`LLM_BUDGET_EXCEEDED`)이 같이 있음 | 예산 우선 | 기존 | `LLM_BUDGET_EXCEEDED:` | 기존 |
+| 그 밖의 일시 장애(429·BUSY·503·Gemini 5xx·SIGTERM 등) | 변경 없음 | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
+
+- DB 상태·스키마 변경 없음(`failed`·`partial` 기존 값). 정산은 기존 task-stopped 그대로(원장 최악값 포함).
+- 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 엔진이 meta 를 내보내야 동작(없으면 지금처럼 retry_later).
+- 전용 고객 코드(예: `LLM_RESULT_UNKNOWN` — "일시적 문제로 분석을 끝내지 못했습니다. 다시 제출하면 비용이 다시 들 수 있습니다")는 **새 고객 계약 → 별도 PM 승인 후보**. 그 전에는 현행 SYSTEM_FAILURE("고객센터 문의")·PARTIAL_JUDGMENT 로 보인다.
+
+### 감시
+
+`lavcca-ops-alarms-dev.yaml`(코드만 — 배포는 PM 승인 뒤, 기존 알람 11개 그대로):
+
+| 알람 | 지표 | 로그 그룹 · 문구 | 조건 |
+|---|---|---|---|
+| `lavcca-llm-proxy-upstream-error` | `LlmUpstreamError` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용 Proxy) · `"UPSTREAM_ERROR"` — 사건당 로그 1줄(`code=UPSTREAM_ERROR`) | 5분 합 > 0 |
+| `lavcca-llm-signer-upstream` | `LlmSignerUpstream` | `/lavcca/dev/sandbox-worker` 의 signer 스트림 · `"signer upstream SIGNER_UPSTREAM"` — LLM 경로만(상태 기록 실패는 `signer upstream db`, 안 셈) | 5분 합 > 0 |
+
+중복 집계: 지표를 나눠 섞이지 않게 함. 한 호출이 두 지표에 다 찍히는 경우는 Proxy 가 Lambda 제한 20초 전에 504 로 답하므로 Lambda 자체가 멈출 때뿐(관측 0).
+비용: 알람 13·지표 6. 증분 = 알람 2 × $0.10 + 지표 2 × (무료 범위 10개 안이면 $0, 넘으면 $0.30) = **월 $0.20~$0.80**. 로그 지표 필터 자체는 무료.
+2단계(request_id DB 기록·gate 의 같은 req 진행 중 429 REQUEST_IN_FLIGHT·응답 재전송) 재검토 기준(**PM R-D2 채택**): 한 주 5건 이상 또는 전체 LLM 호출의 1% 이상, 중대한 비용 사고는 기준과 무관하게 즉시.
+
+### 완료 단계 구분
+
+| 단계 | 상태 |
+|---|---|
+| 백엔드 구현(signer 502 형식·헤더 통과·Proxy 로그·알람 템플릿) | 이 PR |
+| 모의 장애 시험(로컬, SDK→signer→Proxy) | 이 PR |
+| 엔진 변경(결과 불명확 2번·헤더 부착) | ai #32 `ae46d11`(Draft). 통합 시험(#32 래퍼 × 이 PR signer·Proxy) 5종 통과. **남은 엔진 수정**: 결과 불명확 1번 뒤 Gemini 자체 503 이 이어지면 마지막 오류만 보고 대체 모델로 넘어감 → 불명확이 한 번이라도 있었으면 모델 전환 금지. `meta.llm_result_unknown` 내보내기 |
+| Sandbox 검증(이미지 배포 뒤) | 미착수(배포 금지 중) |
+| PM 잔여 위험 수용(응답 유실 시 공급자 중복 1회 가능) | 미결 |
+
+### 중복 비용 완화 ≠ 멱등성 보장 (2026-12-18 PM 지시 8)
+
+| 장치 | 막는 것 | 못 막는 것 |
+|---|---|---|
+| 1단계(이 절): 결과 불명확 최대 2번·모델 고정·재투입 제외·알람 | 같은 질문의 반복 횟수(작업 전체 16 → 2) | 2번째 전송 자체의 공급자 과금(논리 호출당 최대 1회 중복) |
+| 2단계 후보 ①: DB gate — 같은 `request_id` 진행 중이면 429 `REQUEST_IN_FLIGHT` | 동시·중첩 전송 | 결과 불명확 뒤의 재전송(진행 중이 아니라 끝났거나 모름) |
+| 2단계 후보 ②: 응답 저장·재전송 — 같은 `request_id` 의 done 응답이 있으면 Proxy 가 저장본을 돌려줌 | **B: Proxy 는 응답을 받았고 signer·엔진 쪽에서 유실**된 경우의 재과금 | **A: 공급자가 처리했지만 Proxy 도 응답을 못 받은 경우**(UPSTREAM_ERROR) — 저장할 응답이 없다. 공급자 쪽 멱등 키가 없으면 재전송은 새 과금이다 |
+
+판정: **응답 저장·재전송으로도 완전한 멱등성은 보장되지 않는다.** 공급자 측 결과 유실(A)의 중복 비용은 재시도를 하지 않는 것 말고는 0 으로 만들 수 없다(그 대가는 해당 단계 미판정). 공급자 멱등 키 지원 여부는 [미확인]. 따라서 R-4e 의 목표는 "멱등성 보장"이 아니라 "중복 비용 상한·가시화"이며, 잔여 위험 수용은 PM R-D5.
+
+### 승인안(미적용) — C-11 결과 불명확 고객 안내 · C-12 축별 검사 완전성
+
+**C-11** (새 고객 계약, r3.5 4d 표에 한 줄 추가 — PM 승인 전 코드 변경 없음)
+
+| 코드 | category | retryable | 조건(백엔드) | 고객 문구(안) |
+|---|---|---|---|---|
+| `LLM_RESULT_UNKNOWN` | `system_transient_billed` | false(자동 재시도 없음 · 사용자 재제출은 가능) | status failed **and** error 가 `LLM_RESULT_UNKNOWN:` 로 시작 | "AI 분석 서버의 응답을 확인하지 못해 분석을 끝내지 못했습니다. 같은 영상을 다시 제출할 수 있으며, 이 경우 분석이 처음부터 다시 진행됩니다." |
+| (partial 그대로) | `partial` | false | status partial **and** `LLM_RESULT_UNKNOWN:` | 기존 PARTIAL_JUDGMENT 문구 + "일부 항목은 AI 응답을 확인하지 못해 판정하지 않았습니다. 판정되지 않은 항목은 안전으로 보지 마세요." |
+
+- 구현 범위(승인 뒤): #143 `classify_failure` 에 앞머리 분기 1줄 + FAILURE 표 1줄 + 시험. DB·워커 변경 없음(워커 앞머리는 #144 에 이미 있음).
+- 이용권: 신규 차감·환불 규칙 없음(r3.5 미결 그대로). 재제출 시 새 작업 = 새 비용임을 문구로 알림.
+- 대안: 승인 안 하면 지금처럼 SYSTEM_FAILURE("고객센터 문의")·PARTIAL_JUDGMENT 로 보인다(동작은 같고 안내만 덜 정확).
+
+**C-12** (D-S1 C안 — 작업 상태 유지 + 축별 검사 완전성 별도 표현)
+
+- 결과 스키마(엔진, 추가 필드): `natam_risk.completeness = {"A"|"B"|"C": {"complete": bool, "record_only": bool, "incomplete_items": [..], "uncertain_items": [..], "failed": bool}}` — 기존 `natam_risk.axes.<축>.incomplete·incomplete_items·record_only` 에서 계산(새 판정 없음). `evaluation_status`·`final`·jobs.status 계산은 **바꾸지 않음**.
+- 워커(추가 필드): `job_result.quality.axis_completeness` 에 그대로 복사. 상태 분기 변경 없음.
+- 고객 계약 r3.5(안): partial 의 고객 표기를 "최종 등급(A·B) 축 기준 완전 / 기록용(C) 항목 일부 판정 불가"로 나눠 보여 줌. **partial 을 ok 로 바꾸지 않는다.** 판정 불가 항목은 계속 SAFE 금지.
+- 호환성: 백엔드 Lambda 는 결과 JSON 의 risk·axes·quality 를 읽지 않음(코드 검색 확인) → 추가 필드 무해. 옛 엔진 결과에는 필드가 없으니 화면은 "완전성 정보 없음"으로 처리해야 함. 영향 대상은 리포트·화면 소비자뿐.
+- 구현 순서(승인 뒤): 엔진(이지후) 필드 추가 → 워커 복사 → 화면·리포트 표기.

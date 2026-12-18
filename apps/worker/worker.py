@@ -385,10 +385,28 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "tier2_budget_held": budget_n,
         "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_budget_exceeded") or [])
                                        if isinstance(e, dict)}),
+        # R-4e(PM R-D4): 엔진이 결과 불명확 재시도 상한(논리 호출당 2번)을 다 쓴 단계. 엔진이 아직 안 내보내면 빈 목록
+        "llm_result_unknown": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_result_unknown") or [])
+                                      if isinstance(e, dict)}),
     }, retry, fail
 
 
 BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분류·원장 정산 기록이 이것으로 예산 소진을 가른다
+# jobs.error 앞머리 — LLM 호출 결과 불명확(공급자 과금 여부 모름) 재시도 상한 소진(R-4e, PM R-D4 2026-12-18).
+# 자동 재실행(retry_later)하지 않는다: 같은 분석을 다시 돌리면 새 예약으로 또 과금된다. 다른 일시 장애의 재시도는 그대로
+RESULT_UNKNOWN = "LLM_RESULT_UNKNOWN"
+_UNKNOWN_RE = re.compile(r"lavcca-proxy: (UPSTREAM_ERROR|SIGNER_UPSTREAM)\b")
+
+
+def result_unknown(e: BaseException | None) -> bool:
+    """마지막 예외(감싼 원인 포함)가 Proxy 504 UPSTREAM_ERROR·signer 502 SIGNER_UPSTREAM 인가.
+    엔진(ai #32)은 2번째 결과 불명확에서 그 예외를 그대로(또는 TransientAPIError 로 메시지째 감싸) 올린다."""
+    seen = 0
+    while e is not None and seen < 5:
+        if _UNKNOWN_RE.search(str(e)):
+            return True
+        e, seen = e.__cause__ or e.__context__, seen + 1
+    return False
 
 
 # ── 제한 시간·중지 신호 ──────────────────────────────────────────────
@@ -633,6 +651,7 @@ def run_job(args) -> dict:
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
         q = result["quality"]
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
+        unknown_hit = bool(q["llm_result_unknown"]) and bool(retry_reasons or fail_reasons)
         if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
             result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"
         elif budget_hit:
@@ -643,6 +662,11 @@ def run_job(args) -> dict:
             result["status"] = "failed" if fail_reasons else "partial"
             result["error"] = (f"{BUDGET_EXCEEDED}: 분석 예산 한도로 일부 미판정(단계 {what}{held}) — SAFE 로 읽지 말 것"
                                + (". " + ", ".join(fail_reasons + retry_reasons) if fail_reasons or retry_reasons else ""))[:500]
+        elif unknown_hit:
+            # PM R-D4: 결과 불명확 상한 소진 → 다시 돌리지 않는다. 유효한 결과가 있으면 partial, 영구 실패가 있으면 failed
+            result["status"] = "failed" if fail_reasons else "partial"
+            result["error"] = (f"{RESULT_UNKNOWN}: LLM 결과 불명확으로 일부 미판정(단계 {'·'.join(q['llm_result_unknown'])}) — "
+                               "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(fail_reasons + retry_reasons))[:500]
         elif fail_reasons:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
         elif retry_reasons:
@@ -665,8 +689,11 @@ def run_job(args) -> dict:
         result["error"] = f"{type(e).__name__}: {e}"
         if BUDGET_EXCEEDED in str(e):   # 예산 소진이 분석 전체를 멈춤(예: 전사 403) — 재시도하지 않는다
             result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
+        unknown = result_unknown(e) and BUDGET_EXCEEDED not in str(e)
+        if unknown:   # PM R-D4: 결과 불명확 상한 소진은 자동 재실행하지 않는다(failed, 수동 재처리만)
+            result["error"] = f"{RESULT_UNKNOWN}: LLM 결과 불명확(과금 여부 모름) 재시도 상한 소진 — 자동 재실행 안 함. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
-        if is_transient and BUDGET_EXCEEDED not in str(e):
+        if is_transient and BUDGET_EXCEEDED not in str(e) and not unknown:
             result["status"] = "retry_later"
             result["retry_after_sec"] = retry_after
     finally:
