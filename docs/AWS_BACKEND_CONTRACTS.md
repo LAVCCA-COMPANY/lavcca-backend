@@ -260,3 +260,59 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 - 0006 전 워커 이미지·수동 실행은 조건 없이 쓴다 — 배포 순서로만 막는다(DB 트리거로 끝난 상태 변경을 막는 안은 운영 수정까지 막아 넣지 않음).
 - 공개되지 않은 시도 폴더는 지워지지 않는다(수명 주기 규칙 없음 — 비용 작음, 정리 정책은 PM 결정).
 - 실제 ECS 이벤트의 `overrides.containerOverrides[].command` 전달, PostgREST uuid 필터·Content-Range, S3 IAM 은 **실환경 미검증**.
+
+## LLM 호출 결과 불명확·과금 분류 — R-4e 1단계 (2026-12-18, DB 변경 없음)
+
+근거: 이지후 「R-4e 중복과금방지 답변」(12-18), PM 승인(1단계 최소안 개발만). 0016 은 backend #143(AI-04) 용 번호 — R-4e 2단계가 DB 를 바꾸면 그때 남은 번호를 새로 잡는다.
+
+### 오류 코드별 과금 여부 (Sandbox: 엔진 → signer → Proxy → Gemini)
+
+| 응답 | 어디서 | Gemini 호출 | 과금 | 원장(llm_calls) |
+|---|---|---|---|---|
+| 403 OWNERSHIP·LLM_DISABLED·HALTED 등 authorize 거부, 403/429 예산(BUSY·EXCEEDED·TOO_MANY_INFLIGHT), 409 DUPLICATE | Proxy, Gemini 전 | 없음 | 없음 | 행 없음 |
+| 429 COUNT_TOKENS_RATE · 502 COUNT_TOKENS_FAILED · 503 UNAVAILABLE(DB) · 400 형식 오류 | Proxy, generateContent 전 | countTokens 만(무료) 또는 없음 | 없음 | 행 없음 |
+| Google 이 HTTP 오류로 답함(4xx·5xx 원문, ErrorInfo 없음) | Gemini | 1회 | 없음(공급자 규칙, [가정]) | done, 0 |
+| 200 + usageMetadata | Gemini | 1회 | 있음(실비) | done, 실비 |
+| 200 인데 usage 없음·본문 이상 | Gemini | 1회 | 모름 | failed → 최악값 |
+| **504 UPSTREAM_ERROR** | Proxy(Gemini 응답 못 받음) | 1회(결과 모름) | **모름** | failed → 최악값 · 로그 `billing=unknown` |
+| **502 SIGNER_UPSTREAM** | signer(Proxy 응답 못 받음) | 0회 또는 1회 | **모름** | Proxy 에 닿았으면 그쪽 기록(done 실비 가능), 아니면 행 없음 |
+| Lambda 함수 URL 자체 오류(스로틀 429·런타임 5xx, ErrorInfo 없음) | AWS | 모름 | 모름(관측 0건) | 진행 중이던 행은 pending → 최악값 |
+
+규칙: **결과 불명확은 과금 없음으로 처리하지 않는다.** 원장은 최악값(0012 `greatest(cost, max_usd)`)으로 세므로 작업 상한은 넘지 않는다.
+"내부 이중 정산 방지"(같은 call_id 409, 최악값 정산)와 "공급자 중복 비용 방지"는 다르다 — 1단계는 후자를 막지 못한다(응답 유실 뒤 재시도 = 공급자 과금 2번, `test_response_lost_after_provider_charged_is_duplicate_cost_on_retry`).
+
+### 식별자
+
+| 이름 | 누가 만듦 | 범위 | 1단계 처리 |
+|---|---|---|---|
+| `x-lavcca-call-id` | signer, HTTP 요청마다 | 원장 행 1개 | 기존: DB 중복 409 |
+| `x-lavcca-request-id` (uuid4 소문자) | 엔진, 논리 호출 1건(재시도 내내 같음) | 같은 질문의 시도 묶음 | signer 통과(서명 대상) · Proxy 형식 검사 뒤 `req` 로 로그만. 틀리면 무시(거부 안 함). DB 없음 |
+| `x-lavcca-request-attempt` (1~16) | 엔진 | 논리 호출 안의 시도 번호 | 같음, `try` 로 로그 |
+| 작업 시도(attempt_id) | dispatcher | 작업 1회 실행 | 기존: 재투입마다 새 시도·새 예약 |
+
+### 재시도 중첩 (논리 호출 1건, 결과 불명확이 계속될 때 공급자 요청 최대 수)
+
+| 층 | 지금(main) | 1단계 백엔드만 | + 엔진 변경(이지후) |
+|---|---|---|---|
+| SDK google-genai 1.72 | 0(retry_options 없으면 1번, 확인) | 0 | 0 |
+| 엔진 `_patched` | 같은 모델 4 + (signer 502 는 Proxy 표시 없어) 대체 모델 4 = 8 | SIGNER_UPSTREAM 에 표시 → 대체 모델 안 감: 4 | 결과 불명확 2(모델 고정) |
+| signer · Proxy · 함수 URL | 0 · 0 · 0 | 0 | 0 |
+| 작업 재투입(retry_later, RETRY_LATER_MAX=1) | ×2 | ×2 | ×2 |
+| **합계(작업 전체 기준)** | **16** | **8** | **4** |
+
+작업 재투입은 새 예약(작업 상한 별도)이므로 비용 상한은 지켜진다. 결과 불명확으로 끝난 작업만 재투입에서 빼는 안은 4c(retry_later)·4d(MODEL_TRANSIENT 고객 문구) 계약을 바꾸므로 PM 결정 사항으로 남긴다(구현 안 함).
+
+### 감시
+
+`lavcca-ops-alarms-dev.yaml`: 지표 `LlmResultUnknown` = Proxy 로그 `"UPSTREAM_ERROR"` + sandbox-worker 로그 `"signer upstream"`, 알람 `lavcca-llm-result-unknown`(5분 합 > 0). 코드만 — 배포는 PM 승인 뒤.
+2단계(request_id DB 기록·gate 의 같은 req 진행 중 429 REQUEST_IN_FLIGHT·응답 재전송) 재개 기준(안): 한 주 5건 또는 LLM 호출의 1% 이상.
+
+### 완료 단계 구분
+
+| 단계 | 상태 |
+|---|---|
+| 백엔드 구현(signer 502 형식·헤더 통과·Proxy 로그·알람 템플릿) | 이 PR |
+| 모의 장애 시험(로컬, SDK→signer→Proxy) | 이 PR |
+| 엔진 변경(결과 불명확 2번·모델 고정·헤더 부착) 및 연동 | 이지후, 미착수 |
+| Sandbox 검증(이미지 배포 뒤) | 미착수(배포 금지 중) |
+| PM 잔여 위험 수용(응답 유실 시 공급자 중복 1회 가능) | 미결 |

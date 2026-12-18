@@ -27,6 +27,10 @@ HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). �
   countTokens 남용 방지: 먼저 DB authorize(끝난 작업·중단·포화·출력분 최소 비용 > 남은 몫이면 호출 안 함) + 작업당 분당 상한(인스턴스별).
   Google 이 HTTP 오류로 답한 호출은 과금되지 않으므로 0. Proxy 는 Gemini 를 스스로 재시도하지 않는다(중복 비용 방지).
 로그: 작업·call_id·코드·토큰 수·금액만. 본문·키·헤더는 남기지 않는다.
+  R-4e 1단계: 엔진이 보낸 x-lavcca-request-id(uuid, 논리 호출)·x-lavcca-request-attempt(1~16)를 형식 검사 뒤 req·try 로만 남긴다
+  (DB·gate 규칙 없음, 형식이 틀리면 없는 것으로 — 거부하지 않는다). 같은 req 의 call 들을 묶어 중복 시도를 사후 집계하기 위한 것이다.
+과금 분류(엔진 연동): Gemini 에 닿기 전 끝난 거부(authorize·gate·countTokens·DB·소유권)는 과금 없음. Google 이 HTTP 오류로 답한 호출은 0.
+  결과를 모르는 것은 UPSTREAM_ERROR(504, 이 Proxy)와 SIGNER_UPSTREAM(502, signer) 둘뿐 — 과금됐을 수 있다(최악값으로 셈, billing=unknown).
 시크릿: LLM_PROXY_SECRET_ARN(Gemini 키·DB 접속, Proxy 만) · JOB_TOKEN_SECRET_ARN(job_token_key, dispatcher 와 공유 — 발급/검증).
 """
 import base64
@@ -434,6 +438,17 @@ def _risk_calls(headers: dict):
     return int(v) if v.isascii() and v.isdigit() and len(v) <= 2 and 1 <= int(v) <= 24 else None
 
 
+def _request_tags(headers: dict) -> dict:
+    """R-4e 1단계: {"req": uuid, "try": 1~16} 중 형식이 맞는 것만(로그용). 대소문자 변형·범위 밖·누락은 뺀다."""
+    out = {}
+    rid, att = headers.get("x-lavcca-request-id", ""), headers.get("x-lavcca-request-attempt", "")
+    if ATTEMPT_ID_RE.match(rid):
+        out["req"] = rid
+    if att.isascii() and att.isdigit() and len(att) <= 2 and 1 <= int(att) <= 16:
+        out["try"] = int(att)
+    return out
+
+
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
     price = prices().get(model)
     if not price:
@@ -456,6 +471,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     out_reserve = gc["maxOutputTokens"] * float(_env("LLM_OUTPUT_RESERVE_FACTOR", "2"))
 
     staged = stage_budget_enabled()
+    tags = _request_tags(headers)
     stage = _stage(headers)
     risk_calls = _risk_calls(headers)
     if staged:
@@ -506,7 +522,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
 
     # 2) 원자적 통제(0012, 원장 잠금 안): halt·보류·소유권·묶인 예약·동시 4·LLM 상한·call_id 중복
     g, code = _until_budget(ctx, call_id, wait_end, gate_fn)
-    _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in, stage=stage,
+    _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in, stage=stage, **tags,
          **({"scope": g.get("scope")} if isinstance(g, dict) and g.get("scope") else {}))
     if code == "BUSY_RETRY_LATER":
         return _busy(ctx, call_id, g)
@@ -518,7 +534,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     try:
         st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)), key=key)
     except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
-        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__)
+        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__, billing="unknown", **tags)
         st, out = None, _err(504, "UPSTREAM_ERROR")
     if st is not None:
         # 받은 응답은 그대로 돌려준다: 본문·메타데이터가 이상해도 504 로 바꾸면 엔진이 재시도해 과금이 겹친다 → 기록만 failed(최악값)
@@ -536,7 +552,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     try:
         rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
-             over_max=(rec or {}).get("over_max"), **{k: usage[k] for k in ("in", "out") if k in usage})
+             over_max=(rec or {}).get("over_max"), **tags, **{k: usage[k] for k in ("in", "out") if k in usage})
     except (Unavailable, DbRejected) as e:
         _log(job=ctx["job"], call=call_id, record="FAILED", err=str(e)[:80])
     return out
