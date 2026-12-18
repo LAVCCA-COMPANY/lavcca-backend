@@ -297,15 +297,34 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | SDK google-genai 1.72 | 0(retry_options 없으면 1번, 확인) | 0 | 0 |
 | 엔진 `_patched` | 같은 모델 4 + (signer 502 는 Proxy 표시 없어) 대체 모델 4 = 8 | SIGNER_UPSTREAM 에 표시 → 대체 모델 안 감: 4 | 결과 불명확 2(모델 고정) |
 | signer · Proxy · 함수 URL | 0 · 0 · 0 | 0 | 0 |
-| 작업 재투입(retry_later, RETRY_LATER_MAX=1) | ×2 | ×2 | ×2 |
-| **합계(작업 전체 기준)** | **16** | **8** | **4** |
+| 작업 재투입(retry_later, RETRY_LATER_MAX=1) | ×2 | ×1(아래 R-D4) | ×1 |
+| **합계(작업 전체 기준)** | **16** | **4** | **2** |
 
-작업 재투입은 새 예약(작업 상한 별도)이므로 비용 상한은 지켜진다. 결과 불명확으로 끝난 작업만 재투입에서 빼는 안은 4c(retry_later)·4d(MODEL_TRANSIENT 고객 문구) 계약을 바꾸므로 PM 결정 사항으로 남긴다(구현 안 함).
+### 결과 불명확 상한 소진 → 자동 재투입 제외 (PM R-D4 승인 2026-12-18)
+
+| 엔진이 알리는 방법 | 워커 판정 | 상태 | jobs.error 앞머리 | 고객 코드(#143 현행 표) |
+|---|---|---|---|---|
+| 분석이 예외로 끝남 — 예외(또는 `__cause__`·`__context__` 5단계 안)의 메시지에 `lavcca-proxy: UPSTREAM_ERROR`·`lavcca-proxy: SIGNER_UPSTREAM` | `result_unknown(e)` | **failed**(retry_later 아님, 수동 재처리만) | `LLM_RESULT_UNKNOWN:` | SYSTEM_FAILURE |
+| 리포트는 나옴 — `meta.llm_result_unknown`(엔진이 상한 소진 단계를 `{stage, reason, model}` 목록으로, ai 쪽 추가 필요) **그리고** 일시 장애 판정 누락이 있음 | `quality.llm_result_unknown` | 영구 누락 있으면 failed, 아니면 **partial** | `LLM_RESULT_UNKNOWN:` (… SAFE 로 읽지 말 것) | SYSTEM_FAILURE / PARTIAL_JUDGMENT |
+| 예산 소진(`LLM_BUDGET_EXCEEDED`)이 같이 있음 | 예산 우선 | 기존 | `LLM_BUDGET_EXCEEDED:` | 기존 |
+| 그 밖의 일시 장애(429·BUSY·503·Gemini 5xx·SIGTERM 등) | 변경 없음 | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
+
+- DB 상태·스키마 변경 없음(`failed`·`partial` 기존 값). 정산은 기존 task-stopped 그대로(원장 최악값 포함).
+- 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 엔진이 meta 를 내보내야 동작(없으면 지금처럼 retry_later).
+- 전용 고객 코드(예: `LLM_RESULT_UNKNOWN` — "일시적 문제로 분석을 끝내지 못했습니다. 다시 제출하면 비용이 다시 들 수 있습니다")는 **새 고객 계약 → 별도 PM 승인 후보**. 그 전에는 현행 SYSTEM_FAILURE("고객센터 문의")·PARTIAL_JUDGMENT 로 보인다.
 
 ### 감시
 
-`lavcca-ops-alarms-dev.yaml`: 지표 `LlmResultUnknown` = Proxy 로그 `"UPSTREAM_ERROR"` + sandbox-worker 로그 `"signer upstream"`, 알람 `lavcca-llm-result-unknown`(5분 합 > 0). 코드만 — 배포는 PM 승인 뒤.
-2단계(request_id DB 기록·gate 의 같은 req 진행 중 429 REQUEST_IN_FLIGHT·응답 재전송) 재개 기준(안): 한 주 5건 또는 LLM 호출의 1% 이상.
+`lavcca-ops-alarms-dev.yaml`(코드만 — 배포는 PM 승인 뒤, 기존 알람 11개 그대로):
+
+| 알람 | 지표 | 로그 그룹 · 문구 | 조건 |
+|---|---|---|---|
+| `lavcca-llm-proxy-upstream-error` | `LlmUpstreamError` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용 Proxy) · `"UPSTREAM_ERROR"` — 사건당 로그 1줄(`code=UPSTREAM_ERROR`) | 5분 합 > 0 |
+| `lavcca-llm-signer-upstream` | `LlmSignerUpstream` | `/lavcca/dev/sandbox-worker` 의 signer 스트림 · `"signer upstream SIGNER_UPSTREAM"` — LLM 경로만(상태 기록 실패는 `signer upstream db`, 안 셈) | 5분 합 > 0 |
+
+중복 집계: 지표를 나눠 섞이지 않게 함. 한 호출이 두 지표에 다 찍히는 경우는 Proxy 가 Lambda 제한 20초 전에 504 로 답하므로 Lambda 자체가 멈출 때뿐(관측 0).
+비용: 알람 13·지표 6. 증분 = 알람 2 × $0.10 + 지표 2 × (무료 범위 10개 안이면 $0, 넘으면 $0.30) = **월 $0.20~$0.80**. 로그 지표 필터 자체는 무료.
+2단계(request_id DB 기록·gate 의 같은 req 진행 중 429 REQUEST_IN_FLIGHT·응답 재전송) 재검토 기준(**PM R-D2 채택**): 한 주 5건 이상 또는 전체 LLM 호출의 1% 이상, 중대한 비용 사고는 기준과 무관하게 즉시.
 
 ### 완료 단계 구분
 
@@ -313,6 +332,6 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 |---|---|
 | 백엔드 구현(signer 502 형식·헤더 통과·Proxy 로그·알람 템플릿) | 이 PR |
 | 모의 장애 시험(로컬, SDK→signer→Proxy) | 이 PR |
-| 엔진 변경(결과 불명확 2번·모델 고정·헤더 부착) 및 연동 | 이지후, 미착수 |
+| 엔진 변경(결과 불명확 2번·헤더 부착) | ai #32 `ae46d11`(Draft). 통합 시험(#32 래퍼 × 이 PR signer·Proxy) 5종 통과. **남은 엔진 수정**: 결과 불명확 1번 뒤 Gemini 자체 503 이 이어지면 마지막 오류만 보고 대체 모델로 넘어감 → 불명확이 한 번이라도 있었으면 모델 전환 금지. `meta.llm_result_unknown` 내보내기 |
 | Sandbox 검증(이미지 배포 뒤) | 미착수(배포 금지 중) |
 | PM 잔여 위험 수용(응답 유실 시 공급자 중복 1회 가능) | 미결 |

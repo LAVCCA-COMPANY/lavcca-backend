@@ -20,13 +20,24 @@ def test_filter_patterns_match_code_output():
     assert '_log(job=ctx["job"], call=call_id, model=model, gate=code' in PROXY and "FilterPattern: '\"LLM_BUDGET_EXCEEDED\"'" in T
     # R-4e 1단계: 결과 불명확 두 곳 → 지표 하나
     assert 'code="UPSTREAM_ERROR", err=type(e).__name__, billing="unknown"' in PROXY and "FilterPattern: '\"UPSTREAM_ERROR\"'" in T
-    assert 'sys.stderr.write(f"signer upstream {type(e).__name__}\\n")' in SIGNER and "FilterPattern: '\"signer upstream\"'" in T
+    assert 'sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\\n")' in SIGNER and 'kind = "SIGNER_UPSTREAM" if' in SIGNER
+    assert "FilterPattern: '\"signer upstream SIGNER_UPSTREAM\"'" in T
 
 
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 12 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmResultUnknown"}
+    assert len(alarms) == 13 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 12 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 13 and "lavcca-security-alerts" not in T
+
+
+def test_existing_eleven_alarms_preserved():
+    names = re.findall(r"AlarmName: (\S+)", T)
+    old = {"lavcca-dev-jobs-dlq-not-empty", "lavcca-sandbox-jobs-dlq-not-empty", "lavcca-dev-jobs-oldest-message-30m",
+           "lavcca-sandbox-jobs-oldest-message-30m", "lavcca-long-wait", "lavcca-retry-later", "lavcca-budget-denied",
+           "lavcca-gemini-429-burst", "lavcca-dev-dispatcher-errors", "lavcca-sandbox-dispatcher-errors",
+           "lavcca-dev-llm-proxy-errors-or-throttles"}
+    assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream"}
+    assert len(names) == len(set(names)) == 13

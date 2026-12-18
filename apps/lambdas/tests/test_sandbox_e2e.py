@@ -6,6 +6,7 @@ Sandbox LLM 경로 계약 시험(로컬, 네트워크·AWS·DB 없음):
 """
 import http.server
 import json
+import urllib.error
 import sys
 import threading
 from pathlib import Path
@@ -210,7 +211,22 @@ def test_signer_cannot_reach_proxy_gives_signer_upstream(chain, capsys):
     assert e.value.code == 502 and _engine_proxy_reason(e.value) == "SIGNER_UPSTREAM"
     assert "lavcca-proxy: SIGNER_UPSTREAM" in str(e.value)                       # 메시지 판별(감싼 예외)도 된다
     assert not chain["w"].gem.generated()
-    assert "signer upstream" in capsys.readouterr().err
+    assert "signer upstream SIGNER_UPSTREAM" in capsys.readouterr().err        # 알람 LlmSignerUpstream 문구
+
+
+def test_signer_status_write_failure_is_not_counted_as_llm(chain, capsys):
+    """상태 기록(PATCH jobs) 실패는 과금과 무관 → 알람 문구(SIGNER_UPSTREAM)를 쓰지 않는다(중복·오탐 방지)."""
+    import socket
+    import urllib.request
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    sandbox_signer.Handler.cfg = {**sandbox_signer.Handler.cfg, "url": f"http://127.0.0.1:{s.getsockname()[1]}"}
+    s.close()
+    req = urllib.request.Request(chain["signer"] + "/rest/v1/jobs?id=eq.x", data=b"{}", method="PATCH")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    err = capsys.readouterr().err
+    assert e.value.code == 502 and "signer upstream db" in err and "SIGNER_UPSTREAM" not in err
 
 
 def test_response_lost_after_provider_charged_is_duplicate_cost_on_retry(chain, monkeypatch, capsys):

@@ -254,7 +254,7 @@ def test_quality_issues():
               "two_tier": {"adjudicated": [{"adjudication": "unverified"}, {"is_controversy": True}]}}
     summary, retry, fail = worker.quality_issues(report)
     assert summary == {"natam_evaluation_status": "ok", "tier2_unverified": 1, "tier2_transient": 0,
-                       "tier2_budget_held": 0, "llm_budget_exceeded": []}
+                       "tier2_budget_held": 0, "llm_budget_exceeded": [], "llm_result_unknown": []}
     assert retry == [] and fail == ["Tier2 판정 보류 1건"]
 
     report = {"meta": {"natam_evaluation_status": "ok"},
@@ -324,7 +324,7 @@ def test_run_ok(tmp_path, monkeypatch):
     code, res = _run(tmp_path, monkeypatch)
     assert (code, res["status"]) == (0, "ok")
     assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0,
-                                 "tier2_budget_held": 0, "llm_budget_exceeded": []}
+                                 "tier2_budget_held": 0, "llm_budget_exceeded": [], "llm_result_unknown": []}
     assert res["status_write_errors"] is None                     # 기록 꺼짐
 
 
@@ -604,3 +604,90 @@ def test_budget_text_in_transient_wrapper_is_not_retried(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
     assert (code, res["status"]) == (1, "failed") and "retry_after_sec" not in res
+
+
+# ── R-4e(PM R-D4 2026-12-18): 결과 불명확 재시도 상한 소진은 자동 재실행하지 않는다. 다른 일시 장애는 그대로 ─────
+@pytest.mark.parametrize("msg", [
+    "Gemini 전사 일시 장애: 504 DEADLINE_EXCEEDED. {'error': {'message': 'lavcca-proxy: UPSTREAM_ERROR'}}",
+    "Gemini 전사 일시 장애: 502 UNAVAILABLE lavcca-proxy: SIGNER_UPSTREAM",
+])
+def test_result_unknown_exhausted_is_failed_not_retry_later(tmp_path, monkeypatch, msg):
+    def analyze(out):
+        raise TransientAPIError(msg, None)
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and "retry_after_sec" not in res
+    assert res["error"].startswith("LLM_RESULT_UNKNOWN: ") and "자동 재실행 안 함" in res["error"]
+
+
+def test_result_unknown_found_in_wrapped_cause(tmp_path, monkeypatch):
+    class APIError(Exception):
+        pass
+
+    def analyze(out):
+        try:
+            raise APIError("504 DEADLINE_EXCEEDED lavcca-proxy: UPSTREAM_ERROR")
+        except APIError as e:
+            raise TransientAPIError("Gemini 전사 일시 장애", 5.0) from e
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: ")
+
+
+@pytest.mark.parametrize("msg", ["Gemini 전사 일시 장애: 429 RESOURCE_EXHAUSTED lavcca-proxy: LLM_BUDGET_BUSY",
+                                 "Gemini 전사 일시 장애: 503 UNAVAILABLE overloaded",
+                                 "Gemini 전사 일시 장애: 503 lavcca-proxy: UNAVAILABLE",
+                                 "Gemini 전사 일시 장애: UPSTREAM_ERROR 단어만 있고 Proxy 표시 없음"])
+def test_other_transient_errors_keep_retry_later(tmp_path, monkeypatch, msg):
+    def analyze(out):
+        raise TransientAPIError(msg, 30.0)
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"], res["retry_after_sec"]) == (75, "retry_later", 30.0)
+
+
+def test_budget_wins_over_result_unknown(tmp_path, monkeypatch):
+    def analyze(out):
+        raise TransientAPIError("lavcca-proxy: UPSTREAM_ERROR → lavcca-proxy: LLM_BUDGET_EXCEEDED", 30.0)
+    _fake_engine(monkeypatch, analyze)
+    res = _run(tmp_path, monkeypatch)[1]
+    assert res["status"] == "failed" and res["error"].startswith("LLM_BUDGET_EXCEEDED: ")
+
+
+UNK = [{"stage": "risk", "reason": "UPSTREAM_ERROR", "model": "gemini-3.8-flash"}]
+
+
+def test_meta_result_unknown_with_transient_gap_is_partial_not_retry(tmp_path, monkeypatch):
+    def analyze(out):
+        rep, p = _partial_report(out, True, ["B"])
+        rep["meta"]["llm_result_unknown"] = UNK
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "partial") and "retry_after_sec" not in res
+    assert res["error"].startswith("LLM_RESULT_UNKNOWN: ") and "단계 risk" in res["error"] and "SAFE" in res["error"]
+    assert res["quality"]["llm_result_unknown"] == ["risk"]
+
+
+def test_meta_result_unknown_with_all_required_failed_is_failed(tmp_path, monkeypatch):
+    def analyze(out):
+        rep, p = _report(out, natam="failed", natam_transient=True)
+        rep["meta"]["llm_result_unknown"] = UNK
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    assert _run(tmp_path, monkeypatch)[1]["status"] in ("partial", "failed")
+
+
+def test_meta_result_unknown_without_gap_keeps_status(tmp_path, monkeypatch):
+    """결과 불명확이 있었어도 판정 누락이 없으면(뒤 시도에서 성공 등) 상태를 바꾸지 않는다."""
+    def analyze(out):
+        rep, p = _report(out)
+        rep["meta"]["llm_result_unknown"] = UNK
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "ok"
+
+
+def test_engine_without_unknown_meta_keeps_retry_later(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 옛 엔진 호환

@@ -91,7 +91,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
                                     creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
-            sys.stderr.write(f"signer upstream {type(e).__name__}\n")
+            # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
+            kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1beta/") else "db"
+            sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\n")
             code, h, data = 502, {"content-type": "application/json"}, UPSTREAM_502
         self._reply(code, h, data)
 
