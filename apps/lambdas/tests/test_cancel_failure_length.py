@@ -112,6 +112,32 @@ def test_failure_classes(status, error, code, retry):
     assert (f["code"], f["retryable"]) == (code, retry) and f["message"] and f["category"] == api.FAILURE[code][0]
 
 
+# ── C-11·C-12(PM 2026-12-18) ─────────────────────────────────────────
+@pytest.mark.parametrize("status,error,code,retry", [
+    ("failed", "LLM_RESULT_UNKNOWN: LLM 결과 불명확(과금 여부 모름) 재시도 상한 소진 — 자동 재실행 안 함. RuntimeError: x",
+     "LLM_RESULT_UNKNOWN", False),
+    ("partial", "LLM_RESULT_UNKNOWN: LLM 결과 불명확으로 일부 미판정(단계 natam) — 자동 재실행 안 함, SAFE 로 읽지 말 것",
+     "PARTIAL_JUDGMENT", False),
+    ("partial", "PARTIAL_RECORD_ONLY: 기록용 항목 일부 판정 불가(C01) — 최종 등급 축은 완전, 판정 불가 항목은 SAFE 로 읽지 말 것",
+     "PARTIAL_RECORD_ONLY", False),
+    ("partial", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 natam) — SAFE 로 읽지 말 것", "LLM_BUDGET_EXCEEDED", False),
+    ("failed", "RuntimeError: lavcca-proxy: UPSTREAM_ERROR", "SYSTEM_FAILURE", False),   # 앞머리 없으면 기존 분류 그대로
+    ("retry_later", "Gemini 일시 장애로 판정 누락: a", "MODEL_TRANSIENT", True),
+])
+def test_c11_c12_classes(status, error, code, retry):
+    f = api.classify_failure(status, error)
+    assert (f["code"], f["retryable"], f["category"]) == (code, retry, api.FAILURE[code][0])
+    unknown_partial = status == "partial" and error.startswith("LLM_RESULT_UNKNOWN")
+    assert ("AI 응답을 확인하지 못해" in f["message"]) is unknown_partial
+    assert status != "partial" or "안전으로 보지 마세요" in f["message"]
+
+
+def test_c11_c12_never_change_status_or_retry():
+    # 분류는 읽기 전용 — 새 코드는 모두 자동 재시도 대상이 아니고 partial 은 partial 분류로만 간다
+    assert api.FAILURE["PARTIAL_RECORD_ONLY"][0] == api.FAILURE["PARTIAL_JUDGMENT"][0] == "partial"
+    assert api.FAILURE["LLM_RESULT_UNKNOWN"][1] is False and api.FAILURE["PARTIAL_RECORD_ONLY"][1] is False
+
+
 def test_success_and_in_progress_have_no_failure():
     assert [api.classify_failure(s, None) for s in ("ok", "uploading", "queued", "running")] == [None] * 4
 

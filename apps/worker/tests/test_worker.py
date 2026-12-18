@@ -322,6 +322,8 @@ def _run(tmp_path, monkeypatch, *extra):
 def test_run_ok(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
     code, res = _run(tmp_path, monkeypatch)
+    assert res["quality"].pop("axis_completeness") == {}   # C-12: 축 정보 없는 결과(별도 줄 — #144 의 같은 단언 변경과 겹치지 않게)
+
     assert (code, res["status"]) == (0, "ok")
     assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0,
                                  "tier2_budget_held": 0, "llm_budget_exceeded": []}
@@ -423,6 +425,52 @@ def test_run_partial_evaluation_is_not_plain_ok(tmp_path, monkeypatch, failed_ax
     assert (code, res["status"]) == (0, "partial")       # 리포트는 내려받을 수 있지만 ok 는 아님
     assert "일부 미검사" in res["error"]
     assert res["quality"]["natam_evaluation_status"] == "partial"
+
+
+# ── C-12(PM 2026-12-18): 축별 검사 완전성 — 상태는 그대로, 기록 전용 축만 빈 경우 표기만 나눈다 ──
+def _axes_report(out, axes, failed_axes=(), where="risk_scoring"):
+    p = out / "report_x.json"
+    p.write_text("{}")
+    return {"meta": {"natam_evaluation_status": "partial", "natam_transient": False, "natam_failed_axes": list(failed_axes)},
+            where: {"axes": axes}, "two_tier": {"adjudicated": []}}, str(p)
+
+
+_A = {"level": "SAFE", "incomplete": False, "incomplete_items": [], "record_only": False}
+_C_GAP = {"level": "ALERT", "incomplete": True, "incomplete_items": ["C01"], "record_only": True}   # B2(346fef1c) 모양
+
+
+@pytest.mark.parametrize("where", ["risk_scoring", "natam_risk"])
+def test_record_only_gap_is_partial_with_record_only_code(tmp_path, monkeypatch, where):
+    _fake_engine(monkeypatch, lambda out: _axes_report(out, {"A": _A, "B": _A, "C": _C_GAP}, where=where))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "partial")                       # ok 로 바꾸지 않는다
+    assert res["error"].startswith("PARTIAL_RECORD_ONLY: ") and "C01" in res["error"] and "SAFE 로 읽지 말 것" in res["error"]
+    assert res["quality"]["axis_completeness"] == {
+        "A": {"complete": True, "record_only": False, "incomplete_items": []},
+        "B": {"complete": True, "record_only": False, "incomplete_items": []},
+        "C": {"complete": False, "record_only": True, "incomplete_items": ["C01"]}}
+
+
+@pytest.mark.parametrize("axes,failed", [
+    ({"A": dict(_A, incomplete=True, incomplete_items=["A03"]), "C": _C_GAP}, ()),   # 최종 등급 축도 빔
+    ({"A": _A, "C": _C_GAP}, ("C",)),                                                 # 축 판정 실패
+    ({}, ()),                                                                         # 옛 엔진: 축 정보 없음
+])
+def test_other_partials_keep_old_text(tmp_path, monkeypatch, axes, failed):
+    _fake_engine(monkeypatch, lambda out: _axes_report(out, axes, failed))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "partial") and res["error"].startswith("NATAM 일부 미검사")
+
+
+def test_complete_axes_stay_ok_and_record_completeness(tmp_path, monkeypatch):
+    def rep(out):
+        r, p = _axes_report(out, {"A": _A, "C": dict(_C_GAP, incomplete=False, incomplete_items=[])})
+        r["meta"]["natam_evaluation_status"] = "ok"
+        return r, p
+    _fake_engine(monkeypatch, rep)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"], res.get("error")) == (0, "ok", None)
+    assert all(v["complete"] for v in res["quality"]["axis_completeness"].values())
 
 
 def test_run_failed_on_other_error(tmp_path, monkeypatch):

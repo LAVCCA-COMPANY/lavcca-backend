@@ -336,8 +336,15 @@ FAILURE = {
                                              "보지 마세요. 자동으로 다시 실행하지 않습니다."),
     "SYSTEM_FAILURE": ("system_permanent", False, "분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요."),
     "PARTIAL_JUDGMENT": ("partial", False, "일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요."),
+    # C-12(PM 2026-12-18): 상태는 partial 그대로, 최종 등급 축이 완전한 경우만 표기를 나눈다
+    "PARTIAL_RECORD_ONLY": ("partial", False, "최종 등급 항목은 모두 판정했습니다. 기록용 항목 일부는 판정하지 못했습니다. "
+                                              "판정되지 않은 항목은 안전으로 보지 마세요."),
+    # C-11(PM 2026-12-18): 결과 불명확(과금 여부 모름) 재시도 상한 소진 — 자동 재실행 없음, 사용자 재제출은 새 분석
+    "LLM_RESULT_UNKNOWN": ("system_transient_billed", False, "AI 분석 서버의 응답을 확인하지 못해 분석을 끝내지 못했습니다. "
+                                                             "같은 영상을 다시 제출할 수 있으며, 이 경우 분석이 처음부터 다시 진행됩니다."),
     "CANCELED": ("canceled", False, "취소한 작업입니다."),
 }
+_PARTIAL_UNKNOWN_NOTE = " 일부 항목은 AI 응답을 확인하지 못해 판정하지 않았습니다."
 _INFRA_MARKS = ("워커 시작 실패", "태스크 중지", "태스크 없음", "디스패치 중단", "재투입 실패", "대기열", "S3 업로드 실패",
                 "SIGTERM", "실행 시간 초과")
 
@@ -348,6 +355,10 @@ def classify_failure(status: str, error: str | None) -> dict | None:
         code = "CANCELED"
     elif status in ("partial", "failed") and e.startswith("LLM_BUDGET_EXCEEDED"):   # 워커가 붙이는 앞머리
         code = "LLM_BUDGET_EXCEEDED"
+    elif status == "failed" and e.startswith("LLM_RESULT_UNKNOWN"):   # 워커 앞머리(#144)
+        code = "LLM_RESULT_UNKNOWN"
+    elif status == "partial" and e.startswith("PARTIAL_RECORD_ONLY"):
+        code = "PARTIAL_RECORD_ONLY"
     elif status == "partial":
         code = "PARTIAL_JUDGMENT"
     elif status == "retry_later":
@@ -370,6 +381,8 @@ def classify_failure(status: str, error: str | None) -> dict | None:
     else:
         return None
     category, retryable, message = FAILURE[code]
+    if code == "PARTIAL_JUDGMENT" and e.startswith("LLM_RESULT_UNKNOWN"):
+        message += _PARTIAL_UNKNOWN_NOTE
     return {"code": code, "category": category, "retryable": retryable, "message": message}
 
 
