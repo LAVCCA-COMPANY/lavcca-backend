@@ -48,14 +48,23 @@ RUN pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.py
 
 COPY requirements.txt ./requirements.txt
 COPY copyright_detector/requirements.txt ./copyright_detector/requirements.txt
-RUN pip install -r requirements.txt -r copyright_detector/requirements.txt
+# AI-07 7b-S: triton(약 1 GB)은 openai-whisper 가 linux x86_64 에서 끌어오지만 CUDA 커널(whisper 단어 시각 계산) 전용 —
+#   CPU 이미지에서는 쓰이지 않는다(whisper 는 triton 이 없으면 그 경로를 건너뜀). 설치와 같은 단계에서 지워야 층에 남지 않는다
+RUN pip install -r requirements.txt -r copyright_detector/requirements.txt \
+ && pip uninstall -y triton && ! python -c "import triton" 2>/dev/null
 
 RUN useradd --create-home app && chown app /app
 USER app
 
 # 실행 중 내려받던 모델을 빌드 때 받아 둔다(EasyOCR 한/영, 저작권 CLIP)
+# AI-07 7b-S: CLIP 저장소 기본 리비전은 pytorch_model.bin 만 있고, transformers 가 변환 PR 리비전의 model.safetensors(약 0.6 GB)를
+#   따로 받아 둘이 겹쳤다(use_safetensors=False 여도 받아짐). 실행 중(HF_HUB_OFFLINE)에는 .bin 만 쓰므로 같은 단계에서 safetensors
+#   링크와 실제 파일을 지우고(층에 남지 않음) 오프라인 로드로 확인한다
 RUN python -c "import easyocr; easyocr.Reader(['ko', 'en'], gpu=False, verbose=False)" \
- && python -c "from transformers import CLIPModel, CLIPProcessor; m = 'openai/clip-vit-base-patch32'; CLIPModel.from_pretrained(m); CLIPProcessor.from_pretrained(m)"
+ && python -c "from transformers import CLIPModel, CLIPProcessor; m = 'openai/clip-vit-base-patch32'; CLIPModel.from_pretrained(m); CLIPProcessor.from_pretrained(m)" \
+ && for f in $(find /home/app/.cache/huggingface -name 'model.safetensors'); do rm -f "$(readlink -f "$f")" "$f"; done \
+ && ! find /home/app/.cache/huggingface -name 'model.safetensors' | grep -q . \
+ && HF_HUB_OFFLINE=1 python -c "from transformers import CLIPModel, CLIPProcessor; m = 'openai/clip-vit-base-patch32'; CLIPModel.from_pretrained(m); CLIPProcessor.from_pretrained(m)"
 # 위에서 받은 모델만 쓴다: 실행 중 huggingface.co 확인 요청을 끈다(네트워크가 느리거나 막히면 CLIP 로드가 수 분 지연).
 #   이미지에 없는 Hugging Face 모델을 새로 쓰면 실행 시 바로 실패한다 → 위 RUN 에 추가할 것.
 ENV HF_HUB_OFFLINE=1
