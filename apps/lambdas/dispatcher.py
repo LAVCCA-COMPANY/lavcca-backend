@@ -613,9 +613,12 @@ def redrive(event=None, context=None):
     - 한 번에 REDRIVE_BATCH_MAX(5)건, 작업별 태스크 실행 횟수(bind) < REDRIVE_MAX_RUNS(기본 2)일 때만 → 비용 반복 상한
     - failed → queued 조건부 1회(동시 호출·다른 처리와 겹쳐도 한 번), 이전 오류는 error 에 남긴다(이력)
     - 새 실행은 dispatcher prepare_run 이 새 예약(예산 한도·중단·보류 재확인, 작업당 예약 5개 상한) — 예산을 넘으면 실행 안 함
-    - submitted_at 을 지금으로(6시간 대기 한도를 새로 센다). DLQ 메시지는 지우지 않는다(원인 기록 — 관리자가 확인 후 비움)"""
+    - submitted_at 을 지금으로(6시간 대기 한도를 새로 센다). DLQ 메시지는 지우지 않는다(원인 기록 — 관리자가 확인 후 비움)
+    - R-D4(PM 2026-12-18): error 가 LLM_RESULT_UNKNOWN 인 작업(공급자 과금 여부 모름)은 "allow_unknown_result": true 를
+      따로 주어야만 재처리한다 — 재처리는 분석 전체를 새로 과금한다"""
     event = event or {}
     ids, approval, dry = event.get("job_ids") or [], str(event.get("approval") or "").strip(), event.get("dry_run", True) is not False
+    allow_unknown = event.get("allow_unknown_result") is True
     if not isinstance(ids, list) or not 0 < len(ids) <= REDRIVE_BATCH_MAX or not all(isinstance(j, str) and JOB_ID_RE.match(j) for j in ids):
         raise ValueError(f"job_ids: 1~{REDRIVE_BATCH_MAX}개의 작업 id")
     if not dry and not approval:
@@ -630,6 +633,8 @@ def redrive(event=None, context=None):
             verdict = "skip: failed 아님" if job else "skip: 없음(또는 다른 lane)"
         elif runs >= max_runs:
             verdict = f"skip: 실행 {runs}회(상한 {max_runs})"
+        elif str(job.get("error") or "").startswith("LLM_RESULT_UNKNOWN") and not allow_unknown:
+            verdict = "skip: 결과 불명확(과금 여부 모름) — 재처리는 새 과금, allow_unknown_result 필요"
         elif dry:
             verdict = "would_requeue"
         else:

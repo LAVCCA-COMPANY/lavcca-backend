@@ -143,6 +143,8 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.
 사용자 취소(0016 뒤): API 가 uploading·queued·retry_later·running → canceled(이전 상태 조건부, 본인 작업만). reconcile 이 최근(RUNNING_MAX_SEC 안) 취소된 작업의 살아 있는 태스크를 StopTask(사유 `lavcca: 사용자 취소`), task_stopped 가 실제 실행분을 정산하고 canceled 는 그대로 둔다. 워커는 최종 기록이 0행이면 같은 시도의 canceled 행에 `llm_cost_usd` 만 남긴다(결과 비공개).
 관리자 재처리(`dispatcher.redrive`, 배포 형태는 PM 승인 후): failed → queued, 승인 기록 필수·기본 dry run·5건·작업당 실행 2회 미만, 이전 오류는 error 에 보존, submitted_at 새로, 새 실행은 새 예약(예산 경로 그대로). DLQ 메시지는 지우지 않는다.
+
+배포 형태(2026-12-18 PR, 배포는 PM 승인 후): Lambda `lavcca-dev-redrive`(핸들러 `dispatcher.redrive`) — 트리거·리소스 정책 없음(`lambda:InvokeFunction` 권한 있는 관리자만 직접 호출), 역할 `LavccaRedriveLambdaRole` = 작업 큐 SendMessage·Supabase 비밀 읽기·자기 로그만(ECS·S3 없음), 감사 로그 90일, 예약 동시 실행 없음(계정 할당량 보존). **R-D4**: error 가 `LLM_RESULT_UNKNOWN` 인 작업은 `"allow_unknown_result": true`(불리언)를 함께 줘야만 재처리 — 재처리는 분석 전체를 새로 과금한다.
 `retry_later` 재투입: reconcile 이 위 조건으로 1회(기본). **`RETRY_LATER_SINCE`(스택 파라미터 `RetryLaterSince`, 배포 시각) 뒤에 제출된 작업만** — 비면 꺼짐, 배포 전 작업은 재실행하지 않는다. 넘으면 retry_later 로 남고 알람(lavcca-retry-later)으로 사람이 본다.
 
 ## 6. S3 업로드 경로·소유권·접근

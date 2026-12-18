@@ -123,6 +123,9 @@ Resources:
   ReconcilerLogGroup:
     Type: AWS::Logs::LogGroup
     Properties: { LogGroupName: /aws/lambda/lavcca-dev-reconciler, RetentionInDays: 14 }
+  RedriveLogGroup:                  # 감사 기록(redrive 결과 JSON) — 다른 함수보다 오래 보관
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/lavcca-dev-redrive, RetentionInDays: 90 }
   ApiAccessLogGroup:
     Type: AWS::Logs::LogGroup
     Properties: { LogGroupName: /aws/apigateway/lavcca-dev-api, RetentionInDays: 14 }
@@ -306,6 +309,32 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub "${ReconcilerLogGroup.Arn}"
 
+  RedriveRole:                      # 관리자 재처리(dispatcher.redrive): 조건부 failed→queued + 큐 전송만. ECS·S3 없음
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LavccaRedriveLambdaRole
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: lavcca-redrive
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Requeue
+                Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt JobsQueue.Arn
+              - Sid: SupabaseKeys
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref LambdaSecret
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${RedriveLogGroup.Arn}"
+
   # ── functions ──
   ApiFunction:
     Type: AWS::Lambda::Function
@@ -447,6 +476,25 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt ReconcileSchedule.Arn
+
+  # 관리자 재처리 — 트리거·리소스 정책 없음: lambda:InvokeFunction 권한이 있는 관리자만 직접 부른다(dry_run 기본, 승인 기록 필수)
+  RedriveFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: RedriveLogGroup
+    Properties:
+      FunctionName: lavcca-dev-redrive
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: dispatcher.redrive
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Role: !GetAtt RedriveRole.Arn
+      MemorySize: 128
+      Timeout: 30
+      Environment:
+        Variables:
+          QUEUE_URL: !Ref JobsQueue
+          REDRIVE_MAX_RUNS: "2"
+          SUPABASE_SECRET_ARN: !Ref LambdaSecret
 
   # ── HTTP API (no CORS until the web domain is decided; auth is the Supabase token checked in api.py) ──
   HttpApi:

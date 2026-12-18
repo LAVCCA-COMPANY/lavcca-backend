@@ -5,6 +5,8 @@ import struct
 import sys
 from pathlib import Path
 
+import re
+
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -232,6 +234,33 @@ def test_redrive_never_touches_other_states_or_lanes(world):
     out = dispatcher.redrive({"job_ids": ["o", "r", "c", "s"], "dry_run": False, "approval": "PM-x"})
     assert all(j["verdict"].startswith("skip") for j in out["jobs"]) and world.sqs.msgs == []
     assert [world.db.jobs[j]["status"] for j in ("o", "r", "c", "s")] == ["ok", "running", "canceled", "failed"]
+
+
+# ── R-D4(PM 2026-12-18): 결과 불명확 실패는 따로 허용해야만 재처리 ──────────────
+def test_redrive_skips_result_unknown_unless_explicitly_allowed(world):
+    _failed_after_dlq(world)
+    world.db.jobs["d1"]["error"] = "LLM_RESULT_UNKNOWN: LLM 결과 불명확(과금 여부 모름) 재시도 상한 소진 — 자동 재실행 안 함. x"
+    world.sqs.msgs.clear()
+    for ev in ({}, {"dry_run": False, "approval": "PM-x"}, {"dry_run": False, "approval": "PM-x", "allow_unknown_result": "true"}):
+        out = dispatcher.redrive(dict({"job_ids": ["d1"]}, **ev))
+        assert out["jobs"][0]["verdict"].startswith("skip: 결과 불명확") and world.db.jobs["d1"]["status"] == "failed"
+    assert world.sqs.msgs == []                                             # 문자열 "true" 는 허용 아님(불리언 true 만)
+    out = dispatcher.redrive({"job_ids": ["d1"], "allow_unknown_result": True})
+    assert out["jobs"][0]["verdict"] == "would_requeue" and world.db.jobs["d1"]["status"] == "failed"   # dry_run 기본
+    out = dispatcher.redrive({"job_ids": ["d1"], "dry_run": False, "approval": "PM-y", "allow_unknown_result": True})
+    assert out["jobs"][0]["verdict"] == "requeued" and world.db.jobs["d1"]["status"] == "queued"
+
+
+def test_redrive_lambda_is_admin_invoke_only_with_minimal_role():
+    t = (Path(__file__).resolve().parents[3] / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    block = lambda name: re.search(rf"\n  {name}:[^\n]*\n([\s\S]*?)(?=\n  [A-Za-z]+:\n|\n  # )", t).group(1)   # noqa: E731
+    fn, role = block("RedriveFunction"), block("RedriveRole")
+    assert "Handler: dispatcher.redrive" in fn and "Role: !GetAtt RedriveRole.Arn" in fn
+    assert "!GetAtt RedriveFunction.Arn" not in t and "FunctionName: !Ref RedriveFunction" not in t   # 트리거·호출 허용 없음
+    assert "ReservedConcurrentExecutions" not in fn                     # 계정 동시 실행 할당량을 더 묶지 않는다
+    assert sorted(a.strip() for a in re.findall(r"Action: \[?([a-z:A-Z, ]+)\]?", role)) == sorted(
+        ["sts:AssumeRole", "sqs:SendMessage", "secretsmanager:GetSecretValue", "logs:CreateLogStream, logs:PutLogEvents"])
+    assert re.findall(r"^\s{10}([A-Z_]+):", fn.split("Variables:")[1], re.M) == ["QUEUE_URL", "REDRIVE_MAX_RUNS", "SUPABASE_SECRET_ARN"]
 
 
 def test_submit_length_limits_match_worker_limits():

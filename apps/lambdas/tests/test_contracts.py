@@ -436,4 +436,4 @@ def test_api_stack_roles_least_privilege():
 def test_api_stack_has_no_plaintext_supabase_keys():
     t = API_TPL.read_text(encoding="utf-8")
     assert not re.search(r"SUPABASE_(URL|SERVICE_ROLE_KEY|ANON_KEY)\s*:", t)
-    assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 4
+    assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 5   # api·dispatcher·task-stopped·reconciler·redrive
