@@ -324,6 +324,10 @@ def cancel_job(job, job_id, owner: dict):
 FAILURE = {
     "INVALID_INPUT": ("user_input", False, "영상을 읽을 수 없습니다. 다른 파일로 다시 올려 주세요."),
     "VIDEO_TOO_LONG": ("user_input", False, "영상이 지원 길이를 넘습니다. 잘라서 다시 올려 주세요."),
+    # C-1(PM 2026-12-18): 엔진(ai #27)이 음성 기반 분석을 할 수 없는 입력 — 시스템 장애·고객센터 안내와 구분, 자동 재실행 없음
+    "NO_SPEECH": ("unanalyzable_input", False, "영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 "
+                                               "다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다."),
+    "NO_AUDIO": ("unanalyzable_input", False, "영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다."),
     "INFRA_TRANSIENT": ("infra_transient", True, "일시적인 서버 문제로 분석하지 못했습니다. 잠시 후 다시 시도해 주세요."),
     "MODEL_TRANSIENT": ("model_transient", True, "AI 모델이 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."),
     "BUDGET": ("budget", False, "분석 예산이 부족해 실행하지 않았습니다. 관리자에게 문의해 주세요."),
@@ -353,6 +357,10 @@ def classify_failure(status: str, error: str | None) -> dict | None:
             code = "VIDEO_TOO_LONG"
         elif e.startswith("VIDEO_UNREADABLE"):
             code = "INVALID_INPUT"
+        elif e.startswith("NoSpeechError"):   # 워커 형식 "<예외 이름>: <내용>"
+            code = "NO_SPEECH"
+        elif e.startswith("NoAudioError"):
+            code = "NO_AUDIO"
         elif e.startswith(("BUDGET_", "HALTED")):
             code = "BUDGET"
         elif any(m in e for m in _INFRA_MARKS):

@@ -73,6 +73,8 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|---|---|---|
 | `INVALID_INPUT` | user_input | 아니오 | failed + `VIDEO_UNREADABLE:` | 영상을 읽을 수 없습니다. 다른 파일로 다시 올려 주세요. |
 | `VIDEO_TOO_LONG` | user_input | 아니오 | failed + `VIDEO_TOO_LONG:`(워커) — 제출 단계는 HTTP 400 같은 코드 | 영상이 지원 길이를 넘습니다. 잘라서 다시 올려 주세요. |
+| `NO_SPEECH` | unanalyzable_input | 아니오 | failed + `NoSpeechError:`(엔진 ai #27: 전사 0구간) — C-1 PM 승인 2026-12-18 | 영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다. |
+| `NO_AUDIO` | unanalyzable_input | 아니오 | failed + `NoAudioError:`(엔진 ai #27: 오디오 트랙 없음, LLM 호출 전) — C-1 | 영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다. |
 | `INFRA_TRANSIENT` | infra_transient | 예 | retry_later(모델 외) 또는 failed + 워커 시작 실패·태스크 중지·태스크 없음·재투입 실패·대기열·S3 업로드 실패·실행 시간 초과 | 일시적인 서버 문제로 분석하지 못했습니다. 잠시 후 다시 시도해 주세요. |
 | `MODEL_TRANSIENT` | model_transient | 예 | retry_later + Gemini·429 | AI 모델이 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요. |
 | `BUDGET` | budget | 아니오 | failed + `BUDGET_*`·`HALTED`(실행 전 거부). 제출 단계는 HTTP 402·423·503 | 분석 예산이 부족해 실행하지 않았습니다. 관리자에게 문의해 주세요. |
@@ -80,6 +82,8 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `SYSTEM_FAILURE` | system_permanent | 아니오 | 그 밖의 failed(모르는 문구 포함 — 안전한 쪽) | 분석 중 오류가 발생했습니다. 고객센터로 문의해 주세요. |
 | `PARTIAL_JUDGMENT` | partial | 아니오 | partial | 일부 항목을 판정하지 못했습니다. 판정되지 않은 항목은 안전으로 보지 마세요. |
 | `CANCELED` | canceled | 아니오 | canceled(0016) | 취소한 작업입니다. |
+
+NO_SPEECH·NO_AUDIO: 리포트를 만들지 않음(미검사를 SAFE 로 표시하지 않음). 정산은 다른 종료와 같음(Fargate 실측 + 그때까지의 LLM + Vision 고정, 내부 원장). 이용권 차감·환불은 새로 정하지 않음 — 아래 r3.5 미결 항목 그대로.
 
 r3.5 에서 정할 것: 고객 결과 JSON 의 위치(`failure` 객체), D6 `LEGACY_RESULT` 와 분석 전 실패(R35-2), 이용권 차감·환불(취소·인프라 실패).
 

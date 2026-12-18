@@ -92,6 +92,9 @@ def test_canceled_running_task_is_stopped_and_settled(world, monkeypatch):
     ("failed", "태스크 중지(exit=137): Essential container exited", "INFRA_TRANSIENT", True),
     ("failed", "대기열에서 처리되지 않음(시간 초과)", "INFRA_TRANSIENT", True),
     ("failed", "S3 업로드 실패: EndpointConnectionError: x", "INFRA_TRANSIENT", True),
+    ("failed", "NoSpeechError: 말소리를 찾지 못함(전사 0구간) — 분석할 발화 없음", "NO_SPEECH", False),   # ai #27 → 워커 형식
+    ("failed", "NoAudioError: 오디오 트랙 없음 — 소리가 없는 영상은 분석할 수 없음", "NO_AUDIO", False),
+    ("failed", "RuntimeError: Gemini 전사 실패(서비스 측 API 크레딧·결제 문제, 고객 영상 문제 아님): 402", "SYSTEM_FAILURE", False),
     ("failed", "판정 누락: risk", "SYSTEM_FAILURE", False),
     ("failed", None, "SYSTEM_FAILURE", False),
     ("retry_later", "Gemini 일시 장애로 판정 누락: a", "MODEL_TRANSIENT", True),
