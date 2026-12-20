@@ -597,6 +597,10 @@ def _route(event):
         return _err(503, "AUTH_UNAVAILABLE", "로그인 확인을 잠시 할 수 없습니다.")
     if not user:
         return _err(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+    # 초대·베타 승인 사용자만(P0-02). app_metadata 는 service_role 만 쓰는 칸 — 사용자가 고치는 user_metadata 는 보지 않는다.
+    # /auth/v1/user 가 요청마다 DB 의 현재 값을 주므로 회수는 다음 호출부터 바로 적용된다. 문구는 PD-04 승인 대상
+    if (user.get("app_metadata") or {}).get("lavcca_beta") is not True:
+        return _err(403, "BETA_NOT_ALLOWED", "베타 이용 승인이 필요합니다.")
 
     if method == "POST" and path == "/jobs":
         body = _json_body(event)

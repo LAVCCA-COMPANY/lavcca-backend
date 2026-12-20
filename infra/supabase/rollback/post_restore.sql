@@ -4,9 +4,13 @@
 --   덤프의 GRANT/REVOKE 는 그것을 걷지 않으므로 anon/authenticated 가 테이블 전체 권한·특권 함수 EXECUTE 를 다시 얻는다
 --   (격리 테스트 run_isolated.sh 6단계에서 재현: 0001_jobs_verify 의 권한 검사 실패, anon 이 jobs 를 읽음).
 --   또 이벤트 트리거는 클러스터 객체라 `pg_dump -n public` 에 없다 → RLS 자동 활성화가 조용히 사라진다.
--- 내용: 0001·0002·0003·0004·0005·0009·0010·0011 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
+-- 내용: 0001·0002·0003·0004·0005·0009·0010·0011·0017 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
 --   (데이터·테이블 구조 변경 없음). 몇 번 실행해도 결과가 같다. postgres 로 실행(SQL Editor).
--- 다음: tests/0001_jobs_verify.sql 8/8, tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
+-- 다음: tests/0001_jobs_verify.sql 8/8(0017 상태면 + tests/0017_verify.sql 전부 ok), tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
+
+-- 0017 상태였는지 먼저 기록한다: 아래 0001 의 revoke all 이 열 단위 권한까지 걷는다
+select set_config('lavcca.m0017', (exists (select 1 from pg_attribute a cross join aclexplode(a.attacl) x
+  where a.attrelid = 'public.jobs'::regclass and x.grantee = 'authenticated'::regrole))::text, false);
 
 -- 0001 + 0002: 기존 5개 테이블
 revoke all on table public.jobs, public.job_steps, public.feedback, public.copyright_matches, public.labels
@@ -15,6 +19,18 @@ revoke all on sequence public.job_steps_id_seq, public.feedback_id_seq, public.c
   public.labels_id_seq from public, anon, authenticated;
 grant select on table public.jobs, public.copyright_matches, public.feedback to authenticated;
 grant insert (job_id, target, target_ref, verdict, comment) on table public.feedback to authenticated;
+-- 0017: 복원 전이 0017 상태였으면 고객 직접 조회를 허용 열로 다시 줄인다(마이그레이션과 같은 열)
+do $$
+begin
+  if current_setting('lavcca.m0017') = 'true' then
+    revoke select on table public.jobs, public.copyright_matches from authenticated;
+    grant select (id, status, input_name, include_copyright, created_at, submitted_at, started_at, finished_at)
+      on table public.jobs to authenticated;
+    if exists (select 1 from pg_attribute where attrelid = 'public.jobs'::regclass and attname = 'risk_genre' and not attisdropped) then
+      grant select (risk_genre) on table public.jobs to authenticated;
+    end if;
+  end if;
+end $$;
 grant select, insert, update, delete
   on table public.jobs, public.job_steps, public.feedback, public.copyright_matches, public.labels
   to service_role;

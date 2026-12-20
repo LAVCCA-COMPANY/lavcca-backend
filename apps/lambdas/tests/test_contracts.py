@@ -24,7 +24,7 @@ SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
 ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG"},
-               401: {"UNAUTHENTICATED"}, 403: {"SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 403 은 내부 API(§1-1)만
+               401: {"UNAUTHENTICATED"}, 403: {"BETA_NOT_ALLOWED", "SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 고객 403 은 베타 미승인(P0-02)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
                409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "NOT_CANCELABLE", "STATE_CHANGED"}, 429: {"DAILY_LIMIT"},
                500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE", "HALTED", "BUDGET_UNAVAILABLE"},
@@ -58,7 +58,7 @@ class Boom:
         self.exc = exc
 
     def get_user(self, token):
-        return {"id": "u-1"}
+        return {"id": "u-1", "app_metadata": {"lavcca_beta": True}}
 
     def __getattr__(self, name):
         def fail(*a, **k):

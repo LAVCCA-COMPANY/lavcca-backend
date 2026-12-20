@@ -1,6 +1,10 @@
 -- 0001_jobs_verify.sql — 적용 후 카탈로그 점검. 읽기 전용(SELECT 만)이라 MCP read_only 상태에서도 실행 가능.
 -- 모든 행의 ok 가 true 여야 한다. false 면 detail 이 실제 값.
 with t(name) as (values ('jobs'), ('job_steps'), ('feedback'), ('copyright_matches'), ('labels')),
+m17 as (            -- 0017 적용 상태(authenticated 의 jobs 열 단위 권한) — 고객 조회 권한 검사는 0017_verify 가 본다
+  select exists (select 1 from pg_attribute a cross join aclexplode(a.attacl) x
+                 where a.attrelid = 'public.jobs'::regclass and x.grantee = 'authenticated'::regrole) v
+),
 cls as (
   select c.oid, c.relname, c.relrowsecurity, c.relacl
   from pg_class c join t on t.name = c.relname
@@ -17,7 +21,7 @@ col_privs as (        -- 컬럼 단위 권한
                     order by att.attname) v
   from cls c join pg_attribute att on att.attrelid = c.oid and att.attacl is not null
   cross join aclexplode(att.attacl) a
-  where a.grantee in ('anon'::regrole, 'authenticated'::regrole)
+  where a.grantee in ('anon'::regrole, 'authenticated'::regrole) and c.relname <> 'jobs'   -- jobs 열 권한은 0017_verify
 ),
 seq_privs as (
   select count(*) n
@@ -47,8 +51,9 @@ select 'policies: 정확히 4개', (select v from pol) =
        'feedback:feedback_select_own:SELECT:authenticated,'
        'jobs:jobs_select_own:SELECT:authenticated', (select v from pol)
 union all
-select 'anon/authenticated 테이블 권한: SELECT 3개만', (select v from client_privs) =
-       'authenticated:copyright_matches:SELECT,authenticated:feedback:SELECT,authenticated:jobs:SELECT',
+select 'anon/authenticated 테이블 권한: SELECT 3개만(0017 상태면 feedback 1개)', (select v from client_privs) =
+       case when (select v from m17) then 'authenticated:feedback:SELECT'
+            else 'authenticated:copyright_matches:SELECT,authenticated:feedback:SELECT,authenticated:jobs:SELECT' end,
        (select v from client_privs)
 union all
 select 'authenticated feedback INSERT 컬럼 5개만', (select v from col_privs) =

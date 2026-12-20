@@ -23,6 +23,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 400 | `UPLOAD_MISSING` · `UPLOAD_MISMATCH` | 업로드 없음 / 크기·Content-Type 이 요청과 다름 | 다시 업로드 |
 | 400 | `VIDEO_TOO_LONG` | 제출: 업로드된 MP4·MOV·M4A 의 실제 길이(mvhd)가 lane 상한(공용 `MAX_VIDEO_SEC` 1800, Sandbox `SANDBOX_MAX_VIDEO_SEC` 900)+1초 초과(4g). 예약·큐 전이라 비용 0, 상태는 uploading 그대로. 다른 형식·읽기 실패는 막지 않고 워커가 엔진 전에 다시 잰다 | 잘라서 새 작업 |
 | 401 | `UNAUTHENTICATED` | 토큰 없음·만료·위조 | 재로그인 |
+| 403 | `BETA_NOT_ALLOWED` | 로그인은 됐지만 베타 승인 사용자가 아님 — Supabase Auth `app_metadata.lavcca_beta` 가 `true`(불리언)가 아님(P0-02, 2026-12-20 PM A4·R7). `app_metadata` 는 service_role 만 쓴다(부여·회수 PM). 요청마다 현재 값을 읽어 회수가 다음 호출부터 적용. 모든 고객 경로(`/internal/*` 제외), 경로 판정 전 | PM 승인 후 |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업 **또는 남의 작업**(존재를 알리지 않음) / 없는 경로 | 아니오 |
 | 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음 | 상태 확인 후 |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
