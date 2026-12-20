@@ -42,6 +42,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 import json
 import os
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 
@@ -115,7 +116,9 @@ def _err(status, code, message):
 
 def safe_file_name(name: str) -> str | None:
     """경로·제어문자를 지운 파일명(한글 유지). 확장자가 영상/오디오가 아니면 None."""
-    name = re.sub(r"[\x00-\x1f\x7f/\\]", "", str(name or "")).strip().lstrip(".")
+    # NFC: macOS 는 한글 파일명을 NFD(자모 분해)로 보낸다 — ECS RunTask 가 NFC 아닌 command override 를 거부(INCIDENT 10-21).
+    # 키·input_name·presigned POST 가 모두 이 이름에서 나오므로 여기 한 곳에서 맞춘다
+    name = re.sub(r"[\x00-\x1f\x7f/\\]", "", unicodedata.normalize("NFC", str(name or ""))).strip().lstrip(".")
     stem, ext = os.path.splitext(name)
     if ext.lower() not in VIDEO_EXTS or not stem:
         return None

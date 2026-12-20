@@ -577,3 +577,66 @@ def test_dispatch_uses_row_genre_over_stale_message(env):
     dispatcher.dispatch(_sqs_event({**MSG, "genre": "G01"}))
     assert "--genre" not in ecs2.runs[0]["overrides"]["containerOverrides"][0]["command"]
 
+
+def test_safe_file_name_nfc():
+    """INCIDENT 10-21: macOS NFD 한글 → NFC(ECS command override 는 NFC 만 받는다). 경로·제어문자 방지는 그대로."""
+    import unicodedata
+    nfc = "문신하고 인기 많아진 찐따.mp4"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert nfd != nfc and len(nfd) == 35
+    for raw in (nfd, nfc):
+        out = api.safe_file_name(raw)
+        assert out == nfc and unicodedata.is_normalized("NFC", out)
+    assert api.safe_file_name("clip_01 final (v2) #A&B!.MOV") == "clip_01 final (v2) #A&B!.mov"
+    assert api.safe_file_name("plain.mp4") == "plain.mp4"
+    assert api.safe_file_name(unicodedata.normalize("NFD", "../../가/나\x00.mp4")) == "가나.mp4"
+    assert api.safe_file_name(unicodedata.normalize("NFD", "./.숨김.mp4")) == "숨김.mp4"
+    assert api.safe_file_name(unicodedata.normalize("NFD", "한글.exe")) is None
+
+
+class NfcECS(FakeECS):
+    """실제 ECS 처럼 NFC 아닌 command override 를 거부(INCIDENT 10-21 의 InvalidParameterException 재현)."""
+    def run_task(self, **kw):
+        import unicodedata
+        for c in kw["overrides"]["containerOverrides"]:
+            if not all(unicodedata.is_normalized("NFC", a) for a in c.get("command") or []):
+                self.runs.append(kw)
+                e = Exception("Override argument must be normalized according to Unicode Normalization Form C")
+                e.response = {"ResponseMetadata": {"HTTPStatusCode": 400}}
+                raise e
+        return super().run_task(**kw)
+
+
+@pytest.mark.parametrize("raw", ["문신하고 인기 많아진 찐따.mp4", "clip 01 (final)#&.mp4", "plain.mp4"])
+def test_nfd_name_presign_key_db_worker_args_agree(env, raw):
+    """macOS NFD·NFC 한글·영문·공백/특수문자: presigned POST 키 = DB input_key = input_name 파일명 = 워커 --input, 전부 NFC, RunTask 통과."""
+    import unicodedata
+    sb, s3 = FakeSupa(), FakeS3()
+    api._clients = {"supa": sb, "s3": s3}
+    for name in {unicodedata.normalize("NFD", raw), raw}:
+        r = api.handler(_ev("POST", "/jobs", {"file_name": name, "size_bytes": 1000}))
+        assert r["statusCode"] == 201
+        body = json.loads(r["body"])
+        _, row = sb.inserted[-1]
+        key = body["upload"]["fields"]["key"]
+        assert key == row["input_key"] == f"uploads/{body['job_id']}/{row['input_name']}"
+        assert unicodedata.is_normalized("NFC", key) and row["input_name"] == unicodedata.normalize("NFC", raw)
+        jid = body["job_id"]
+        ecs, q = NfcECS(), _queued(jid)
+        dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": q}
+        msg = {"v": 1, "job_id": jid, "input_key": row["input_key"], "include_copyright": False}
+        assert dispatcher.dispatch(_sqs_event(msg)) == {"batchItemFailures": []}
+        cmd = ecs.runs[0]["overrides"]["containerOverrides"][0]["command"]
+        assert cmd[cmd.index("--input") + 1] == f"s3://up/{key}"
+
+
+def test_nfd_key_rejected_last_receive_failed_with_finished_at(env):
+    """핫픽스 전 상태(NFD 키 그대로)는 ECS 가 거부 — 마지막 수신에서 failed + finished_at(217c6c2), 태스크 0."""
+    import unicodedata
+    key = "uploads/j1/" + unicodedata.normalize("NFD", "문신.mp4")
+    ecs, sb = NfcECS(), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    out = dispatcher.dispatch(_sqs_event({"v": 1, "job_id": "j1", "input_key": key, "include_copyright": False}, receives=3))
+    assert out == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
+    j = sb.jobs["j1"]
+    assert j["status"] == "failed" and j["error"].startswith("워커 시작 실패") and j["finished_at"]
