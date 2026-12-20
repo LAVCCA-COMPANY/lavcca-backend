@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -129,7 +130,7 @@ def multipart(fields: dict, path: str):
 def upload(session, path, include_copyright=True, api=None, opener=_open):
     if not os.path.isfile(path):
         raise CliError(f"파일 없음: {path}")
-    job = _ok(*call(session, "POST", "/internal/v1/jobs", {"file_name": os.path.basename(path), "size_bytes": os.path.getsize(path),
+    job = _ok(*call(session, "POST", "/internal/v1/jobs", {"file_name": unicodedata.normalize("NFC", os.path.basename(path)), "size_bytes": os.path.getsize(path),
                                                           "include_copyright": include_copyright}, api=api, opener=opener), 201)
     body, ctype, size = multipart(job["upload"]["fields"], path)
     req = urllib.request.Request(job["upload"]["url"], data=body, method="POST",
