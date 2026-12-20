@@ -178,7 +178,7 @@ def _function_env(name):
 
 
 @pytest.mark.parametrize("function,handler", [("DispatcherFunction", "dispatch"), ("ReconcilerFunction", "reconcile"),
-                                              ("TaskStoppedFunction", "task_stopped")])
+                                              ("TaskStoppedFunction", "task_stopped"), ("RedriveFunction", "redrive")])
 def test_template_env_is_enough_for_each_handler(world, monkeypatch, function, handler):
     import os
     names = _function_env(function)
@@ -188,7 +188,7 @@ def test_template_env_is_enough_for_each_handler(world, monkeypatch, function, h
             monkeypatch.delenv(k)
     for k in names:
         monkeypatch.setenv(k, {"MAX_RUNNING": "2", "MAX_RECEIVES": "3", "SUBNETS": "s1", "TASK_DEFINITION": "lavcca-worker",
-                               "CLAIM_GRACE_SEC": "600", "RUNNING_MAX_SEC": "7200", "QUEUED_MAX_SEC": "21600"}.get(k, "x"))
+                               "CLAIM_GRACE_SEC": "600", "REDRIVE_MAX_RUNS": "2", "RUNNING_MAX_SEC": "7200", "QUEUED_MAX_SEC": "21600"}.get(k, "x"))
     world.submit("j1")
     if handler == "dispatch":
         assert world.poll() == {"batchItemFailures": []} and world.ecs.started == 1
@@ -199,6 +199,11 @@ def test_template_env_is_enough_for_each_handler(world, monkeypatch, function, h
                               "r2": dict(world.db.jobs["j1"], id="r2", status="running", started_at=ago(8000))})  # 시간 초과
         world.ecs.run_task(startedBy="job-r2", overrides={"containerOverrides": [{"command": ["--job-id", "r2"]}]})
         assert dispatcher.reconcile() == {"requeued": ["r1"], "failed": ["j1"], "stopped": ["r2"], "retried": []}
+    elif handler == "redrive":     # 템플릿 환경변수만으로 실제 재처리(조건부 갱신 + 큐 전송)까지
+        world.db.jobs["j1"].update(status="failed", error="워커 시작 실패: X")
+        world.sqs.msgs.clear()
+        out = dispatcher.redrive({"job_ids": ["j1"], "dry_run": False, "approval": "PM-x"})
+        assert out["jobs"][0]["verdict"] == "requeued" and len(world.sqs.msgs) == 1
     else:
         world.db.jobs["j1"].update(status="running", attempt_id="0b7f2a3e-1111-4c1a-9d2e-00000000000a")
         assert dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "overrides": {"containerOverrides": [
