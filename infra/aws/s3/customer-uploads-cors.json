@@ -1,0 +1,11 @@
+{
+  "CORSRules": [
+    {
+      "ID": "web-presigned-post-upload",
+      "AllowedOrigins": ["http://localhost:5173"],
+      "AllowedMethods": ["POST"],
+      "AllowedHeaders": ["content-type"],
+      "MaxAgeSeconds": 600
+    }
+  ]
+}

@@ -248,8 +248,16 @@ Supabase MCP 는 `read_only=true` 로 둔다. 다음 마이그레이션도 새 �
 ## T6. 웹 연결 (Manus)
 
 웹이 할 일: Supabase 로그인 → `POST /jobs` → 받은 `upload.url`/`upload.fields` 로 multipart POST 업로드
-→ `POST /jobs/{id}/submit` → Supabase `jobs` 구독/폴링 → `GET /jobs/{id}/files`.
-업로드 버킷 CORS 에 웹 도메인의 `POST` 허용 필요.
+→ `POST /jobs/{id}/submit` → `GET /jobs/{id}` 폴링 → `GET /jobs/{id}/result`(P0-03, 2026-12-20). 고객 파일 다운로드(`/files`)는 비어 있다(PM A2).
+고객 경로는 `app_metadata.lavcca_beta=true` 사용자만(P0-02, 부여·회수는 PM — service_role).
+
+CORS(P0-04, **파일만 — 적용은 별도 PM 승인**):
+- API: 스택 파라미터 `CorsAllowOrigins`(기본 빈 값 = CORS 없음). dev 웹은 `http://localhost:5173` 한 개. 와일드카드·자격 증명 허용 금지
+  (템플릿 `AllowedPattern`·테스트가 막는다). 적용은 change set(파라미터만 바뀜) 검토 후.
+- 업로드 버킷: `infra/aws/s3/customer-uploads-cors.json`(origin `http://localhost:5173`, `POST` 만).
+  적용(승인 후): `aws s3api put-bucket-cors --bucket lavcca-dev-customer-uploads --cors-configuration file://infra/aws/s3/customer-uploads-cors.json`.
+  먼저 `aws s3api get-bucket-cors` 로 현재 값을 백업(없으면 NoSuchCORSConfiguration). 되돌리기: 백업 값으로 put 또는 `delete-bucket-cors`.
+- 운영 도메인은 확정 후 두 곳 모두에 추가(별도 승인).
 
 ## Gemini 장애 대응 순서 (워커)
 

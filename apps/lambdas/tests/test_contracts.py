@@ -407,7 +407,10 @@ def test_api_stack_handlers_exist_and_no_cors():
     for handler in re.findall(r"Handler:\s*(\S+)", t):
         mod, fn = handler.split(".")
         assert callable(getattr({"api": api, "dispatcher": dispatcher}[mod], fn)), handler
-    assert "Cors" not in t                                               # 웹 도메인 확정 전 CORS 없음
+    cors = t[t.index("CorsConfiguration:"):t.index("\n  ApiIntegration:")]   # P0-04: 파라미터가 비면(기본) CORS 없음
+    assert "!If\n        - HasCors" in cors and "- !Ref AWS::NoValue" in cors and t.count("CorsConfiguration") == 1
+    assert "AllowCredentials: false" in cors and "*" not in cors and "AllowMethods: [GET, POST]" in cors
+    assert "AllowHeaders: [authorization, content-type]" in cors
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
                       "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2). GET /jobs 목록 없음
@@ -438,3 +441,15 @@ def test_api_stack_has_no_plaintext_supabase_keys():
     t = API_TPL.read_text(encoding="utf-8")
     assert not re.search(r"SUPABASE_(URL|SERVICE_ROLE_KEY|ANON_KEY)\s*:", t)
     assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 5   # api·dispatcher·task-stopped·reconciler·redrive
+
+
+def test_cors_origin_pattern_and_s3_cors_file():
+    """P0-04: 정확한 origin 만(와일드카드·경로·자격 증명 없음). S3 는 presigned POST 업로드만."""
+    tpl = API_TPL.read_text(encoding="utf-8")
+    pat = re.search(r'CorsAllowOrigins:.*?AllowedPattern: "(.*?)"', tpl, re.S).group(1).replace("\\\\", "\\")
+    ok = ["", "http://localhost:5173", "https://app.lavcca.com", "http://localhost:5173,https://app.lavcca.com"]
+    bad = ["*", "https://*.lavcca.com", "http://localhost:5173/", "https://a.com/path", "null", "http://localhost:5173, https://b.com"]
+    assert all(re.match(pat, o) for o in ok) and not any(re.match(pat, o) for o in bad)
+    rules = json.loads((ROOT / "infra/aws/s3/customer-uploads-cors.json").read_text(encoding="utf-8"))["CORSRules"]
+    assert len(rules) == 1 and rules[0]["AllowedMethods"] == ["POST"] and rules[0]["AllowedOrigins"] == ["http://localhost:5173"]
+    assert all("*" not in v for r in rules for k in ("AllowedOrigins", "AllowedHeaders") for v in r[k])
