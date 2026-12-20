@@ -28,9 +28,9 @@ def _internal(folder, version):
 OBJS = {f"ai-output/j1/attempts/{OLD}/report.pdf": 11, f"ai-output/j1/attempts/{OLD}/report.md": 12,   # 밀려난 시도(늦은 업로드)
         f"ai-output/j1/attempts/{NEW}/report.pdf": 21, f"ai-output/j1/attempts/{NEW}/report.md": 22,
         "ai-output/j1/report.pdf": 31, "ai-output/j1/report.md": 32,                                     # 예전 구조
-        **_internal(f"ai-output/j1/attempts/{OLD}/", "risk-labels/v2.3.97"),
-        **_internal(f"ai-output/j1/attempts/{NEW}/", "risk-labels/v2.3.98"),
-        **_internal("ai-output/j1/", "risk-labels/v2.3.99")}
+        **_internal(f"ai-output/j1/attempts/{OLD}/", "risk-labels/v2.3.6"),
+        **_internal(f"ai-output/j1/attempts/{NEW}/", "risk-labels/v2.3.7"),
+        **_internal("ai-output/j1/", "risk-labels/v2.3.8")}
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ def _status(report_prefix):
 
 def test_published_attempt_only():
     code, body = _result(f"s3://lake/ai-output/j1/attempts/{NEW}/")
-    assert code == 200 and body["engine"]["risk_model"] == "risk-labels/v2.3.98"   # 이전 시도·예전 폴더가 아님
+    assert code == 200 and body["engine"]["risk_model"] == "risk-labels/v2.3.7"   # 이전 시도·예전 폴더가 아님
     assert _result(f"s3://lake/ai-output/j1/attempts/{NEW}/", route="files")[1]["files"] == []
 
 
@@ -60,7 +60,7 @@ def test_published_attempt_only():
 def test_legacy_layout_still_downloads(prefix):
     """0006·시도별 경로 전에 끝난 작업(report_prefix 가 예전 폴더 또는 없음)."""
     code, body = _result(prefix)
-    assert code == 200 and body["engine"]["risk_model"] == "risk-labels/v2.3.99"
+    assert code == 200 and body["engine"]["risk_model"] == "risk-labels/v2.3.8"
 
 
 @pytest.mark.parametrize("prefix", [

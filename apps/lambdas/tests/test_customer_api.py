@@ -67,6 +67,22 @@ def test_job_object_partial_never_shown_complete():
     assert body["display_status"] == "done_partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
 
 
+def test_job_object_survives_unreadable_internal_files():
+    """리뷰 I3: 원본이 없거나 깨져도 상태 조회는 된다(risk_model null). 결과는 500."""
+    api._clients = {"supa": FakeSupa(jobs={"j1": {"id": "j1", "user_id": "u-1", "status": "ok", "include_copyright": True,
+                                                  "report_prefix": None}}),
+                    "s3": FakeS3({"ai-output/j1/_internal/report.json": b"{broken"})}
+    r = api.handler(_ev("GET", "/jobs/j1"))
+    body = json.loads(r["body"])
+    assert r["statusCode"] == 200 and body["display_status"] == "done" and body["risk_model"] is None
+    assert api.handler(_ev("GET", "/jobs/j1/result"))["statusCode"] == 500
+
+
+def test_job_object_ok_but_customer_partial_is_not_done():
+    body = _call("ok", "partial_b_failed")[1]
+    assert body["status"] == "ok" and body["display_status"] == "done_partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
+
+
 def test_job_object_out_of_contract_status_is_500():
     code, body = _call("canceled")
     assert code == 500 and body["code"] == "INTERNAL"

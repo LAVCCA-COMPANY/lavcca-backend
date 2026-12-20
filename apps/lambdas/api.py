@@ -443,18 +443,22 @@ def job_status(user, job_id):
     st = job["status"]
     if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태 — 추정해 보이지 않는다(PM 결정 전)
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
-    error, model = customer_result.job_error(st, job.get("error")), None
+    error, model, display = customer_result.job_error(st, job.get("error")), None, DISPLAY_STATUS[st]
     if st in ("ok", "partial"):
-        report, jr = _load_internal(job)
-        model = customer_result.risk_model(report)
-        try:
-            error = customer_result.build(job, report, jr)["error"]
-        except (customer_result.LegacyResult, customer_result.ConversionError) as e:
+        _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
+        try:   # 원본을 못 읽거나 변환 못 해도 상태는 보여 준다(결과는 /result 가 500)
+            report, jr = _load_internal(job)
+            model = customer_result.risk_model(report)
+            out = customer_result.build(job, report, jr)
+            error = out["error"]
+            if out["status"] == "partial":   # 워커 ok 인데 고객 결과 partial 이면 완료로 보이지 않는다
+                display = "done_partial"
+        except Exception as e:
             print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")
         if st == "partial" and error is None:   # R2: 워커 partial ↔ 계약 §3-4 ok(C축만 미완료 등). 미완료를 완료로 보이지 않는다
             print(f"R2 상태 불일치: {job_id} 작업 partial, 고객 결과 ok")
             error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
-    return _resp(200, {"job_id": job["id"], "status": st, "display_status": DISPLAY_STATUS[st],
+    return _resp(200, {"job_id": job["id"], "status": st, "display_status": display,
                        "input_name": job.get("input_name"), "source_id": None,
                        "include_copyright": job["include_copyright"],
                        **{k: job.get(k) for k in ("created_at", "submitted_at", "started_at", "finished_at")},

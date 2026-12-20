@@ -17,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal
 SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 2)   # D6
+MAX_VERSION = (2, 3, 8)   # 검증한 최신 엔진(ai ae0711e). 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
 VERSION_RE = re.compile(r"risk-labels/v(\d+)\.(\d+)\.(\d+)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
 
@@ -106,6 +107,8 @@ def _check_version(report) -> str:
     m = VERSION_RE.match(v) if v else None
     if not m or tuple(int(x) for x in m.groups()) < MIN_VERSION:   # 문자열 비교 금지, 형식이 다르면 미만
         raise LegacyResult()
+    if tuple(int(x) for x in m.groups()) > MAX_VERSION:
+        raise ConversionError(f"검증 안 된 엔진 버전 {v}")
     return v
 
 
@@ -195,6 +198,8 @@ def _item_status(code, v, copyright_status) -> tuple:
         raise ConversionError(f"{code}: hold_count 형식")
     if v.get("level") == "UNKNOWN" and hold > 0:
         return "pending_review", "pending_review"
+    if v.get("level") not in LEVELS:   # 검사했다면서 등급이 없음 — SAFE·완전 분석으로 추정하지 않는다
+        raise ConversionError(f"{code}: CHECKED 인데 등급 {v.get('level')!r}")
     if code == "B03" and why == "copyright_detector":
         if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
             raise ConversionError("B03: copyright_detector 인데 저작권 status 가 ok 아님")
@@ -214,7 +219,8 @@ def _hits(job_id, scoring) -> list:
         if not isinstance(label, str) or item not in ITEMS or not _num(h.get("score")) or not 0 <= h["score"] <= 100:
             raise ConversionError("히트 형식(label·item·score)")
         start, end, loc = h.get("start_sec"), h.get("end_sec"), h.get("location")
-        if loc not in (None, "title", "description") or not all(x is None or _num(x) for x in (start, end)):
+        if (loc not in (None, "title", "description") or not all(x is None or _num(x) for x in (start, end))
+                or (loc is not None and (start is not None or end is not None))):   # D9: 제목·설명 히트는 시간 없음
             raise ConversionError(f"{label}: 히트 위치 형식")
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
@@ -279,8 +285,8 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         raise ConversionError("입력 형식")
     version = _check_version(report)
     scoring = report["risk_scoring"]
-    if scoring.get("evaluation_status") == "failed":
-        raise ConversionError("엔진 판정 전체 실패인데 작업이 ok·partial")
+    if scoring.get("evaluation_status") not in ("ok", "partial"):
+        raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
     if scoring.get("transcript_gaps"):   # R4(v2.3.8): 전사 못 한 구간 — 계약 규칙 없음, 완전 분석으로 내보내지 않는다
         raise ConversionError("transcript_gaps 있음(계약 r3.4 규칙 없음)")
     eng = scoring.get("items")

@@ -344,6 +344,12 @@ def test_axis_with_nothing_checked_is_not_safe():
     lambda r, j: r["copyright"]["summary"].update(overall_risk_level="HIGH"),   # B03 등급 ≠ 저작권 등급(D12)
     lambda r, j: j.update(copyright_requested=False),     # 요청 여부 불일치
     lambda r, j: r["risk_scoring"].update(evaluation_status="failed"),
+    lambda r, j: r["risk_scoring"].update(evaluation_status="weird"),
+    # 리뷰 B1: 검사했다면서 등급이 없거나 이상함 → SAFE 로 추정 금지
+    lambda r, j: r["risk_scoring"]["items"].update(A01=_item(level="UNKNOWN")),
+    lambda r, j: r["risk_scoring"]["items"].update(A01=_item(level=None)),
+    lambda r, j: r["risk_scoring"]["items"].update(A01=_item(level="CRITICAL")),
+    lambda r, j: r["risk_scoring"]["hits"].append(_hit("A01L01", "A01", 30.0, "CARE", 5.0, None, loc="title")),   # D9
 ])
 def test_out_of_contract_input_is_conversion_error(mutate):
     rep, jr = _engine()
@@ -361,8 +367,12 @@ def test_d6_legacy(version):
 
 
 def test_d6_numeric_compare_and_missing_scoring():
-    rep, jr = _engine(version="risk-labels/v2.3.10")   # 문자열 비교면 "2.3.10" < "2.3.2"
-    assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == "risk-labels/v2.3.10"
+    rep, jr = _engine(version="risk-labels/v2.3.8")
+    assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == "risk-labels/v2.3.8"
+    for newer in ("risk-labels/v2.3.10", "risk-labels/v2.4.0", "risk-labels/v9.0.0"):   # 문자열 비교면 "2.3.10" < "2.3.8"
+        rep, jr = _engine(version=newer)
+        with pytest.raises(cr.ConversionError):   # 검증 안 된 새 엔진은 새 신호를 놓칠 수 있다(리뷰 I1)
+            cr.build(_job("j1"), rep, jr)
     with pytest.raises(cr.LegacyResult):
         cr.build(_job("j1"), {"meta": {}}, {})          # risk_scoring 없는 옛 엔진
 
