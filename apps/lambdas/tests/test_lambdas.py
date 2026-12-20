@@ -91,6 +91,12 @@ class FakeS3:
     def generate_presigned_url(self, op, Params, ExpiresIn):
         return f"https://signed/{Params['Key']}"
 
+    def get_object(self, Bucket, Key):
+        v = self.objects.get(Key)
+        if not isinstance(v, bytes):
+            raise KeyError(Key)
+        return {"Body": io.BytesIO(v)}
+
 
 class FakeSQS:
     def __init__(self, fail=False):
@@ -205,8 +211,7 @@ def test_job_files(env):
             "ai-output/j1x/report.pdf": 6}
     api._clients = {"supa": FakeSupa(jobs={"j1": _job(status="ok")}), "s3": FakeS3(objs)}
     r = api.handler(_ev("GET", "/jobs/j1/files"))
-    names = sorted(f["name"] for f in json.loads(r["body"])["files"])
-    assert names == ["report.md", "report.pdf"]   # _internal/·다른 작업 파일 제외
+    assert json.loads(r["body"])["files"] == []   # PM A2: 엔진 원본 리포트·_internal/ 은 고객에게 주지 않는다(결과는 /result)
 
     api._clients = {"supa": FakeSupa(jobs={"j1": _job(status="running")}), "s3": FakeS3(objs)}
     assert api.handler(_ev("GET", "/jobs/j1/files"))["statusCode"] == 409

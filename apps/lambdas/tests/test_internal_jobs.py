@@ -210,12 +210,12 @@ def test_files_own_ok_job_includes_json_report_only(supa):
 
 
 def test_customer_files_unchanged_no_internal_json(env):
-    """고객 경로는 그대로 pdf·md 만(폴더 바로 아래)."""
+    """고객 경로는 파일을 주지 않는다(PM A2) — 내부 경로만 pdf·md·_internal/report.json."""
     from test_lambdas import FakeSupa
     api._clients = {"supa": FakeSupa(jobs={"j1": dict(_cjob("j1"), user_id="u-1")}),
                     "s3": FakeS3({f"ai-output/j1/{n}": 5 for n in ("report.pdf", "report.md", "_internal/report.json")})}
     r = api.handler(_ev("GET", "/jobs/j1/files"))
-    assert sorted(f["name"] for f in json.loads(r["body"])["files"]) == ["report.md", "report.pdf"]
+    assert json.loads(r["body"])["files"] == []
 
 
 # ── 기본 거부: 인증 먼저, 정의 안 된 경로·메서드 404 ─────────────────

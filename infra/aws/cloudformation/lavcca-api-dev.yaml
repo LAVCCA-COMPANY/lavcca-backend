@@ -521,6 +521,12 @@ Resources:
   RouteJobFiles:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/files", Target: !Sub "integrations/${ApiIntegration}" }
+  RouteGetJob:      # 고객 계약 r3.4 §2-1 작업 객체(P0-03). 목록(GET /jobs)은 만들지 않는다
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}", Target: !Sub "integrations/${ApiIntegration}" }
+  RouteJobResult:   # lavcca.result/v1(P0-01·03) — _internal/ 원본을 요청 시점 변환. 읽기 권한은 SignReportDownloads(ai-output/*) 그대로
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/result", Target: !Sub "integrations/${ApiIntegration}" }
   # 내부 팀원 API: AWS SSO 임시 자격증명 SigV4 만(고객 Supabase 토큰 경로와 분리). 호출 권한은 Permission Set 의 execute-api:Invoke
   RouteInternalMe:
     Type: AWS::ApiGatewayV2::Route

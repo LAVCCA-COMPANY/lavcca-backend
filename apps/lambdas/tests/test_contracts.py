@@ -26,7 +26,7 @@ SECRET = "sb_secret_" + "x" * 20
 ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG"},
                401: {"UNAUTHENTICATED"}, 403: {"BETA_NOT_ALLOWED", "SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 고객 403 은 베타 미승인(P0-02)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
-               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "NOT_CANCELABLE", "STATE_CHANGED"}, 429: {"DAILY_LIMIT"},
+               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "LEGACY_RESULT", "NOT_CANCELABLE", "STATE_CHANGED"}, 429: {"DAILY_LIMIT"},
                500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE", "HALTED", "BUDGET_UNAVAILABLE"},
                402: {"BUDGET_EXCEEDED"}, 423: {"BUDGET_HOLD"}}   # 402·423·503 예산 코드는 제출(0011)
 
@@ -410,6 +410,7 @@ def test_api_stack_handlers_exist_and_no_cors():
     assert "Cors" not in t                                               # 웹 도메인 확정 전 CORS 없음
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
+                      "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2). GET /jobs 목록 없음
                       "GET /internal/v1/me", "ANY /internal/v1/{proxy+}"}             # 내부 팀원(AWS_IAM, test_internal_auth·jobs)
     assert "ThrottlingRateLimit" in t
 

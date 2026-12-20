@@ -302,8 +302,8 @@ TEMPLATE = (ROOT / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(enc
 
 def test_template_internal_route_is_aws_iam_and_customer_routes_unchanged():
     routes = {m[0]: m[1] for m in re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)"?,(.*)$', TEMPLATE, re.M)}
-    assert set(routes) == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files", "GET /internal/v1/me",
-                           "ANY /internal/v1/{proxy+}"}
+    assert set(routes) == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files", "GET /jobs/{id}", "GET /jobs/{id}/result",
+                           "GET /internal/v1/me", "ANY /internal/v1/{proxy+}"}   # 고객 GET 2개 = P0-03
     assert "AuthorizationType: AWS_IAM" in routes["GET /internal/v1/me"]
     assert "AuthorizationType: AWS_IAM" in routes["ANY /internal/v1/{proxy+}"]
     assert all("AuthorizationType" not in v for k, v in routes.items() if not k.split()[1].startswith("/internal/"))
