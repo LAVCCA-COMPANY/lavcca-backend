@@ -6,6 +6,7 @@ Sandbox LLM 경로 계약 시험(로컬, 네트워크·AWS·DB 없음):
 """
 import http.server
 import json
+import urllib.error
 import sys
 import threading
 from pathlib import Path
@@ -140,3 +141,128 @@ def test_worker_status_writer_through_signer(chain):
     assert all("apikey" not in h for h in chain["seen"])
     w.sb.running = False
     assert st.update(JOB, attempt_id=ATT, status="ok") is False                  # 0행 = 소유권 잃음
+
+
+# ── R-4e 1단계(2026-12-18): 논리 호출 식별자·결과 불명확(과금 모름) 모의 장애 ─────────────────────────
+RID = "11111111-2222-4333-8444-555555555555"
+
+
+def _engine_proxy_reason(err) -> str | None:
+    """ai mvp_ver_1_9_2._proxy_error(fe9ee9e) 의 판별 규칙 사본: details 의 ErrorInfo domain=lavcca-proxy → reason."""
+    body = getattr(err, "details", None)
+    body = body.get("error", body) if isinstance(body, dict) else {}
+    for d in (body.get("details") if isinstance(body, dict) else None) or []:
+        if isinstance(d, dict) and d.get("domain") == "lavcca-proxy":
+            return d.get("reason")
+    return None
+
+
+def _tagged(client, attempt, rid=RID):
+    return _gen(client, http_options={"headers": {"x-lavcca-request-id": rid, "x-lavcca-request-attempt": str(attempt)}})
+
+
+def _proxy_logs(out: str) -> list:
+    return [json.loads(x)["proxy"] for x in out.splitlines() if x.startswith('{"proxy"')]
+
+
+def test_request_tags_are_signed_and_logged_not_stored(chain, capsys):
+    _tagged(chain["client"], 1)
+    h = chain["seen"][-1]
+    assert h["x-lavcca-request-id"] == RID and h["x-lavcca-request-attempt"] == "1"
+    assert "x-lavcca-request-id" in h["authorization"] and "x-lavcca-request-attempt" in h["authorization"]   # 서명 대상
+    logs = _proxy_logs(capsys.readouterr().out)
+    assert any(x.get("gate") == "GRANTED" and x.get("req") == RID and x.get("try") == 1 for x in logs)
+    assert any(x.get("record") == "RECORDED" and x.get("req") == RID for x in logs)
+    gate = [a for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_gate"][0]
+    assert RID not in json.dumps(gate)                                           # DB 로는 안 간다(마이그레이션 없음)
+
+
+@pytest.mark.parametrize("rid,att", [("not-a-uuid", "1"), (RID.upper(), "1"), (RID, "0"), (RID, "17"), (RID, "1x"), ("", "")])
+def test_bad_request_tags_are_ignored_not_rejected(chain, capsys, rid, att):
+    _gen(chain["client"], http_options={"headers": {"x-lavcca-request-id": rid, "x-lavcca-request-attempt": att}})
+    logs = _proxy_logs(capsys.readouterr().out)
+    g = [x for x in logs if x.get("gate")][0]
+    want_try = att.isdigit() and 1 <= int(att) <= 16
+    assert g["gate"] == "GRANTED" and ("req" in g) == (rid == RID) and ("try" in g) == want_try
+
+
+def test_upstream_timeout_is_unknown_billing_and_worst_case(chain, capsys):
+    """A: Proxy 가 Gemini 응답을 못 받음 → 504 UPSTREAM_ERROR(ErrorInfo) · 기록 failed(최악값) · 로그 billing=unknown."""
+    chain["w"].gem.raise_on_gen = TimeoutError("t")
+    with pytest.raises(genai_errors.APIError) as e:
+        _tagged(chain["client"], 1)
+    assert e.value.code == 504 and _engine_proxy_reason(e.value) == "UPSTREAM_ERROR"
+    rec = [a for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_record"][-1]
+    assert rec["p_status"] == "failed" and rec["p_cost_usd"] is None
+    u = [x for x in _proxy_logs(capsys.readouterr().out) if x.get("code") == "UPSTREAM_ERROR"]
+    assert u == [{**u[0], "billing": "unknown", "req": RID, "try": 1}]
+
+
+def test_signer_cannot_reach_proxy_gives_signer_upstream(chain, capsys):
+    """B-1: Proxy 에 못 닿음 → 502 + ErrorInfo SIGNER_UPSTREAM. 엔진은 Proxy 오류로 보고 대체 모델로 안 넘어간다."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    dead = f"http://127.0.0.1:{s.getsockname()[1]}"
+    s.close()
+    sandbox_signer.Handler.cfg = {**sandbox_signer.Handler.cfg, "url": dead}
+    with pytest.raises(genai_errors.APIError) as e:
+        _tagged(chain["client"], 1)
+    assert e.value.code == 502 and _engine_proxy_reason(e.value) == "SIGNER_UPSTREAM"
+    assert "lavcca-proxy: SIGNER_UPSTREAM" in str(e.value)                       # 메시지 판별(감싼 예외)도 된다
+    assert not chain["w"].gem.generated()
+    assert "signer upstream SIGNER_UPSTREAM" in capsys.readouterr().err        # 알람 LlmSignerUpstream 문구
+
+
+def test_signer_status_write_failure_is_not_counted_as_llm(chain, capsys):
+    """상태 기록(PATCH jobs) 실패는 과금과 무관 → 알람 문구(SIGNER_UPSTREAM)를 쓰지 않는다(중복·오탐 방지)."""
+    import socket
+    import urllib.request
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    sandbox_signer.Handler.cfg = {**sandbox_signer.Handler.cfg, "url": f"http://127.0.0.1:{s.getsockname()[1]}"}
+    s.close()
+    req = urllib.request.Request(chain["signer"] + "/rest/v1/jobs?id=eq.x", data=b"{}", method="PATCH")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    err = capsys.readouterr().err
+    assert e.value.code == 502 and "signer upstream db" in err and "SIGNER_UPSTREAM" not in err
+
+
+def test_response_lost_after_provider_charged_is_duplicate_cost_on_retry(chain, monkeypatch, capsys):
+    """B-2: Proxy·Gemini 는 끝났는데(실비 기록 done) signer 가 응답을 못 받음 → 엔진에는 SIGNER_UPSTREAM.
+    같은 논리 호출을 다시 보내면 공급자 호출이 한 번 더 생긴다 — 1단계는 이것을 막지 못하고 req 로 묶어 보이게만 한다."""
+    import functools
+    import time as _t
+    gem = chain["w"].gem
+
+    def slow(req, timeout=None):
+        r = gem(req, timeout)
+        if req.full_url.endswith(":generateContent"):
+            _t.sleep(1.0)
+        return r
+    monkeypatch.setattr(llm_proxy, "_open", slow)
+    monkeypatch.setattr(sandbox_signer, "forward", functools.partial(sandbox_signer.forward, timeout=0.3))
+    with pytest.raises(genai_errors.APIError) as e:
+        _tagged(chain["client"], 1)
+    assert e.value.code == 502 and _engine_proxy_reason(e.value) == "SIGNER_UPSTREAM"
+    _t.sleep(1.2)                                                                # Proxy 쪽이 끝날 때까지
+    monkeypatch.setattr(llm_proxy, "_open", gem)
+    _tagged(chain["client"], 2)                                                   # 엔진의 재시도 1회(같은 req)
+    recs = [a for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_record"]
+    assert [r["p_status"] for r in recs] == ["done", "done"] and all(r["p_cost_usd"] > 0 for r in recs)
+    assert len(gem.generated()) == 2                                             # 공급자 과금 2번(중복 비용)
+    calls = {x["call"] for x in _proxy_logs(capsys.readouterr().out) if x.get("req") == RID and x.get("gate")}
+    assert len(calls) == 2                                                       # 원장은 call 2건(이중 정산 아님 — 실제 2번 호출)
+
+
+def test_two_unknown_attempts_of_one_logical_call_are_both_worst_case(chain, capsys):
+    """엔진 상한 2번(1단계 계약): 같은 req 로 2번 다 결과 불명확 → 원장에 call 2건 모두 최악값. 3번째는 엔진이 보내지 않는다(ai 쪽 시험)."""
+    chain["w"].gem.raise_on_gen = TimeoutError("t")
+    for n in (1, 2):
+        with pytest.raises(genai_errors.APIError):
+            _tagged(chain["client"], n)
+    recs = [a for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_record"]
+    assert [r["p_status"] for r in recs] == ["failed", "failed"]
+    u = [x for x in _proxy_logs(capsys.readouterr().out) if x.get("code") == "UPSTREAM_ERROR"]
+    assert [x["try"] for x in u] == [1, 2] and {x["req"] for x in u} == {RID} and len({x["call"] for x in u}) == 2

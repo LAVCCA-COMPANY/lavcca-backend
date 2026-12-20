@@ -3,13 +3,17 @@ Description: >-
   Lavcca dev - minimum failure alarms (AI-03). New resources only: one SNS topic, log metric filters on existing
   log groups, CloudWatch alarms. Does not modify the queues, functions, log groups or budgets it watches.
 
-# 알람 11개 + 로그 지표 4개. 무료 범위(알람 10, 사용자 지표 10)를 알람 1개 넘는다 → 목록가로 최대
-# 알람 11 x $0.10 + 지표 4 x $0.30 = 월 약 $2.30(무료 범위를 이미 썼을 때). 예산 거부 알람(AI-03)이 11번째.
+# 알람 13개 + 로그 지표 6개. 무료 범위(알람 10, 사용자 지표 10)를 알람 3개 넘는다 → 목록가로 최대
+# 알람 13 x $0.10 + 지표 6 x $0.30 = 월 약 $3.10(무료 범위를 이미 썼을 때). 예산 거부 알람(AI-03)이 11번째,
+# LLM 결과 불명확 알람 2개(R-4e 1단계, 2026-12-18: Proxy UPSTREAM_ERROR · signer SIGNER_UPSTREAM)가 12·13번째.
+# 증분: 알람 2 x $0.10 = $0.20 + 지표 2개(무료 범위 안이면 $0, 넘으면 $0.60) → 월 $0.20~$0.80.
 # 로그 문구는 코드에 맞춘다(바꾸면 같이 고칠 것):
 #   apps/lambdas/dispatcher.py  "retry_later: {job}" / "미룸({n}회): {job}"
 #   apps/lambdas/dispatcher.py  "예산 거부(RunTask 없음): {job} {code}"
 #   apps/lambdas/llm_proxy.py   {"proxy": {..., "gate"|"authorize": "LLM_BUDGET_EXCEEDED"}}
 #   apps/worker/worker.py       "🧾 job {id} → {status}"
+#   apps/lambdas/llm_proxy.py   {"proxy": {..., "code": "UPSTREAM_ERROR", "billing": "unknown"}}
+#   apps/worker/sandbox_signer.py "signer upstream SIGNER_UPSTREAM {예외}" (LLM 경로만, → 엔진에 502 SIGNER_UPSTREAM)
 #   ai mvp_ver_1_9_2.py         "⚠️ Gemini 일시 오류(429 …) — N초 후 재시도"
 # 밀린 작업은 지연 재전송(새 메시지)이라 SQS '가장 오래된 메시지 나이'가 초기화된다 → 장기 대기는
 # dispatcher 의 미룸 횟수로 잡는다(DEFER_SECONDS 120 x 15회 = 30분). 큐 나이 알람은 dispatcher 가 멈춘 경우용.
@@ -92,6 +96,22 @@ Resources:
       LogGroupName: /aws/lambda/lavcca-dev-llm-proxy
       FilterPattern: '"LLM_BUDGET_EXCEEDED"'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: BudgetDenied, MetricValue: "1" }]
+
+  # LLM 결과 불명확(R-4e 1단계): 요청은 나갔는데 응답을 못 받음 → 공급자가 과금했을 수 있다(원장은 최악값). 재시도가 겹치면 중복 비용.
+  # 지표를 둘로 나눈다: 한 호출이 두 곳에 동시에 찍히는 일은 드물지만(Proxy 는 Lambda 제한 20초 전 504 로 답한다) 섞으면 원인 구분이 안 된다.
+  # Proxy 로그 그룹은 Sandbox 전용 Proxy 하나뿐, sandbox-worker 그룹의 signer 스트림(접두 signer/)만 이 문구를 쓴다. 한 사건 = 로그 한 줄
+  LlmUpstreamErrorProxy:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-llm-proxy
+      FilterPattern: '"UPSTREAM_ERROR"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LlmUpstreamError, MetricValue: "1" }]
+  LlmSignerUpstreamSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /lavcca/dev/sandbox-worker
+      FilterPattern: '"signer upstream SIGNER_UPSTREAM"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LlmSignerUpstream, MetricValue: "1" }]
 
   LongWaitDev:
     Type: AWS::Logs::MetricFilter
@@ -215,6 +235,34 @@ Resources:
       AlarmDescription: 예산 거부 발생(실행 전 BUDGET_* 또는 Sandbox LLM 403 LLM_BUDGET_EXCEEDED). 원장·작업 확인(docs/COST_CONTROL_RUNBOOK.md).
       Namespace: Lavcca/Ops
       MetricName: BudgetDenied
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  LlmUpstreamErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-llm-proxy-upstream-error
+      AlarmDescription: Proxy 가 Gemini 응답을 못 받음(504 UPSTREAM_ERROR, 과금 여부 모름) 1건 이상. Proxy 로그의 req·call·원장 최악값 확인. 한 주 5건 또는 호출의 1% 이상이면 R-4e 2단계 재검토(PM R-D2), 중대한 비용 사고는 즉시.
+      Namespace: Lavcca/Ops
+      MetricName: LlmUpstreamError
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  LlmSignerUpstreamAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-llm-signer-upstream
+      AlarmDescription: Sandbox signer 가 Proxy 응답을 못 받음(502 SIGNER_UPSTREAM, 과금 여부 모름) 1건 이상. signer 스트림·같은 시각 Proxy 기록 확인. 기준은 Proxy 알람과 같음(PM R-D2).
+      Namespace: Lavcca/Ops
+      MetricName: LlmSignerUpstream
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
