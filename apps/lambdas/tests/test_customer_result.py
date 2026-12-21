@@ -280,8 +280,9 @@ def test_r2_c_axis_only_incomplete_is_partial():
 def test_r2_c_incomplete_without_record_only_mark_is_not_reference_only(error):
     out = _partial("c_only_uncertain", error)
     assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["retryable"] is False
-    assert out["error_details"] == [{"code": "REFERENCE_INCOMPLETE", "items": ["C02"]}]
+    assert out["error_details"] == [{"code": "REFERENCE_INCOMPLETE", "items": ["C01", "C02"]}]   # 영향 범위 모름 → C01 도 판정 불가
     assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [(None, "incomplete")] * 2
+    assert not [i for i in out["items"] if i["level"] == "SAFE" and i["code"] != "B03"]
 
 
 def test_refine_or_tier2_budget_exhaustion_keeps_grades_but_stays_partial():
@@ -339,8 +340,8 @@ def test_r2_partial_job_without_reason_items_is_never_complete(error):
     """작업은 partial 인데 사유 항목이 없다(한도 도달이 보류·보정 단계에만 걸림 등) → ok·SAFE 로 올리지 않는다."""
     job, rep, jr = _fx("ok_copyright_care", "partial")
     out = cr.build(dict(job, error=error), rep, jr)
-    assert out["status"] == "partial" and out["coverage"]["status"] == "partial" and out["coverage"]["incomplete_items"] == []
-    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error_details"] == []
+    assert out["status"] == "partial" and out["coverage"]["status"] == "partial"
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE"
     assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
     assert out["axes"]["B"]["level"] in cr.RISKY   # 확인된 위험 등급은 남긴다
 
@@ -832,3 +833,37 @@ def test_damaged_hits_are_a_conversion_failure(hits):
     rep["risk_scoring"]["hits"] = hits
     with pytest.raises(cr.ConversionError):
         cr.build(_job("j1"), rep, jr)
+
+
+# ── PM 2026-12-21(5차): 영향 범위를 모르면 항목도 SAFE 로 내지 않는다 ─────────────────
+@pytest.mark.parametrize("error,meta", [("LLM_BUDGET_EXCEEDED: x", {}), ("LLM_RESULT_UNKNOWN: x", {}), (None, {}),
+                                        (None, {"llm_result_unknown": [{"stage": "genre"}]}),
+                                        ("LLM_BUDGET_EXCEEDED: x", {"llm_budget_exceeded": [{"stage": "transcribe"}]})])
+def test_unknown_scope_removes_safe_from_items_but_keeps_detected_risk_and_copyright(error, meta):
+    rep, jr = _engine(items={"B02": _item(level="ALERT"), "A05": _item(level="CARE")}, cr_level="LOW",
+                      hits=[_hit("B02L01", "B02", 60.0, "ALERT", 1.0, 2.0)])
+    rep["meta"].update(meta)
+    out = cr.build(dict(_job("j1", "partial"), error=error), rep, jr)
+    by = {i["code"]: i for i in out["items"]}
+    assert len(by) == 15 and not [c for c, i in by.items() if i["level"] == "SAFE"]
+    assert (by["B02"]["level"], by["A05"]["level"]) == ("ALERT", "CARE")   # 탐지된 위험 등급 보존
+    assert out["hits"][0]["evidence"] == {"quote": "(인용)", "reason": "(판정 이유)"} and by["B02"]["hit_count"] == 1   # 근거 보존
+    assert (by["B03"]["check_status"], by["B03"]["level"]) == ("checked", "CARE")   # 독립 탐지기로 검사 완료가 확인된 항목
+    others = [i for c, i in by.items() if c != "B03"]
+    assert all((i["check_status"], i["check_reason"], i["needs_review"]) == ("undetermined", "undetermined", True) for i in others)
+    assert {i["code"] for i in out["coverage"]["incomplete_items"]} == {c for c in by if c[0] in "AB" and c != "B03"}
+    assert [i["code"] for i in out["coverage"]["reference_incomplete_items"]] == ["C01", "C02"]
+    assert out["axes"]["B"]["level"] == "ALERT" and out["axes"]["A"]["level"] == "CARE"
+    assert all(a["check_status"] == "incomplete" for a in out["axes"].values())
+
+
+def test_known_scope_keeps_item_grades():
+    """범위가 확인된 경우(항목 판정 단계 + 사유 붙은 항목, 교정·Tier2 예산 소진)는 검사한 항목의 SAFE 를 그대로 둔다."""
+    rep, jr = _engine(items={"B01": _item("NOT_CHECKED", "budget_exceeded", None)})
+    rep["meta"]["llm_budget_exceeded"] = [{"stage": "risk"}]
+    out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert {i["code"] for i in out["items"] if i["level"] == "SAFE"} >= {"A01", "A08", "B02", "C01"}
+    rep, jr = _engine()
+    rep["meta"].update(refine_failed_budget=2, llm_budget_exceeded=[{"stage": "refine"}])
+    out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert all(i["level"] == "SAFE" and i["check_status"] in ("checked", "partially_checked") for i in out["items"])

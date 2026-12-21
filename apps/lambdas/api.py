@@ -50,7 +50,7 @@ import os
 import re
 import unicodedata
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import customer_result
 import internal_auth
@@ -224,6 +224,29 @@ def _upload_created(job_id, key, name):
     return _resp(201, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL})
 
 
+def _unconvertible_recent(user_id) -> list:
+    """S-6(PM 2026-12-21 5차): 끝났지만 고객 결과로 변환할 수 없는 작업(고객에겐 실패로 보인다)의 id — 한도 면제 후보.
+    DB 상태를 바꾸지 않으려고 만들 때마다 다시 판정한다. 본인·오늘·ok/partial 인지는 0019 함수가 다시 거른다.
+    이전 결과 형식(LEGACY)은 끝난 분석이라 넣지 않는다. 결과 원본을 못 읽은 것(일시 장애일 수 있음)도 넣지 않는다."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")   # KST 오늘은 길어야 24시간 전부터
+    rows = supabase().select("jobs", {"user_id": f"eq.{user_id}", "status": "in.(ok,partial)", "created_at": f"gte.{since}",
+                                      "select": CUSTOMER_JOB_FIELDS, "order": "created_at.desc", "limit": "10"})
+    out = []
+    for job in rows:
+        try:
+            report, jr = _load_internal(job)
+        except Exception as e:
+            print(f"면제 판정: 결과 원본을 읽지 못함 {job.get('id')} {type(e).__name__}")
+            continue
+        try:
+            customer_result.build(job, report, jr)
+        except customer_result.LegacyResult:
+            pass
+        except Exception:
+            out.append(job["id"])
+    return out
+
+
 def create_job(user, body):
     req = _upload_request(body)
     if not isinstance(req, tuple):
@@ -243,7 +266,8 @@ def create_job(user, body):
         exempt = ""
     if exempt:
         fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
-                                                p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES))
+                                                p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES),
+                                                p_unconvertible=_unconvertible_recent(user["id"]))
     created = supabase().rpc(fn, args)
     if created is False:
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")

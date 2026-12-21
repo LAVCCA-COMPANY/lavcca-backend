@@ -4,7 +4,9 @@
 --   1건으로 남아, 고객이 다시 요청하면 한도가 두 번 깎인다.
 -- 무엇: 함수 1개 추가(lavcca_create_job_v2). 테이블·컬럼·기존 함수·권한·기존 행은 그대로.
 --   세는 수 = 오늘 만든 작업 수 − min(면제 작업 수, p_exempt_max).
---   면제 = status 가 failed·retry_later 이고 error 가 서버 귀책 앞머리(p_system_fault)로 시작하는 작업(PM 2026-12-21 4차).
+--   면제(PM 2026-12-21 4차·5차) = ① status 가 retry_later(일시 장애·중지·대기 한도에만 쓰는 상태 — 문구와 무관)
+--     ② status 가 failed 이고 error 가 서버 귀책 앞머리(p_system_fault)로 시작 ③ status 가 ok·partial 인데 API 가 고객 결과로
+--     변환할 수 없다고 알린 작업(p_unconvertible, 고객에겐 실패로 보인다 — 본인·오늘 작업일 때만 인정).
 --   원인 불명 실패(목록에 없는 error, error 없음)·고객 귀책·취소(canceled)·부분 분석(partial)·완료·진행 중·업로드만 한 작업은 지금처럼 센다.
 --   자동 재시도는 같은 작업 행을 다시 쓰므로 수가 늘지 않는다.
 -- 배포 순서: 이 마이그레이션 → API Lambda 에 DAILY_FAULT_EXEMPT_MAX 설정. 되돌리기는 그 반대(rollback/0019_…_down.sql).
@@ -14,7 +16,7 @@ begin
   if to_regprocedure('public.lavcca_create_job(text, uuid, text, text, boolean, integer)') is null then
     raise exception '0019: 0005 먼저(lavcca_create_job 없음)';
   end if;
-  if to_regprocedure('public.lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[])') is not null then
+  if to_regprocedure('public.lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[], text[])') is not null then
     raise exception '0019 이미 적용됨(lavcca_create_job_v2 존재) — 재실행하지 않는다';
   end if;
 end $$;
@@ -22,7 +24,8 @@ end $$;
 -- 반환: true = 만들었음, false = 한도. SECURITY INVOKER(service_role 의 jobs 권한으로 쓴다).
 create function public.lavcca_create_job_v2(p_id text, p_user_id uuid, p_input_key text, p_input_name text,
                                             p_include_copyright boolean, p_daily_limit integer,
-                                            p_exempt_max integer, p_system_fault text[])
+                                            p_exempt_max integer, p_system_fault text[],
+                                            p_unconvertible text[])
 returns boolean
 language plpgsql set search_path = '' as $$
 declare
@@ -43,9 +46,10 @@ begin
   -- 0005 와 같은 잠금 키 — 옛 함수와 새 함수가 섞여 불려도 같은 사용자의 호출은 한 줄로 선다
   perform pg_advisory_xact_lock(hashtextextended('lavcca_create_job:' || p_user_id::text, 0));
   select count(*),
-         count(*) filter (where status in ('failed', 'retry_later')
-                            and exists (select 1 from unnest(p_system_fault) f
-                                            where starts_with(coalesce(error, ''), f)))
+         count(*) filter (where status = 'retry_later'
+                            or (status = 'failed' and exists (select 1 from unnest(p_system_fault) f
+                                                              where starts_with(coalesce(error, ''), f)))
+                            or (status in ('ok', 'partial') and id = any(coalesce(p_unconvertible, '{}'))))
     into v_total, v_exempt
     from public.jobs
    where user_id = p_user_id
@@ -58,6 +62,6 @@ begin
   return true;
 end $$;
 
-revoke execute on function public.lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[])
+revoke execute on function public.lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[], text[])
   from public, anon, authenticated;
-grant execute on function public.lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[]) to service_role;
+grant execute on function public.lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[], text[]) to service_role;

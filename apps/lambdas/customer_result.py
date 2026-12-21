@@ -109,6 +109,8 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 SYSTEM_FAULT_PREFIXES = ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
                          "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
                          "태스크 중지 요청", "Gemini 일시 장애")
+# retry_later 는 문구와 무관하게 면제한다(0019): 워커·dispatcher 가 일시 장애·중지·대기 한도에만 쓰는 상태라 상태 자체가 서버 기록이다 —
+# 같은 장애가 예외 경로("TransientAPIError: …")로 적혀도 다르게 차감되지 않는다(PM 5차)
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -408,9 +410,11 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         raise ConversionError("B03 ↔ 저작권 결과 불일치")
 
     final = [i for i in items if i["axis"] in AXIS_NAME]
-    incomplete, reference, excluded = ([{"code": i["code"], "check_status": i["check_status"]} for i in group if i["check_status"] in kinds]
-                                       for group, kinds in ((final, INCOMPLETE), ([i for i in items if i["axis"] == "C"], INCOMPLETE),
-                                                            (final, EXCLUDED)))
+
+    def lists():
+        return ([{"code": i["code"], "check_status": i["check_status"]} for i in group if i["check_status"] in kinds]
+                for group, kinds in ((final, INCOMPLETE), ([i for i in items if i["axis"] == "C"], INCOMPLETE), (final, EXCLUDED)))
+    incomplete, reference, excluded = lists()
     # §3-4(R2·R4, PM 2026-12-21): A·B 미완료, C 미완료, 작업 partial, 전사 누락 — 하나라도 있으면 partial. ok 로 올리지 않는다
     # C 만 미완료라고 말하려면 워커 기록도 그래야 한다. 아니면 사유를 모르는 partial — 축을 완전·SAFE 로 두지 않는다
     err = str(job.get("error") or "") if job["status"] == "partial" else ""
@@ -438,6 +442,14 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
                            or scoring["evaluation_status"] == "partial" or checks) else "ok"
     unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not scoped))
+    if unexplained:
+        # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
+        # B03 은 저작권 탐지기 결과(위에서 저작권 status=ok 와 맞춰 봄) — 판정 단계와 별개로 끝난 것이 확인된 항목이라 그대로
+        for i in items:
+            if i["check_status"] in ("checked", "partially_checked") and i["code"] != "B03":
+                i.update(check_status="undetermined", check_reason="undetermined", needs_review=True,
+                         level=i["level"] if i["level"] in RISKY else None)
+        incomplete, reference, excluded = lists()
 
     reasons = {}
     for i in incomplete:

@@ -9,7 +9,7 @@ C0="$(checksum)"
 schema > "$WORK/schema_before.sql"
 FAULT="array['리포트 3종 중 누락','S3 업로드 실패','제한 시간','대기열 지연 한도 초과','BUDGET_','HALTED']"   # 서버 귀책 앞머리(시험용 일부)
 old() { svc "select public.lavcca_create_job('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2)" | tail -1; }
-v2() { svc "select public.lavcca_create_job_v2('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2, $3, ${4:-$FAULT})" | tail -1; }
+v2() { svc "select public.lavcca_create_job_v2('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2, $3, ${4:-$FAULT}, ${5:-array[]::text[]})" | tail -1; }
 setjob() { sql postgres -c "update public.jobs set status = '$2', error = $3 where id = '$1'" >/dev/null; }
 count() { sql postgres -c "select count(*) from public.jobs where user_id = '$C1'"; }
 # 동시 요청: $1 = 한도, 나머지 = "함수:id" 들. 한꺼번에 띄우고 만든(t) 수를 센다
@@ -82,15 +82,25 @@ sql postgres -c "update public.jobs set created_at = (date_trunc('day', now() at
 check "KST 자정 정각 작업은 오늘 수에 있음 → 한도 3 거부" same "$(v2 n7 3 3)" f
 check "거부: 목록에 NULL 원소" expect_fail v2 x1 5 3 "array['S3 업로드 실패', null]"
 setjob n3 running null
-setjob n3 retry_later "'대기열 지연 한도 초과'"
+setjob n3 retry_later "'TransientAPIError: 503'"
 check "같은 작업이 다시 돌고 다시 멈춰도(자동 재시도) 행 수는 그대로" same "$(count)" 8
+# 지금 오늘 작업 7건: seed_ok(ok) seed_fail(면제) n1(면제) n3(retry_later 면제) n4(canceled) n5(uploading) n6(uploading) → 셈 4
+check "retry_later 는 문구가 예외 이름이어도 면제(상태가 서버 기록) → 한도 5 생성 가능 여부 = 셈 4" same "$(v2 y0 4 3)" f
+check "변환 불가로 알린 끝난 작업(ok)은 면제 → 상한 3 이라 그대로 거부" same "$(v2 y0 4 3 "$FAULT" "array['seed_ok']")" f
+setjob n1 failed "'RuntimeError: x'"
+check "변환 불가 작업 면제(면제 3: seed_fail·n3·seed_ok) → 한도 5 에서 생성" same "$(v2 y1 5 3 "$FAULT" "array['seed_ok']")" t
+check "변환 불가 목록이 없으면 같은 조건에서 거부(셈 6)" same "$(v2 y2 6 3)" f
+check "남의 작업·없는 작업 id 는 면제되지 않음" same "$(v2 y2 6 3 "$FAULT" "array['seed_q','nope']")" f
+check "진행 중·취소·실패 작업 id 는 변환 불가 면제 대상이 아님" same "$(v2 y2 6 3 "$FAULT" "array['n5','n4','n1']")" f
+check "변환 불가 목록 NULL 은 빈 목록과 같음" same "$(v2 y2 6 3 "$FAULT" null)" f
+sql postgres -c "delete from public.jobs where id = 'y1'" >/dev/null
 check "거부: 빈 서버 귀책 목록" expect_fail v2 x1 5 3 "array[]::text[]"
 check "거부: 빈 문자열 앞머리" expect_fail v2 x1 5 3 "array['']"
 check "거부: 면제 상한 음수" expect_fail v2 x1 5 -1
 check "거부: 면제 상한 11" expect_fail v2 x1 5 11
 check "거부: 한도 0" expect_fail v2 x1 0 3
-check "거부: 고객(authenticated) 실행" expect_fail as_user "$C1" "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT)"
-check "거부: anon 실행" expect_fail sql postgres -c "set role anon" -c "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT)"
+check "거부: 고객(authenticated) 실행" expect_fail as_user "$C1" "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT, null)"
+check "거부: anon 실행" expect_fail sql postgres -c "set role anon" -c "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT, null)"
 check "옛 함수는 그대로 동작(한도 99)" same "$(old o2 99)" t
 
 sql postgres -c "delete from public.jobs where id in ('n1','n2','n3','n4','n5','n6','o2')" >/dev/null

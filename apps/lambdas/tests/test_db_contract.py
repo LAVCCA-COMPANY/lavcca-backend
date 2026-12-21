@@ -45,6 +45,32 @@ def test_fault_exempt_switch_calls_the_new_function(env, monkeypatch):
     fn, args = calls[0]
     assert fn == "lavcca_create_job_v2" and args["p_exempt_max"] == 3 and args["p_daily_limit"] == 5
     assert args["p_system_fault"] == list(api.customer_result.SYSTEM_FAULT_PREFIXES) and "p_customer_fault" not in args
+    assert args["p_unconvertible"] == []
+
+
+def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monkeypatch):
+    """S-6(PM 2026-12-21 5차): 고객 결과로 변환할 수 없는 끝난 작업은 고객에게 실패다 — 면제 후보로 넘긴다(DB 상태는 그대로).
+    이전 결과 형식(끝난 분석)과 결과 원본을 못 읽은 작업은 넘기지 않는다."""
+    import json as _json
+    from pathlib import Path
+    case = _json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]["no_copyright_clean"]
+    def objs(jid, mutate):
+        rep = _json.loads(_json.dumps(case["report"])); mutate(rep)
+        return {f"ai-output/{jid}/_internal/report.json": _json.dumps(rep).encode(),
+                f"ai-output/{jid}/_internal/job_result.json": _json.dumps(case["job_result"]).encode()}
+    files = {**objs("good", lambda r: None), **objs("newer", lambda r: r["risk_scoring"].update(version="risk-labels/v2.4.0")),
+             **objs("broken", lambda r: r["risk_scoring"].update(items={})), **objs("legacy", lambda r: r["risk_scoring"].update(version="risk-labels/v2.3.8"))}
+    rows = [{"id": j, "status": "ok", "include_copyright": False, "input_name": "a.mp4", "error": None, "report_prefix": None}
+            for j in ("good", "newer", "broken", "legacy", "missing")]
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
+    calls, seen, sb = [], [], FakeSupa()
+    monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or True)
+    monkeypatch.setattr(sb, "select", lambda table, params: seen.append(params) or rows)
+    api._clients = {"supa": sb, "s3": FakeS3(files)}
+    r = api.handler(_ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}))
+    assert r["statusCode"] == 201 and calls[0][1]["p_unconvertible"] == ["newer", "broken"]
+    assert seen[0]["user_id"] == "eq.u-1" and seen[0]["status"] == "in.(ok,partial)" and seen[0]["limit"] == "10"
+    assert sb.updates == []
 
 
 @pytest.mark.parametrize("bad", ["abc", "3.0", " ", "true", "-1", "0", "4", "10", "11", "9" * 20, "٣", "0011", "00199999", "010"])
