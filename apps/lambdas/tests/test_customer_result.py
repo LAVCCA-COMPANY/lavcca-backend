@@ -303,6 +303,36 @@ def test_r2_hidden_limit_with_copyright_failure_does_not_invite_retry():
     assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == (None, "incomplete")
 
 
+@pytest.mark.parametrize("error,reason", [("LLM_BUDGET_EXCEEDED: C", "budget_exceeded"), ("LLM_RESULT_UNKNOWN: C", "evaluation_failed")])
+def test_limit_on_reference_items_with_copyright_failure_does_not_invite_retry(error, reason):
+    """독립 검수 A-1: 한도·응답 불명확 사유가 C 항목에만 있고 저작권도 실패 — 주 오류가 COPYRIGHT_FAILED(retryable=true)면 안 된다."""
+    job, rep, jr = _fx("copyright_failed_c_uncertain", "partial")
+    for c in ("C01", "C02"):
+        rep["risk_scoring"]["items"][c].update(status="NOT_CHECKED", status_reason=reason, level="UNKNOWN")
+    out = cr.build(dict(job, error=error), rep, jr)
+    assert (out["error"]["code"], out["error"]["retryable"]) == ("ANALYSIS_INCOMPLETE", False)
+    assert [d["code"] for d in out["error_details"]] == ["COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE"]
+
+
+def test_engine_partial_is_never_ok_even_if_job_row_says_ok():
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["evaluation_status"] = "partial"
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and all(a["level"] != "SAFE" for a in out["axes"].values())
+
+
+@pytest.mark.parametrize("bad", [{}, 0, "", False])
+def test_transcript_gap_signal_must_be_well_formed(bad):
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["transcript_gaps"] = bad
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["axes"]["A"]["transcript_gaps"] = [{"start": 1}]   # 축 표시가 bool 이 아님
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
 def test_r1_limit_reached_items_have_no_grade():
     out = _partial("budget_exceeded", "LLM_BUDGET_EXCEEDED: 축 B")
     lost = _pick(out, ("B01", "B02", "B04", "B05"))

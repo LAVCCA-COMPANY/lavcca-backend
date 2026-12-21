@@ -99,6 +99,8 @@ def test_job_object_unverified_engine_version_is_not_done():
         r["risk_scoring"]["version"] = "risk-labels/v2.3.1"
     assert _call("ok", mutate=newer)[1]["display_status"] == "failed" and _call("ok", route="/result", mutate=newer)[0] == 500
     assert (_call("ok", mutate=older)[1]["display_status"], _call("ok", mutate=older)[1]["error"]) == ("done", None)
+    legacy_partial = _call("partial", mutate=older)[1]   # 구 엔진 부분 분석: error 없이 보이지 않는다
+    assert (legacy_partial["display_status"], legacy_partial["error"]["code"]) == ("done_partial", "ANALYSIS_INCOMPLETE")
 
 
 def test_job_object_out_of_contract_status_is_500():

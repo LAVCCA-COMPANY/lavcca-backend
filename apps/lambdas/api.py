@@ -265,7 +265,7 @@ def _cursor_decode(text):
 def list_jobs(user, query):
     """고객 본인 작업만, 최신순. (created_at, id) 키셋 커서 — 사이에 새 작업이 생겨도 건너뛰거나 겹치지 않는다."""
     raw = query.get("limit", str(LIST_DEFAULT))
-    if not (isinstance(raw, str) and raw.isascii() and raw.isdigit() and 1 <= int(raw) <= LIST_MAX):
+    if not (isinstance(raw, str) and len(raw) <= 2 and raw.isascii() and raw.isdigit() and 1 <= int(raw) <= LIST_MAX):
         return _err(400, "INVALID_LIMIT", f"limit 는 1 ~ {LIST_MAX}")
     limit = int(raw)
     params = {"user_id": f"eq.{user['id']}", "select": LIST_FIELDS, "order": "created_at.desc,id.desc", "limit": str(limit + 1)}
@@ -288,7 +288,7 @@ def list_jobs(user, query):
 
 def submit_job(user, job_id, body):
     # S-7(PM 2026-12-21): 고객 영상 상한 900초. 내부·Sandbox 상한은 그대로
-    # shortcut: 길이를 못 읽으면 워커 상한(공용 1800)까지 통과한다, 워커에 고객 상한을 넘기는 변경(이미지 재배포)은 승인 뒤
+    # 길이를 못 읽은 영상은 워커가 다시 잰다 — 워커의 900초는 새 이미지 배포 뒤 CUSTOMER_WORKER_LIMIT_ENABLED 를 켜야 적용(그 전엔 공용 1800)
     return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
                    limit_env="CUSTOMER_MAX_VIDEO_SEC")
 
@@ -512,7 +512,9 @@ def job_status(user, job_id):
             out = customer_result.build(job, report, jr)
             st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
         except customer_result.LegacyResult:
-            pass   # D6: 구 엔진 작업은 완료 상태 유지(PM 2026-12-21). 이전 형식 안내는 /result 409 LEGACY_RESULT
+            # D6: 구 엔진 작업은 끝난 상태 유지(PM 2026-12-21). 이전 형식 안내는 /result 409 LEGACY_RESULT
+            if st == "partial":   # 부분 분석은 error 없이 보이지 않는다(§2-1)
+                error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
         except Exception as e:
             # S-5(PM 2026-12-21): 결과를 만들 수 없으면 완료로 보이지 않는다(/result 는 500). 재요청을 권하지 않는 코드로
             print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")

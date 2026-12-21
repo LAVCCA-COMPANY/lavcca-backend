@@ -295,9 +295,10 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     scoring = report["risk_scoring"]
     if scoring.get("evaluation_status") not in ("ok", "partial"):
         raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
-    gaps = scoring.get("transcript_gaps") or []   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다
+    gaps = scoring.get("transcript_gaps", [])   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다
     flags = [a.get("transcript_gaps") for a in (scoring.get("axes") or {}).values() if isinstance(a, dict)]
-    if not isinstance(gaps, list) or any(f is True for f in flags) != bool(gaps):   # 목록과 축 표시가 어긋나면 추정하지 않는다
+    # 목록·축 표시의 형식이 다르거나 서로 어긋나면 추정하지 않는다
+    if not isinstance(gaps, list) or any(f not in (None, True, False) for f in flags) or any(f is True for f in flags) != bool(gaps):
         raise ConversionError("transcript_gaps 형식")
     eng = scoring.get("items")
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):
@@ -330,7 +331,8 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
                                        for group, kinds in ((final, INCOMPLETE), ([i for i in items if i["axis"] == "C"], INCOMPLETE),
                                                             (final, EXCLUDED)))
     # §3-4(R2·R4, PM 2026-12-21): A·B 미완료, C 미완료, 작업 partial, 전사 누락 — 하나라도 있으면 partial. ok 로 올리지 않는다
-    status = "partial" if incomplete or reference or gaps or job["status"] == "partial" else "ok"
+    status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
+                           or scoring["evaluation_status"] == "partial") else "ok"
     # C 만 미완료라고 말하려면 워커 기록도 그래야 한다. 아니면 사유를 모르는 partial — 축을 완전·SAFE 로 두지 않는다
     err = str(job.get("error") or "") if job["status"] == "partial" else ""
     why = {i["check_reason"] for i in items}
@@ -347,7 +349,9 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     if reference:
         reasons["REFERENCE_INCOMPLETE"] = [i["code"] for i in reference]
     order = ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE")
-    primary = "ANALYSIS_INCOMPLETE" if unexplained else next((c for c in order if c in reasons), None)
+    # 한도·응답 불명확으로 끝난 partial 은 사유 항목이 어디에 있든 재요청을 권하는 코드(COPYRIGHT_FAILED)를 주 오류로 두지 않는다
+    limited = err.startswith(("LLM_BUDGET_EXCEEDED", "LLM_RESULT_UNKNOWN"))
+    primary = "ANALYSIS_INCOMPLETE" if unexplained or limited else next((c for c in order if c in reasons), None)
 
     out = {
         "schema": SCHEMA, "job_id": job["id"], "status": status,

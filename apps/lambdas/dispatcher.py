@@ -239,6 +239,16 @@ def defer_seconds() -> int:
     return min(int(_env("DEFER_SECONDS", "120")), 900)
 
 
+def customer_video_limit() -> int | None:
+    """고객 작업에 워커로 넘길 영상 상한(초). 스위치가 꺼져 있으면 None. 값이 틀리면 설정 오류(작업을 잡기 전에 거부)."""
+    if os.getenv("CUSTOMER_WORKER_LIMIT_ENABLED") != "true":
+        return None
+    n = int(_env("CUSTOMER_MAX_VIDEO_SEC", "900"))
+    if not 1 <= n <= 1800:
+        raise RuntimeError(f"CUSTOMER_MAX_VIDEO_SEC 는 1~1800: {n}")
+    return n
+
+
 def max_defers() -> int:
     """대기 한도(4a): retry_later 가 reconcile 의 메시지 유실 판정(QUEUED_MAX_SEC)보다 먼저 와야 한다. 어긋나면 fail closed."""
     d = defer_seconds()
@@ -354,6 +364,7 @@ def _bind(job_id: str, attempt_id: str) -> None:
 def dispatch(event, context=None):
     limit = max_running()
     max_defers(), per_owner_cap()   # 설정 오류면 배치 전체 거부(아무것도 띄우지 않음)
+    customer_limit = customer_video_limit()
     prefix = _env("UPLOAD_PREFIX", "uploads/")
     failures = []
     for rec in event.get("Records", []):
@@ -394,8 +405,8 @@ def dispatch(event, context=None):
                 continue
             # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
             # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
-            if claimed[0].get("user_id") and os.getenv("CUSTOMER_WORKER_LIMIT_ENABLED") == "true":
-                msg = {**msg, "max_video_sec": int(_env("CUSTOMER_MAX_VIDEO_SEC", "900"))}
+            if claimed[0].get("user_id") and customer_limit:
+                msg = {**msg, "max_video_sec": customer_limit}
             if "risk_genre" in claimed[0]:   # 0013 뒤: 장르는 행이 기준(api 가 메시지보다 먼저 씀 — 늦게 온 옛 메시지와 달라도 reconcile 과 같은 값)
                 msg = {**msg, "genre": claimed[0]["risk_genre"]}
         except Exception as e:

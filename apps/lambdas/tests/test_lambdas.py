@@ -500,6 +500,18 @@ def test_dispatch_passes_customer_video_limit_to_worker(env, monkeypatch, user, 
     assert (cmd[-2:] == ["--max-video-sec", "900"]) is want and ("--max-video-sec" in cmd) is want
 
 
+@pytest.mark.parametrize("bad", ["0", "1801", "abc"])
+def test_bad_customer_video_limit_rejects_batch_before_claim(env, monkeypatch, bad):
+    """독립 검수 B-3: 값이 틀리면 작업을 running 으로 잡기 전에 배치 전체를 거부한다(태스크 없는 running 을 만들지 않는다)."""
+    monkeypatch.setenv("CUSTOMER_WORKER_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("CUSTOMER_MAX_VIDEO_SEC", bad)
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    with pytest.raises((RuntimeError, ValueError)):
+        dispatcher.dispatch(_sqs_event(MSG))
+    assert sb.jobs["j1"]["status"] == "queued" and ecs.runs == []
+
+
 def test_submit_job_with_ai_genre_choice(env, monkeypatch):
     monkeypatch.setenv("PUBLIC_GENRE_ENABLED", "true")
     """사용자가 'AI 자동 선택'을 고르면 auto 가 그대로 워커까지 — env 기본값이 바뀌어도 AI 분류로 돈다."""

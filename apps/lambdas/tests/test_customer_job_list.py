@@ -98,7 +98,7 @@ def test_finished_jobs_are_shown_neutrally(env, status, display):
 
 @pytest.mark.parametrize("query,code", [
     ({"limit": "0"}, "INVALID_LIMIT"), ({"limit": "51"}, "INVALID_LIMIT"), ({"limit": "abc"}, "INVALID_LIMIT"),
-    ({"limit": "-1"}, "INVALID_LIMIT"), ({"limit": "٣"}, "INVALID_LIMIT"),
+    ({"limit": "-1"}, "INVALID_LIMIT"), ({"limit": "٣"}, "INVALID_LIMIT"), ({"limit": "9" * 5000}, "INVALID_LIMIT"),
     ({"cursor": "not-base64!"}, "INVALID_CURSOR"), ({"cursor": ""}, "INVALID_CURSOR"),
     ({"cursor": "WyIyMDI2LTEyLTIwVDAxOjAwOjAwKzAwOjAwIiwgImEpLHVzZXJfaWQuZXEudS0yIl0"}, "INVALID_CURSOR"),   # id 에 필터 문법
     ({"cursor": "WyIyMDI2IiwgImoxIl0"}, "INVALID_CURSOR"),                                                     # 시각 형식 아님
