@@ -11,7 +11,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
                             고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
   GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model·error(§5 주 오류, 원문 아님)
   GET  /jobs/{id}/result    lavcca.result/v1(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
-                            ok·partial·failed 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.2 미만 409 LEGACY_RESULT,
+                            ok·partial·failed 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.6 미만 409 LEGACY_RESULT,
                             계약 규칙이 없는 엔진 출력(budget_exceeded·transcript_gaps 등)은 500 INTERNAL(로그에 사유)
   GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
@@ -233,9 +233,15 @@ def create_job(user, body):
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
     # 세기와 넣기를 사용자별 잠금 아래 한 트랜잭션으로 — 따로 부르면 동시 요청이 함께 한도를 넘는다(KST 자정 기준)
-    created = supabase().rpc("lavcca_create_job", {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key,
-                                                   "p_input_name": name, "p_include_copyright": copyright_flag,
-                                                   "p_daily_limit": limit})
+    args = {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key, "p_input_name": name,
+            "p_include_copyright": copyright_flag, "p_daily_limit": limit}
+    fn = "lavcca_create_job"
+    # S-6(PM 2026-12-21): 시스템 귀책으로 끝난 작업은 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
+    exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX")
+    if exempt:
+        fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
+                                                p_customer_fault=list(customer_result.CUSTOMER_FAULT_PREFIXES))
+    created = supabase().rpc(fn, args)
     if created is False:
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
     if created is not True:
@@ -545,7 +551,7 @@ def job_result(user, job_id):
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:
         return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
-                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다. 새 형식으로 보려면 다시 분석해 주세요.")
+                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다. 작업 기록과 결과는 보존되어 있습니다.")   # 유료 재분석을 권하지 않는다(N-1)
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")

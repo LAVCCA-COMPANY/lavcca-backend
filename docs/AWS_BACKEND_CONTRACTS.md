@@ -29,10 +29,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 403 | `BETA_NOT_ALLOWED` | 로그인은 됐지만 베타 승인 사용자가 아님 — Supabase Auth `app_metadata.lavcca_beta` 가 `true`(불리언)가 아님(P0-02, 2026-12-20 PM A4·R7). `app_metadata` 는 service_role 만 쓴다(부여·회수 PM). 요청마다 현재 값을 읽어 회수가 다음 호출부터 적용. 모든 고객 경로(`/internal/*` 제외), 경로 판정 전 | PM 승인 후 |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업 **또는 남의 작업**(존재를 알리지 않음) / 없는 경로 | 아니오 |
 | 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음 | 상태 확인 후 |
-| 409 | `LEGACY_RESULT` | `GET /jobs/{id}/result`: 결과 생성 기준이 risk-labels v2.3.2 미만(정수 비교, 형식 다르면 미만 — 고객 계약 r3.4 D6) | 재분석 |
+| 409 | `LEGACY_RESULT` | `GET /jobs/{id}/result`: 결과 생성 기준이 risk-labels v2.3.6 미만(정수 비교) 또는 위험 라벨 이전 리포트. 형식이 깨진 버전은 이 코드가 아니라 500(상태 조회는 `display_status=failed`·`ANALYSIS_FAILED`) — r3.5 후보 N-1·N-3 | 없음(기록 보존, 재분석을 권하지 않는다) |
 | 409 | `JOB_CANCELED` | `GET /jobs/{id}/result`·`/files`(고객): 취소된 작업 — 결과가 없고 다시 조회해도 생기지 않는다(r3.5 후보 M3, PM 2026-12-21). `RESULT_NOT_READY` 와 구분 |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
-| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준) | 내일 |
+| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 시스템 귀책으로 끝난 작업은 그 수까지 세지 않는다 | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
 | 423 | `BUDGET_HOLD` | 제출: 정산 초과(예약 × 1.2)·정산 누락 반복으로 버킷·프로그램 보류(0011) | PM 확인 후 |

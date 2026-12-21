@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# run_isolated_0019.sh — 0019(시스템 귀책 실패 면제 일일 한도)를 dev 와 같은 상태(0001~0012 + 기존 데이터) 위에서 검증한다.
+#   일회용 supabase/postgres 컨테이너 1개. 원격 DB 접속 없음. Docker 필요.   bash infra/supabase/tests/run_isolated_0019.sh
+HERE0="$(cd "$(dirname "$0")" && pwd)"
+eval "$(sed -n '/^set -uo pipefail/,/^check "기준 상태/p' "$HERE0/run_isolated_0013.sh" | sed '$d' | sed 's/lavcca-sb0013-/lavcca-sb0019-/')"
+check "기준 상태(0001~0012 + 기존 데이터)" base
+C0="$(checksum)"
+schema > "$WORK/schema_before.sql"
+FAULT="array['NoSpeechError','NoAudioError','VIDEO_TOO_LONG','VIDEO_UNREADABLE']"
+old() { svc "select public.lavcca_create_job('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2)" | tail -1; }
+v2() { svc "select public.lavcca_create_job_v2('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2, $3, ${4:-$FAULT})" | tail -1; }
+setjob() { sql postgres -c "update public.jobs set status = '$2', error = $3 where id = '$1'" >/dev/null; }
+count() { sql postgres -c "select count(*) from public.jobs where user_id = '$C1'"; }
+
+check "0019 적용(한 트랜잭션)" mig migrations/0019_customer_fault_exempt_daily_limit.sql
+check "기존 행 보존(checksum 같음)" same "$(checksum)" "$C0"
+check "재적용 거부" expect_fail mig migrations/0019_customer_fault_exempt_daily_limit.sql
+# c1 의 오늘 작업: seed_ok(ok), seed_fail(failed, error 없음 = 시스템 귀책)
+check "옛 함수: 한도 2 → 거부(실패 작업도 셈)" same "$(old o1 2)" f
+check "새 함수: 시스템 귀책 실패 1건 면제 → 생성" same "$(v2 n1 2 3)" t
+check "한도 도달 → 거부" same "$(v2 n2 2 3)" f
+check "거부는 행을 만들지 않음" same "$(count)" 3
+setjob n1 failed "'VIDEO_TOO_LONG: 1000초'"
+check "고객 귀책 실패(길이 초과)는 면제 안 함" same "$(v2 n2 2 3)" f
+setjob n1 failed "'NoSpeechError: 말소리를 찾지 못함'"
+check "고객 귀책 실패(음성 없음)는 면제 안 함" same "$(v2 n2 2 3)" f
+setjob n1 failed "'TimeoutError: x'"
+check "시스템 귀책 실패는 면제 → 생성" same "$(v2 n2 2 3)" t
+check "면제 상한 1: 면제 2건 중 1건만 → 거부" same "$(v2 n3 3 1)" f
+check "면제 상한 0: 옛 함수와 같음 → 거부" same "$(v2 n3 4 0)" f
+check "면제 상한 3 → 생성" same "$(v2 n3 3 3)" t
+setjob n2 partial "'LLM_BUDGET_EXCEEDED: x'"
+check "부분 분석은 면제 안 함" same "$(v2 n4 3 3)" f
+setjob n3 retry_later "'대기열 지연 한도 초과'"
+check "retry_later(시스템)는 면제 → 생성" same "$(v2 n4 3 3)" t
+setjob n4 failed null
+check "면제 4건이어도 상한 3까지만 → 거부" same "$(v2 n5 3 3)" f
+check "같은 작업의 상태만 바뀌면(자동 재시도) 수가 늘지 않음" same "$(count)" 6
+check "거부: 빈 고객 귀책 목록" expect_fail v2 x1 5 3 "array[]::text[]"
+check "거부: 빈 문자열 앞머리" expect_fail v2 x1 5 3 "array['']"
+check "거부: 면제 상한 음수" expect_fail v2 x1 5 -1
+check "거부: 면제 상한 11" expect_fail v2 x1 5 11
+check "거부: 한도 0" expect_fail v2 x1 0 3
+check "거부: 고객(authenticated) 실행" expect_fail as_user "$C1" "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT)"
+check "거부: anon 실행" expect_fail sql postgres -c "set role anon" -c "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT)"
+check "옛 함수는 그대로 동작(한도 99)" same "$(old o2 99)" t
+
+sql postgres -c "delete from public.jobs where id in ('n1','n2','n3','n4','o2')" >/dev/null
+check "되돌리기" mig rollback/0019_customer_fault_exempt_daily_limit_down.sql
+check "되돌리기 재실행은 멈춤" expect_fail mig rollback/0019_customer_fault_exempt_daily_limit_down.sql
+schema > "$WORK/schema_after.sql"
+check "되돌린 뒤 public 스키마 = 적용 전" cmp -s "$WORK/schema_before.sql" "$WORK/schema_after.sql"
+check "되돌린 뒤 데이터 그대로" same "$(checksum)" "$C0"
+echo "결과: PASS $pass / FAIL $fail"
+[ "$fail" -eq 0 ]

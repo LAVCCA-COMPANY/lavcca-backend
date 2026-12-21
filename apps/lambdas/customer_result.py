@@ -16,7 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
-MIN_VERSION = (2, 3, 2)   # D6
+MIN_VERSION = (2, 3, 6)   # PM 2026-12-21(N-1): v2.3.6 미만의 hits[].reason 은 내부 판정 근거(S·P·계수) — 고객에게 내지 않는다
 MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
@@ -68,8 +68,8 @@ ERROR_POLICY = {
 }
 WORDING_APPROVED = False   # PD-04 승인 전. 배포 전 PM 승인 문구로 바꾸고 True 로(infra/README 배포 절차 확인 항목)
 MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계약 §6 예시(설명용 가상 값) 그대로
-    "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 잘라서 다시 요청해 주세요.",
-    "VIDEO_UNREADABLE": "영상 길이를 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
+    "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 길이를 줄여 다시 요청해 주세요.",
+    "VIDEO_UNREADABLE": "영상을 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
     "TIMEOUT": "처리 시간이 초과되어 분석을 마치지 못했습니다.",
     "ANALYSIS_FAILED": "분석을 완료하지 못했습니다.",
     "REPORT_MISSING": "결과를 만들지 못했습니다. 잠시 후 다시 요청해 주세요.",
@@ -79,8 +79,8 @@ MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계
     # retry_later(M2, PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다려도 다시 돌지 않으므로 재요청을 안내한다
     "UPSTREAM_TRANSIENT": "일시적인 문제로 분석하지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "INTERRUPTED": "분석이 중단되었습니다. 잠시 후 다시 요청해 주세요.",
-    "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다.",
-    "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다.",
+    "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
+    "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
     "NO_AUDIO": "영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
     "NO_SPEECH": "영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
     "ANALYSIS_LIMIT_REACHED": "서비스 사정으로 지금은 분석을 진행하지 못했습니다. 자동으로 다시 실행되지 않습니다. 문의해 주세요.",
@@ -94,6 +94,14 @@ FAILURE_CODE = (("NoSpeechError", "NO_SPEECH"), ("NoAudioError", "NO_AUDIO"), ("
                 ("BUDGET_", "ANALYSIS_FAILED"), ("HALTED", "ANALYSIS_FAILED"),
                 ("VIDEO_TOO_LONG", "VIDEO_TOO_LONG"), ("VIDEO_UNREADABLE", "VIDEO_UNREADABLE"), ("판정 누락", "ANALYSIS_FAILED"),
                 ("리포트 3종 중 누락", "REPORT_MISSING"), ("S3 업로드 실패", "UPLOAD_FAILED"))
+
+# PM 2026-12-21(N-2): 교정·Tier2 단계 소진으로 등급이 유지되는 부분 분석 — 코드는 ANALYSIS_INCOMPLETE 그대로, 문구만 따로
+GRADES_KEPT_MSG = "일부 분석 과정이 완료되지 않았습니다. 확인된 위험 등급은 유지됩니다."
+# S-11(PM 2026-12-21): 한도 도달과 별개인 영구 실패(워커 quality_issues 문구)가 함께 적힌 failed 는 한도 도달로 덮어쓰지 않는다
+INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
+
+# S-6(PM 2026-12-21): 일일 한도 면제에서 빼는 고객 귀책 실패의 jobs.error 앞머리 — 위 표에서만 만든다
+CUSTOMER_FAULT_PREFIXES = tuple(p for p, c in FAILURE_CODE if ERROR_POLICY[c][1] == "customer")
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -118,9 +126,13 @@ def risk_model(report) -> str | None:
 
 
 def _check_version(report) -> str:
+    if isinstance(report, dict) and "risk_scoring" not in report:   # 위험 라벨 이전 엔진의 리포트
+        raise LegacyResult()
     v = risk_model(report)
     m = VERSION_RE.match(v) if v else None
-    if not m or tuple(int(x) for x in m.groups()) < MIN_VERSION:   # 문자열 비교 금지, 형식이 다르면 미만
+    if not m:   # PM 2026-12-21(N-3): 버전이 없거나 형식이 깨진 결과는 구버전 정상 결과가 아니라 변환 실패
+        raise ConversionError("엔진 버전 형식")
+    if tuple(int(x) for x in m.groups()) < MIN_VERSION:   # 문자열 비교 금지
         raise LegacyResult()
     if tuple(int(x) for x in m.groups()) > MAX_VERSION:
         raise ConversionError(f"검증 안 된 엔진 버전 {v}")
@@ -140,6 +152,8 @@ def job_error(status: str, error: str | None) -> dict | None:
     if status != "failed":
         return None
     code = next((c for prefix, c in FAILURE_CODE if e.startswith(prefix)), None)
+    if code == "ANALYSIS_LIMIT_REACHED" and any(m in e for m in INDEPENDENT_FAILURE_MARKS):
+        code = "ANALYSIS_FAILED"
     if code is None:
         if "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
             code = "QUEUE_TIMEOUT"
@@ -407,7 +421,9 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         "axes": {a: _axis(a, items, unexplained) for a in AXIS_NAME},
         "reference_c": {"name": "참고 기록", "items": ["C01", "C02"]},
         "items": items, "hits": hits, "copyright": copyright_,
-        "error": error_obj(primary) if primary else None,
+        # 검사하지 못한 항목이 없는데 있다고 안내하지 않는다(N-2)
+        "error": (dict(error_obj(primary), message=GRADES_KEPT_MSG) if budget_only and not reasons
+                  else error_obj(primary) if primary else None),
         "error_details": [{"code": c, "items": reasons[c]} for c in order if c in reasons and c != primary],
     }
     _check_shape(out)

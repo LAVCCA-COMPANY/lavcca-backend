@@ -33,7 +33,7 @@ def _hit(label, item, score, level, start=None, end=None, loc=None, review=False
 
 
 def _engine(items=None, hits=(), cr_level="SAFE", requested=True, cr_ok=True, genre=("G02", "게임"),
-            version="risk-labels/v2.3.2", duration=287.0):
+            version="risk-labels/v2.3.6", duration=287.0):
     its = {c: _item() for c in cr.ITEMS}
     if requested and cr_ok:
         its["B03"] = _item(reason="copyright_detector", level={"LOW": "CARE", "MEDIUM": "ALERT", "HIGH": "DANGER"}.get(cr_level, cr_level))
@@ -70,7 +70,7 @@ def test_example_6_1_ok_with_risk():
     out = cr.build(_job(j, name="game_stream.mp4"), rep, jr)
     assert out["status"] == "ok" and out["error"] is None and out["error_details"] == []
     assert out["generated_at"] == "2026-12-09T10:00:00+09:00"
-    assert out["engine"] == {"risk_model": "risk-labels/v2.3.2", "suggestion_rules": "suggestion-rules/v1"}
+    assert out["engine"] == {"risk_model": "risk-labels/v2.3.6", "suggestion_rules": "suggestion-rules/v1"}
     assert out["video"] == {"input_name": "game_stream.mp4", "duration_sec": 287.0, "source_id": None}
     assert out["genre"] == {"code": "G02", "name": "게임"}
     assert out["coverage"] == {"status": "complete", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []}
@@ -140,7 +140,7 @@ def test_example_6_4_failed():
         "genre": None, "coverage": {"status": "none", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []},
         "axes": None, "reference_c": None, "items": [], "hits": [],
         "copyright": {"requested": True, "status": "failed", "level": None, "suggestion": None},
-        "error": {"code": "VIDEO_UNREADABLE", "message": "영상 길이를 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
+        "error": {"code": "VIDEO_UNREADABLE", "message": "영상을 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
                   "retryable": False, "fault": "customer"},
         "error_details": []}
     assert cr.build_failed(_job("d" * 32, "failed", requested=False), cr.job_error("failed", ""))["copyright"]["status"] == "not_requested"
@@ -294,6 +294,7 @@ def test_refine_or_tier2_budget_exhaustion_keeps_grades_but_stays_partial():
     out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine)"), rep, jr)
     assert (out["status"], out["coverage"]["status"]) == ("partial", "partial")
     assert (out["error"]["code"], out["error"]["retryable"], out["error_details"]) == ("ANALYSIS_INCOMPLETE", False, [])
+    assert out["error"]["message"] == "일부 분석 과정이 완료되지 않았습니다. 확인된 위험 등급은 유지됩니다."   # N-2: 못 한 항목이 있다고 말하지 않는다
     assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
     assert all(i["check_reason"] != "transcript_incomplete" for i in out["items"])
 
@@ -425,7 +426,7 @@ def test_transcript_gap_axis_flag_must_be_bool(flag):
 def test_version_string_must_be_plain_ascii_numbers(version):
     job, rep, jr = _fx("ok_copyright_care")
     rep["risk_scoring"]["version"] = version
-    with pytest.raises(cr.LegacyResult):   # 형식이 다르면 D6 대로 미만 취급 — 그 문자열이 고객 결과로 나가지 않는다
+    with pytest.raises(cr.ConversionError):   # 형식이 깨진 버전은 변환 실패(N-3) — 그 문자열이 고객 결과로 나가지 않는다
         cr.build(job, rep, jr)
 
 
@@ -443,6 +444,29 @@ def test_no_speech_and_no_audio_agree_between_internal_and_customer_tables():
         inner, outer = api.classify_failure("failed", err), cr.job_error("failed", err)
         assert inner["code"] == outer["code"] == code and inner["retryable"] is outer["retryable"] is False
         assert inner["message"] == outer["message"]
+
+
+def test_grades_kept_wording_is_not_used_when_something_was_not_checked():
+    """교정 소진 + 저작권 검사 실패: 검사하지 못한 항목이 있으므로 일반 문구."""
+    job, rep, jr = _fx("copyright_failed_c_uncertain", "partial")
+    rep["meta"].update(refine_failed_budget=1, llm_budget_exceeded=[{"stage": "refine"}])
+    out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["message"] == cr.MESSAGES["ANALYSIS_INCOMPLETE"]
+
+
+@pytest.mark.parametrize("error,code", [
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 risk) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine) — SAFE 로 읽지 말 것. Tier2 판정 보류 3건", "ANALYSIS_FAILED"),
+])
+def test_s11_limit_code_does_not_cover_an_independent_failure(error, code):
+    """S-11(PM 2026-12-21): 한도 도달이 원인이면 ANALYSIS_LIMIT_REACHED, 별개의 영구 실패가 함께 적혀 있으면 덮어쓰지 않는다."""
+    out = cr.job_error("failed", error)
+    assert (out["code"], out["retryable"]) == (code, False)
+
+
+def test_customer_fault_prefixes_for_the_daily_limit_come_from_the_error_table():
+    assert set(cr.CUSTOMER_FAULT_PREFIXES) == {"NoSpeechError", "NoAudioError", "VIDEO_TOO_LONG", "VIDEO_UNREADABLE"}
 
 
 def test_r1_limit_reached_items_have_no_grade():
@@ -557,12 +581,32 @@ def test_out_of_contract_input_is_conversion_error(mutate):
         cr.build(_job("j1"), rep, jr)
 
 
-@pytest.mark.parametrize("version", ["risk-labels/v2.3.1", "risk-labels/v2.3", "risk-labels/v2.2.9", "v2.3.5",
-                                     "risk-labels/v2.3.10x", None, 232])
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.1", "risk-labels/v2.2.9", "risk-labels/v2.3.2", "risk-labels/v2.3.5",
+                                     "risk-labels/v1.0.0", "risk-labels/v0.0.0"])
 def test_d6_legacy(version):
-    rep, jr = _engine(version=version)
+    """PM 2026-12-21(N-1): 지원 범위 v2.3.6~v2.3.9. 그 미만은 이전 결과 형식 — reason(내부 판정 근거)이 고객에게 나가지 않는다."""
+    rep, jr = _engine(version=version, hits=[_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)])
+    rep["risk_scoring"]["hits"][0]["reason"] = "A01L01 정의 충족. S=0.8 P=0.6 CM2 적용"
     with pytest.raises(cr.LegacyResult):
         cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3", "v2.3.5", "risk-labels/v2.3.10x", "risk-labels/v2.3.8 ", "risk-labels/v2.3.8-rc1",
+                                     "", None, 232, ["risk-labels/v2.3.8"]])
+def test_damaged_version_is_a_conversion_failure_not_a_legacy_result(version):
+    """PM 2026-12-21(N-3): 형식이 깨진 결과를 구버전 정상 결과로 보이지 않는다."""
+    rep, jr = _engine(version=version)
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+    rep["risk_scoring"] = None
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.6", "risk-labels/v2.3.7", "risk-labels/v2.3.8", "risk-labels/v2.3.9"])
+def test_supported_engine_range(version):
+    rep, jr = _engine(version=version)
+    assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == version
 
 
 def test_d6_numeric_compare_and_missing_scoring():

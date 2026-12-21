@@ -36,6 +36,17 @@ def test_create_job_counts_and_inserts_in_one_db_call(env, monkeypatch):
                                             "p_input_name": "a.mp4", "p_include_copyright": False, "p_daily_limit": 5})]
 
 
+def test_fault_exempt_switch_calls_the_new_function(env, monkeypatch):
+    """S-6(PM 2026-12-21): 스위치가 있을 때만 0019 함수를 부른다. 고객 귀책 목록은 서버가 만든다(요청으로 못 바꾼다)."""
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
+    calls, sb = [], FakeSupa()
+    monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or True)
+    assert _create(sb)["statusCode"] == 201
+    fn, args = calls[0]
+    assert fn == "lavcca_create_job_v2" and args["p_exempt_max"] == 3 and args["p_daily_limit"] == 5
+    assert set(args["p_customer_fault"]) == {"NoSpeechError", "NoAudioError", "VIDEO_TOO_LONG", "VIDEO_UNREADABLE"}
+
+
 def test_daily_limit_comes_from_env(env, monkeypatch):
     monkeypatch.setenv("DAILY_JOB_LIMIT", "2")
     assert _create(FakeSupa(used=1))["statusCode"] == 201

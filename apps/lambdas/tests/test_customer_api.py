@@ -99,6 +99,18 @@ def test_job_object_unverified_engine_version_is_not_done():
         r["risk_scoring"]["version"] = "risk-labels/v2.3.1"
     assert _call("ok", mutate=newer)[1]["display_status"] == "failed" and _call("ok", route="/result", mutate=newer)[0] == 500
     assert (_call("ok", mutate=older)[1]["display_status"], _call("ok", mutate=older)[1]["error"]) == ("done", None)
+    for v in ("risk-labels/v2.3.5", "risk-labels/v2.3.2"):   # N-1: v2.3.6 미만은 이전 결과 형식 — 완료 유지, 결과는 409(재분석을 권하지 않는다)
+        def old(r, j, v=v):
+            r["risk_scoring"]["version"] = v
+        assert _call("ok", mutate=old)[1]["display_status"] == "done"
+        code, body = _call("ok", route="/result", mutate=old)
+        assert (code, body["code"]) == (409, "LEGACY_RESULT") and "다시 분석" not in body["error"] and "보존" in body["error"]
+    for v in ("risk-labels/v2.3", None, "risk-labels/v2.3.8-rc1"):   # N-3: 손상된 결과는 구버전 완료가 아니라 변환 실패
+        def bad(r, j, v=v):
+            r["risk_scoring"]["version"] = v
+        st = _call("ok", mutate=bad)[1]
+        assert (st["status"], st["display_status"], st["error"]["code"], st["error"]["retryable"]) == ("ok", "failed", "ANALYSIS_FAILED", False)
+        assert _call("ok", route="/result", mutate=bad)[0] == 500
     legacy_partial = _call("partial", mutate=older)[1]   # 구 엔진 부분 분석: error 없이 보이지 않는다
     assert (legacy_partial["display_status"], legacy_partial["error"]["code"]) == ("done_partial", "ANALYSIS_INCOMPLETE")
 
