@@ -282,6 +282,9 @@ def test_redrive_lambda_is_admin_invoke_only_with_minimal_role():
     block = lambda name: re.search(rf"\n  {name}:[^\n]*\n([\s\S]*?)(?=\n  [A-Za-z]+:\n|\n  # )", t).group(1)   # noqa: E731
     fn, role = block("RedriveFunction"), block("RedriveRole")
     assert "Handler: dispatcher.redrive" in fn and "Role: !GetAtt RedriveRole.Arn" in fn
+    # 기본은 셋 다 만들지 않는다(IAM 역할 신설은 별도 PM 승인) — RedriveEnabled="true" 일 때만
+    assert re.search(r'RedriveEnabled:\n    Type: String\n    Default: "false"', t) and 'RedriveOn: !Equals [!Ref RedriveEnabled, "true"]' in t
+    assert all("Condition: RedriveOn" in block(n) for n in ("RedriveFunction", "RedriveRole", "RedriveLogGroup"))
     assert "!GetAtt RedriveFunction.Arn" not in t and "FunctionName: !Ref RedriveFunction" not in t   # 트리거·호출 허용 없음
     assert "ReservedConcurrentExecutions" not in fn                     # 계정 동시 실행 할당량을 더 묶지 않는다
     assert sorted(a.strip() for a in re.findall(r"Action: \[?([a-z:A-Z, ]+)\]?", role)) == sorted(
