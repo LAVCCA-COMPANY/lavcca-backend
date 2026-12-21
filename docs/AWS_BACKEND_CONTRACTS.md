@@ -29,6 +29,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업 **또는 남의 작업**(존재를 알리지 않음) / 없는 경로 | 아니오 |
 | 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음 | 상태 확인 후 |
 | 409 | `LEGACY_RESULT` | `GET /jobs/{id}/result`: 결과 생성 기준이 risk-labels v2.3.2 미만(정수 비교, 형식 다르면 미만 — 고객 계약 r3.4 D6) | 재분석 |
+| 409 | `JOB_CANCELED` | `GET /jobs/{id}/result`·`/files`(고객): 취소된 작업 — 결과가 없고 다시 조회해도 생기지 않는다(r3.5 후보 M3, PM 2026-12-21). `RESULT_NOT_READY` 와 구분 |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
 | 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |

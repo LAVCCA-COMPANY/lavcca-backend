@@ -35,8 +35,9 @@ RISKY = LEVELS[1:]
 CR_LEVEL = {"HIGH": "DANGER", "MEDIUM": "ALERT", "LOW": "CARE", "SAFE": "SAFE"}   # mvp_ver_1_9_3._CR_LEVEL_TO_NATAM
 INCOMPLETE = ("undetermined", "pending_review", "failed")   # A·B 의 partial 사유(§3-2)
 EXCLUDED = ("not_requested", "unsupported")                 # 검사 범위 밖(D3)
-NOT_CHECKED_RULE = {   # §3-6 ①~④. 이 밖의 사유(엔진 v2.3.5 budget_exceeded 등)는 변환 오류 — R1 PM 결정 전
+NOT_CHECKED_RULE = {   # §3-6 ①~④-2. 이 밖의 사유는 변환 오류
     "evaluation_failed": ("failed", "evaluation_failed"),
+    "budget_exceeded": ("failed", "limit_reached"),   # R1(PM 2026-12-21): 한도 도달로 못 본 항목 — 등급 없음
     "copyright_not_requested": ("not_requested", "copyright_not_requested"),
     "copyright_failed": ("failed", "copyright_failed"),
     "no_checkable_media": ("unsupported", "media_not_supported"),
@@ -61,6 +62,9 @@ ERROR_POLICY = {
     "ANALYSIS_FAILED": (False, "system"), "REPORT_MISSING": (True, "system"), "UPLOAD_FAILED": (True, "system"),
     "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (True, "system"),
     "INTERRUPTED": (True, "system"), "ANALYSIS_INCOMPLETE": (False, "system"), "COPYRIGHT_FAILED": (True, "system"),
+    # r3.5 후보(PM 2026-12-21 R2·R3). 모두 재요청을 권하지 않는다
+    "NO_AUDIO": (False, "customer"), "NO_SPEECH": (False, "customer"), "ANALYSIS_LIMIT_REACHED": (False, "system"),
+    "RESULT_UNCONFIRMED": (False, "system"), "REFERENCE_INCOMPLETE": (False, "system"),
 }
 WORDING_APPROVED = False   # PD-04 승인 전. 배포 전 PM 승인 문구로 바꾸고 True 로(infra/README 배포 절차 확인 항목)
 MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계약 §6 예시(설명용 가상 값) 그대로
@@ -72,16 +76,26 @@ MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계
     "UPLOAD_FAILED": "결과를 저장하지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다. 잠시 후 다시 요청해 주세요.",
     "INTERNAL": "분석 중 오류가 발생했습니다. 잠시 후 다시 요청해 주세요.",
-    # retry_later(M2): 시스템이 같은 작업을 자동 재투입할 수 있다(dispatcher 4c) — 새 요청은 새 작업·일일 한도·비용이 된다 → 재요청을 권하지 않는다
-    "UPSTREAM_TRANSIENT": "외부 AI 서비스의 일시 오류로 분석이 멈춰 있습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
-    "INTERRUPTED": "분석이 중단되었습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
+    # retry_later(M2, PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다려도 다시 돌지 않으므로 재요청을 안내한다
+    "UPSTREAM_TRANSIENT": "일시적인 문제로 분석하지 못했습니다. 잠시 후 다시 요청해 주세요.",
+    "INTERRUPTED": "분석이 중단되었습니다. 잠시 후 다시 요청해 주세요.",
     "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다.",
     "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다.",
+    "NO_AUDIO": "영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
+    "NO_SPEECH": "영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
+    "ANALYSIS_LIMIT_REACHED": "서비스 사정으로 지금은 분석을 진행하지 못했습니다. 자동으로 다시 실행되지 않습니다. 문의해 주세요.",
+    "RESULT_UNCONFIRMED": "분석 응답을 확인하지 못해 분석을 마치지 못했습니다. 같은 영상을 다시 요청하면 새 분석으로 처음부터 진행됩니다.",
+    "REFERENCE_INCOMPLETE": "참고 기록 항목 일부를 검사하지 못했습니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
 }
-# R3 보류(PM 결정 전): r3.4 §5 에 없는 실패. INTERNAL(retryable=true)로 보내면 재시도·재과금을 유도한다 →
-# 재시도를 권하지 않는 r3.4 코드 ANALYSIS_FAILED 로 임시 대응. 결정이 나면 이 줄만 바꾼다
-HELD_FAILURES = ("NoSpeechError", "NoAudioError", "LLM_BUDGET_EXCEEDED", "LLM_RESULT_UNKNOWN", "BUDGET_", "HALTED")
+# R3(PM 2026-12-21): jobs.error 앞머리 → 고객 코드. 긴 앞머리가 먼저(BUDGET_EXCEEDED < BUDGET_)
+FAILURE_CODE = (("NoSpeechError", "NO_SPEECH"), ("NoAudioError", "NO_AUDIO"), ("LLM_BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"),
+                ("BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"), ("LLM_RESULT_UNKNOWN", "RESULT_UNCONFIRMED"),
+                # 묶는 범위 미결(§F S-10): 보류·확인 장애·긴급 중단은 한도 도달로 단정하지 않는다 — 재요청을 권하지 않는 코드로만
+                ("BUDGET_", "ANALYSIS_FAILED"), ("HALTED", "ANALYSIS_FAILED"),
+                ("VIDEO_TOO_LONG", "VIDEO_TOO_LONG"), ("VIDEO_UNREADABLE", "VIDEO_UNREADABLE"), ("판정 누락", "ANALYSIS_FAILED"),
+                ("리포트 3종 중 누락", "REPORT_MISSING"), ("S3 업로드 실패", "UPLOAD_FAILED"))
 
+COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
             "reference_c", "items", "hits", "copyright", "error", "error_details"}
 AXIS_KEYS = {"name", "level", "check_status", "incomplete_items", "excluded_items", "driving_items"}
@@ -125,24 +139,14 @@ def job_error(status: str, error: str | None) -> dict | None:
         return error_obj("UPSTREAM_TRANSIENT" if ("Gemini" in e or "429" in e) else "INTERRUPTED")
     if status != "failed":
         return None
-    if e.startswith(HELD_FAILURES):
-        code = "ANALYSIS_FAILED"
-    elif e.startswith("VIDEO_TOO_LONG"):
-        code = "VIDEO_TOO_LONG"
-    elif e.startswith("VIDEO_UNREADABLE"):
-        code = "VIDEO_UNREADABLE"
-    elif e.startswith("판정 누락"):
-        code = "ANALYSIS_FAILED"
-    elif e.startswith("리포트 3종 중 누락"):
-        code = "REPORT_MISSING"
-    elif e.startswith("S3 업로드 실패"):
-        code = "UPLOAD_FAILED"
-    elif "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
-        code = "QUEUE_TIMEOUT"
-    elif e.startswith("제한 시간") or "실행 시간 초과" in e:   # 워커 SIGALRM · reconcile
-        code = "TIMEOUT"
-    else:
-        code = "INTERNAL"
+    code = next((c for prefix, c in FAILURE_CODE if e.startswith(prefix)), None)
+    if code is None:
+        if "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
+            code = "QUEUE_TIMEOUT"
+        elif e.startswith("제한 시간") or "실행 시간 초과" in e:   # 워커 SIGALRM · reconcile
+            code = "TIMEOUT"
+        else:   # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다(INTERNAL 은 retryable=true)
+            code = "ANALYSIS_FAILED"
     return error_obj(code)
 
 
@@ -183,8 +187,8 @@ def _suggest(rule, level, location, needs_review) -> dict:
     return {"action": action, "text": ("사람 확인 후 " + text) if needs_review else text}
 
 
-def _item_status(code, v, copyright_status) -> tuple:
-    """§3-6 ①~⑨, 처음 맞는 규칙 하나."""
+def _item_status(code, v, copyright_status, gaps=False) -> tuple:
+    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4)."""
     st, why = v.get("status"), v.get("status_reason")
     if st == "NOT_CHECKED":
         if why not in NOT_CHECKED_RULE:
@@ -205,6 +209,8 @@ def _item_status(code, v, copyright_status) -> tuple:
         if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
             raise ConversionError("B03: copyright_detector 인데 저작권 status 가 ok 아님")
         return "checked", None
+    if gaps:   # ⑦-2(R4): 자막 근거가 빠졌다 — 검사했다고도 SAFE 라고도 하지 않는다(CARE 이상 등급은 build 가 남긴다)
+        return "undetermined", "transcript_incomplete"
     if v.get("unchecked_labels"):
         return "partially_checked", "media_not_supported"
     return "checked", None
@@ -247,7 +253,8 @@ def _hits(job_id, scoring) -> list:
     return out
 
 
-def _axis(axis, items) -> dict:
+def _axis(axis, items, unexplained=False) -> dict:
+    """unexplained = 사유 항목 없이 partial(§3-4 ③) — 어느 항목이 빠졌는지 모르므로 축을 완전·SAFE 로 두지 않는다."""
     mine = [i for i in items if i["axis"] == axis]
     incomplete = [i["code"] for i in mine if i["check_status"] in INCOMPLETE]
     risky = [i["level"] for i in mine if i["level"] in RISKY]
@@ -255,8 +262,8 @@ def _axis(axis, items) -> dict:
     if top is None:
         # 확인된 위험 없음: 완전하면 SAFE. 단, 실제로 검사한 항목이 하나도 없으면 SAFE 로 쓰지 않는다(SAFE 금지 원칙)
         checked = any(i["check_status"] in ("checked", "partially_checked") for i in mine)
-        top = "SAFE" if not incomplete and checked else None
-    return {"name": AXIS_NAME[axis], "level": top, "check_status": "incomplete" if incomplete else "complete",
+        top = "SAFE" if not incomplete and checked and not unexplained else None
+    return {"name": AXIS_NAME[axis], "level": top, "check_status": "incomplete" if incomplete or unexplained else "complete",
             "incomplete_items": incomplete, "excluded_items": [i["code"] for i in mine if i["check_status"] in EXCLUDED],
             "driving_items": [i["code"] for i in mine if top in RISKY and i["level"] == top]}
 
@@ -288,8 +295,10 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     scoring = report["risk_scoring"]
     if scoring.get("evaluation_status") not in ("ok", "partial"):
         raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
-    if scoring.get("transcript_gaps"):   # R4(v2.3.8): 전사 못 한 구간 — 계약 규칙 없음, 완전 분석으로 내보내지 않는다
-        raise ConversionError("transcript_gaps 있음(계약 r3.4 규칙 없음)")
+    gaps = scoring.get("transcript_gaps") or []   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다
+    flags = [a.get("transcript_gaps") for a in (scoring.get("axes") or {}).values() if isinstance(a, dict)]
+    if not isinstance(gaps, list) or any(f is True for f in flags) != bool(gaps):   # 목록과 축 표시가 어긋나면 추정하지 않는다
+        raise ConversionError("transcript_gaps 형식")
     eng = scoring.get("items")
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):
         raise ConversionError("항목 집합이 계약 15개와 다름")
@@ -301,9 +310,9 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         v = eng[code]
         if not isinstance(v, dict):
             raise ConversionError(f"{code}: 항목 형식")
-        cs, reason = _item_status(code, v, copyright_["status"])
+        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps))
         lv = v.get("level") if v.get("level") in LEVELS else None   # UNKNOWN·null·N/A → null
-        if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):
+        if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):   # SAFE → null
             lv = None
         mine = [h for h in hits if h["item_code"] == code]
         items.append({"code": code, "name": name, "axis": axis, "level": lv, "check_status": cs, "check_reason": reason,
@@ -317,15 +326,28 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         raise ConversionError("B03 ↔ 저작권 결과 불일치")
 
     final = [i for i in items if i["axis"] in AXIS_NAME]
-    incomplete = [{"code": i["code"], "check_status": i["check_status"]} for i in final if i["check_status"] in INCOMPLETE]
-    excluded = [{"code": i["code"], "check_status": i["check_status"]} for i in final if i["check_status"] in EXCLUDED]
-    status = "partial" if incomplete else "ok"   # §3-4: 작업 status 도 coverage 로(R2 — C-12 와의 충돌은 PM 결정 전)
+    incomplete, reference, excluded = ([{"code": i["code"], "check_status": i["check_status"]} for i in group if i["check_status"] in kinds]
+                                       for group, kinds in ((final, INCOMPLETE), ([i for i in items if i["axis"] == "C"], INCOMPLETE),
+                                                            (final, EXCLUDED)))
+    # §3-4(R2·R4, PM 2026-12-21): A·B 미완료, C 미완료, 작업 partial, 전사 누락 — 하나라도 있으면 partial. ok 로 올리지 않는다
+    status = "partial" if incomplete or reference or gaps or job["status"] == "partial" else "ok"
+    # C 만 미완료라고 말하려면 워커 기록도 그래야 한다. 아니면 사유를 모르는 partial — 축을 완전·SAFE 로 두지 않는다
+    err = str(job.get("error") or "") if job["status"] == "partial" else ""
+    why = {i["check_reason"] for i in items}
+    reference_only = bool(reference) and not incomplete and not gaps and err.startswith("PARTIAL_RECORD_ONLY")
+    # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
+    hidden = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why) \
+        or (err.startswith("LLM_RESULT_UNKNOWN") and "evaluation_failed" not in why)
+    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only))
 
     reasons = {}
     for i in incomplete:
         code = "COPYRIGHT_FAILED" if i["code"] == "B03" and b03["check_reason"] == "copyright_failed" else "ANALYSIS_INCOMPLETE"
         reasons.setdefault(code, []).append(i["code"])
-    primary = next((c for c in ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED") if c in reasons), None)
+    if reference:
+        reasons["REFERENCE_INCOMPLETE"] = [i["code"] for i in reference]
+    order = ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE")
+    primary = "ANALYSIS_INCOMPLETE" if unexplained else next((c for c in order if c in reasons), None)
 
     out = {
         "schema": SCHEMA, "job_id": job["id"], "status": status,
@@ -333,14 +355,13 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         "engine": {"risk_model": version, "suggestion_rules": SUGGESTION_RULES},
         "video": _video(job, report, job_result),
         "genre": _genre(scoring),
-        "coverage": {"status": "partial" if incomplete else "complete", "incomplete_items": incomplete,
-                     "excluded_items": excluded},
-        "axes": {a: _axis(a, items) for a in AXIS_NAME},
+        "coverage": {"status": "partial" if status == "partial" else "complete", "incomplete_items": incomplete,
+                     "reference_incomplete_items": reference, "excluded_items": excluded},
+        "axes": {a: _axis(a, items, unexplained) for a in AXIS_NAME},
         "reference_c": {"name": "참고 기록", "items": ["C01", "C02"]},
         "items": items, "hits": hits, "copyright": copyright_,
         "error": error_obj(primary) if primary else None,
-        "error_details": [{"code": c, "items": reasons[c]} for c in ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED")
-                          if c in reasons and c != primary],
+        "error_details": [{"code": c, "items": reasons[c]} for c in order if c in reasons and c != primary],
     }
     _check_shape(out)
     return out
@@ -357,7 +378,8 @@ def build_failed(job: dict, error: dict) -> dict:
         "schema": SCHEMA, "job_id": job["id"], "status": "failed", "generated_at": job.get("finished_at") or _now(),
         "engine": {"risk_model": None, "suggestion_rules": SUGGESTION_RULES},
         "video": {"input_name": job.get("input_name"), "duration_sec": None, "source_id": None},
-        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "excluded_items": []},
+        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "reference_incomplete_items": [],
+                                    "excluded_items": []},
         "axes": None, "reference_c": None, "items": [], "hits": [],
         "copyright": {"requested": requested, "status": "failed" if requested else "not_requested", "level": None,
                       "suggestion": None},
@@ -369,7 +391,7 @@ def build_failed(job: dict, error: dict) -> dict:
 
 def _check_shape(out: dict) -> None:
     """D10: 출력 키 = 계약 표. assert 가 아니라 예외(-O 에서도 동작)."""
-    bad = set(out) != TOP_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
+    bad = set(out) != TOP_KEYS or set(out["coverage"]) != COVERAGE_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
         or any(set(h) != HIT_KEYS for h in out["hits"]) \
         or (out["axes"] is not None and any(set(a) != AXIS_KEYS for a in out["axes"].values()))
     if bad:

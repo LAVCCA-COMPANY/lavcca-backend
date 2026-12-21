@@ -203,6 +203,16 @@ def test_submit_blocks_too_long_before_reservation(env, monkeypatch, lane_env, l
         assert sb.jobs["j1"]["status"] == "uploading" and sb.budget.rows("j1") == [] and sqs.sent == []   # 예약·큐 0 = 비용 0
 
 
+@pytest.mark.parametrize("seconds,code", [(899, 202), (901.5, 400)])
+def test_customer_submit_limit_is_900_seconds(env, monkeypatch, seconds, code):
+    """S-7(PM 2026-12-21): 고객 경로만 900초. 공용 lane 의 내부 제출 상한(1800, 위 시험)은 그대로."""
+    monkeypatch.setenv("MAX_VIDEO_SEC", "1800")
+    sb, s3 = FakeSupa(jobs={"j1": _job()}), RangeS3("uploads/j1/a.mp4", mp4(seconds))
+    status, body = _call(sb, _ev("POST", "/jobs/j1/submit", {}), s3=s3)[:2]
+    assert status == code and (code == 202 or body["code"] == "VIDEO_TOO_LONG")
+    assert code == 202 or (sb.jobs["j1"]["status"] == "uploading" and sb.budget.rows("j1") == [])
+
+
 def test_submit_unreadable_or_other_format_falls_back_to_worker(env, monkeypatch):
     monkeypatch.setenv("MAX_VIDEO_SEC", "1800")
     sb, s3 = FakeSupa(jobs={"j1": _job()}), RangeS3("uploads/j1/a.mp4", b"\0" * 100)

@@ -140,6 +140,16 @@ def test_retry_later_requeue_respects_lane(world, monkeypatch):
     assert dispatcher.reconcile()["retried"] == [] and world.db.jobs["s"]["status"] == "retry_later"
 
 
+def test_retry_later_requeue_skips_customer_jobs(world, monkeypatch):
+    """M2(PM 2026-12-21): 고객 작업(user_id 있음)은 4c 가 켜져 있어도 다시 넣지 않는다 — 재요청은 고객이 새 작업으로."""
+    monkeypatch.setenv("RETRY_LATER_SINCE", "2026-11-30T00:00:00Z")
+    for jid, user in (("cust", "u-1"), ("team", None)):
+        world.submit(jid)
+        world.db.jobs[jid].update(status="retry_later", user_id=user)
+    world.sqs.msgs.clear()
+    assert dispatcher.reconcile()["retried"] == ["team"] and world.db.jobs["cust"]["status"] == "retry_later"
+
+
 def test_retry_later_requeue_never_touches_jobs_submitted_before_deploy(world, monkeypatch):
     """배포 전에 제출된 retry_later 는 비승인 유료 재실행이 되므로 대상이 아니다. 설정이 없거나 틀리면 기능 꺼짐."""
     world.submit("old")

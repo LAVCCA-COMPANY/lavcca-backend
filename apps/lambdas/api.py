@@ -67,7 +67,8 @@ INTERNAL_FILES = ("report.pdf", "report.md", "_internal/report.json")   # 팀원
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})(?:/(submit|files|cancel|result))?\Z")
 CUSTOMER_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error,report_prefix"
 DISPLAY_STATUS = {"uploading": "waiting_upload", "queued": "queued", "running": "analyzing", "ok": "done",
-                  "partial": "done_partial", "failed": "failed", "retry_later": "failed"}   # 계약 r3.4 §2-1
+                  "partial": "done_partial", "failed": "failed", "retry_later": "failed",
+                  "canceled": "canceled"}   # 계약 r3.4 §2-1 + canceled(M3, PM 2026-12-21)
 INTERNAL_JOB_RE = re.compile(r"^/internal/v1/(sandbox/)?jobs/([A-Za-z0-9_-]{1,64})(/submit|/files|/cancel)?\Z")
 INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error"
 INTERNAL_FILE_FIELDS = "id,status,report_prefix,lane,owner_principal"   # 결과 폴더가 lane·팀원에 따라 다르다
@@ -242,7 +243,10 @@ def create_job(user, body):
 
 
 def submit_job(user, job_id, body):
-    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body)
+    # S-7(PM 2026-12-21): 고객 영상 상한 900초. 내부·Sandbox 상한은 그대로
+    # shortcut: 길이를 못 읽으면 워커 상한(공용 1800)까지 통과한다, 워커에 고객 상한을 넘기는 변경(이미지 재배포)은 승인 뒤
+    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
+                   limit_env="CUSTOMER_MAX_VIDEO_SEC")
 
 
 # lavcca_budget_submit 거부 코드 → HTTP. 모르는 코드는 503(안전한 쪽 — 큐에 넣지 않는다)
@@ -253,7 +257,7 @@ BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": 
                "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
 
 
-def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
+def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env=None):
     if body is None:
         return _err(400, "INVALID_JSON", "JSON 본문 필요")
     genre = body.get("genre")
@@ -278,7 +282,8 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
             or ctype != MIME.get(os.path.splitext(job["input_key"])[1])):
         return _err(400, "UPLOAD_MISMATCH", "업로드된 파일의 크기·형식이 요청과 다릅니다.")
     # 4g: 예약·큐 전에 실제 파일 길이로 거른다(유료 실행 0). 상한은 lane 별(공용 1800, Sandbox 900 — 워커 MAX_VIDEO_SEC 와 같은 값)
-    limit = int(_env("SANDBOX_MAX_VIDEO_SEC" if queue_env == "SANDBOX_QUEUE_URL" else "MAX_VIDEO_SEC", "1800"))
+    limit = int(_env(limit_env, "900") if limit_env else
+                _env("SANDBOX_MAX_VIDEO_SEC" if queue_env == "SANDBOX_QUEUE_URL" else "MAX_VIDEO_SEC", "1800"))
     try:
         seconds = probe_duration(job["input_key"], size)
     except Exception as e:   # 읽기 실패는 막지 않는다 — 워커가 엔진 전에 다시 잰다
@@ -429,8 +434,14 @@ def _result_prefix(job) -> str:
     raise RuntimeError("report_prefix 가 이 작업의 결과 폴더가 아님")
 
 
+JOB_CANCELED_MSG = "취소한 작업이라 결과가 없습니다."   # M3: RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
+
+
 def job_files(user, job_id):
-    return _files(_owned_job(user["id"], job_id), job_id, CUSTOMER_FILES)
+    job = _owned_job(user["id"], job_id)
+    if job and job["status"] == "canceled":
+        return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
+    return _files(job, job_id, CUSTOMER_FILES)
 
 
 def _load_internal(job):
@@ -446,23 +457,22 @@ def job_status(user, job_id):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     st = job["status"]
-    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태 — 추정해 보이지 않는다(PM 결정 전)
+    if st not in DISPLAY_STATUS:   # 계약 밖 상태 — 추정해 보이지 않는다
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
     error, model, display = customer_result.job_error(st, job.get("error")), None, DISPLAY_STATUS[st]
     if st in ("ok", "partial"):
         _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
-        try:   # 원본을 못 읽거나 변환 못 해도 상태는 보여 준다(결과는 /result 가 500)
+        try:
             report, jr = _load_internal(job)
             model = customer_result.risk_model(report)
             out = customer_result.build(job, report, jr)
-            error = out["error"]
-            if out["status"] == "partial":   # 워커 ok 인데 고객 결과 partial 이면 완료로 보이지 않는다
-                display = "done_partial"
+            st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
+        except customer_result.LegacyResult:
+            pass   # D6: 완료된 구 엔진 작업 — r3.4 그대로(/result 는 409 LEGACY_RESULT). 표시 값은 PM 미결
         except Exception as e:
+            # S-5(PM 2026-12-21): 결과를 만들 수 없으면 완료로 보이지 않는다(/result 는 500). 재요청을 권하지 않는 코드로
             print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")
-        if st == "partial" and error is None:   # R2: 워커 partial ↔ 계약 §3-4 ok(C축만 미완료 등). 미완료를 완료로 보이지 않는다
-            print(f"R2 상태 불일치: {job_id} 작업 partial, 고객 결과 ok")
-            error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
+            error, display = customer_result.error_obj("ANALYSIS_FAILED"), "failed"
     return _resp(200, {"job_id": job["id"], "status": st, "display_status": display,
                        "input_name": job.get("input_name"), "source_id": None,
                        "include_copyright": job["include_copyright"],
@@ -476,8 +486,10 @@ def job_result(user, job_id):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     st = job["status"]
-    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태(M3) — 상태 조회와 같이 500. 409 RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
+    if st not in DISPLAY_STATUS:   # 계약 밖 상태 — 상태 조회와 같이 500
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
+    if st == "canceled":
+        return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
     if st == "failed":
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):

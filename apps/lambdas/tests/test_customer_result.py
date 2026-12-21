@@ -73,7 +73,7 @@ def test_example_6_1_ok_with_risk():
     assert out["engine"] == {"risk_model": "risk-labels/v2.3.2", "suggestion_rules": "suggestion-rules/v1"}
     assert out["video"] == {"input_name": "game_stream.mp4", "duration_sec": 287.0, "source_id": None}
     assert out["genre"] == {"code": "G02", "name": "게임"}
-    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "excluded_items": []}
+    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []}
     assert out["axes"]["A"] == {"name": "커뮤니티", "level": "CARE", "check_status": "complete", "incomplete_items": [],
                                 "excluded_items": [], "driving_items": ["A05"]}
     assert out["axes"]["B"]["level"] == "ALERT" and out["axes"]["B"]["driving_items"] == ["B01"]
@@ -110,7 +110,7 @@ def test_example_6_3_partial_b_axis_failed():
                       hits=[_hit("A07L02", "A07", 57.0, "ALERT", 412.5, 418.0)])
     out = cr.build(_job(j, status="partial", name="talk.mp4"), rep, jr)
     assert out["status"] == "partial"
-    assert out["coverage"] == {"status": "partial", "excluded_items": [], "incomplete_items": [
+    assert out["coverage"] == {"status": "partial", "excluded_items": [], "reference_incomplete_items": [], "incomplete_items": [
         {"code": "A03", "check_status": "pending_review"}, {"code": "A07", "check_status": "undetermined"},
         {"code": "B01", "check_status": "failed"}, {"code": "B02", "check_status": "failed"},
         {"code": "B04", "check_status": "failed"}, {"code": "B05", "check_status": "failed"}]}
@@ -137,7 +137,7 @@ def test_example_6_4_failed():
         "schema": "lavcca.result/v1", "job_id": "d" * 32, "status": "failed", "generated_at": "2026-12-09T10:00:00+09:00",
         "engine": {"risk_model": None, "suggestion_rules": "suggestion-rules/v1"},   # 예시는 v2.3.2 — 분석 전 실패는 버전을 모른다(R35-2)
         "video": {"input_name": "broken.mp4", "duration_sec": None, "source_id": None},
-        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "excluded_items": []},
+        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []},
         "axes": None, "reference_c": None, "items": [], "hits": [],
         "copyright": {"requested": True, "status": "failed", "level": None, "suggestion": None},
         "error": {"code": "VIDEO_UNREADABLE", "message": "영상 길이를 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
@@ -150,7 +150,8 @@ def test_example_6_5_copyright_not_requested():
     rep, jr = _engine(requested=False, genre=("G10", "테크·리뷰"))
     out = cr.build(_job("e" * 31 + "5", requested=False, name="review.mp4"), rep, jr)
     assert out["status"] == "ok" and out["video"]["source_id"] is None   # 예시는 가상 ID — 입력 경로가 없어 항상 null
-    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "excluded_items": [{"code": "B03", "check_status": "not_requested"}]}
+    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "reference_incomplete_items": [],
+                               "excluded_items": [{"code": "B03", "check_status": "not_requested"}]}
     assert out["axes"]["B"] == {"name": "플랫폼", "level": "SAFE", "check_status": "complete", "incomplete_items": [],
                                 "excluded_items": ["B03"], "driving_items": []}
     assert _pick(out, ("B03",)) == [{"code": "B03", "name": "저작권 리스크", "axis": "B", "level": None, "check_status": "not_requested",
@@ -260,21 +261,78 @@ def test_engine_fixture_not_requested():
     assert out["coverage"]["excluded_items"] == [{"code": "B03", "check_status": "not_requested"}]
 
 
-def test_c_axis_only_incomplete_is_ok_per_contract_3_4():
-    """R2(PM 결정 전): 엔진·워커는 partial(C-12), 계약 §3-4 고객 결과는 ok. C 항목은 undetermined 로 남는다(SAFE 아님)."""
-    job, rep, jr = _fx("c_only_uncertain")
-    assert job["status"] == "partial"
-    out = cr.build(job, rep, jr)
-    assert out["status"] == "ok" and out["coverage"]["status"] == "complete"
-    c02 = _pick(out, ("C02",))[0]
-    assert c02["check_status"] == "undetermined" and c02["level"] is None
+def _partial(name, error):
+    job, rep, jr = _fx(name, "partial")
+    return cr.build(dict(job, error=error), rep, jr)
 
 
-@pytest.mark.parametrize("name", ["budget_exceeded", "transcript_gaps"])
-def test_rules_missing_from_contract_fail_closed(name):
-    """R1(budget_exceeded)·R4(transcript_gaps): 계약 규칙이 없으면 고객 결과를 만들지 않는다."""
-    with pytest.raises(cr.ConversionError):
-        cr.build(*_fx(name))
+def test_r2_c_axis_only_incomplete_is_partial():
+    """R2(PM 2026-12-21): C 항목만 미완료여도 partial. 워커 기록이 그렇다고 할 때만 REFERENCE_INCOMPLETE, A·B 축은 그대로."""
+    out = _partial("c_only_uncertain", "PARTIAL_RECORD_ONLY: C02")
+    assert (out["status"], out["coverage"]["status"], out["error"]["code"]) == ("partial", "partial", "REFERENCE_INCOMPLETE")
+    assert out["coverage"]["incomplete_items"] == [] and out["error_details"] == []
+    assert out["coverage"]["reference_incomplete_items"] == [{"code": "C02", "check_status": "undetermined"}]
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert _pick(out, ("C02",))[0]["level"] is None
+
+
+@pytest.mark.parametrize("error", ["LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x", None])
+def test_r2_c_incomplete_without_record_only_mark_is_not_reference_only(error):
+    out = _partial("c_only_uncertain", error)
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["retryable"] is False
+    assert out["error_details"] == [{"code": "REFERENCE_INCOMPLETE", "items": ["C02"]}]
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [(None, "incomplete")] * 2
+
+
+@pytest.mark.parametrize("error", ["LLM_BUDGET_EXCEEDED: Tier2 보류", "LLM_RESULT_UNKNOWN: x", "PARTIAL_RECORD_ONLY: x", None])
+def test_r2_partial_job_without_reason_items_is_never_complete(error):
+    """작업은 partial 인데 사유 항목이 없다(한도 도달이 보류·보정 단계에만 걸림 등) → ok·SAFE 로 올리지 않는다."""
+    job, rep, jr = _fx("ok_copyright_care", "partial")
+    out = cr.build(dict(job, error=error), rep, jr)
+    assert out["status"] == "partial" and out["coverage"]["status"] == "partial" and out["coverage"]["incomplete_items"] == []
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error_details"] == []
+    assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
+    assert out["axes"]["B"]["level"] in cr.RISKY   # 확인된 위험 등급은 남긴다
+
+
+def test_r2_hidden_limit_with_copyright_failure_does_not_invite_retry():
+    """재검수 지적: 한도 도달(항목 사유 없음) + 저작권 실패 — COPYRIGHT_FAILED(retryable=true)가 주 오류가 되면 재요청을 권하게 된다."""
+    out = _partial("copyright_failed_c_uncertain", "LLM_BUDGET_EXCEEDED: Tier2 보류")
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["retryable"] is False
+    assert [d["code"] for d in out["error_details"]] == ["COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE"]
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == (None, "incomplete")
+
+
+def test_r1_limit_reached_items_have_no_grade():
+    out = _partial("budget_exceeded", "LLM_BUDGET_EXCEEDED: 축 B")
+    lost = _pick(out, ("B01", "B02", "B04", "B05"))
+    assert all((i["check_status"], i["check_reason"], i["level"]) == ("failed", "limit_reached", None) for i in lost)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert out["axes"]["B"]["level"] is None and out["axes"]["B"]["check_status"] == "incomplete"
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == ("CARE", "complete")   # 검사한 축은 그대로
+
+
+def test_r4_transcript_gaps_make_everything_but_copyright_undetermined():
+    out = _partial("transcript_gaps", None)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    for i in out["items"]:
+        if i["code"] == "B03":
+            assert i["check_status"] == "checked"   # 저작권 탐지는 자막과 무관
+        else:
+            assert (i["check_status"], i["check_reason"], i["needs_review"]) == ("undetermined", "transcript_incomplete", True)
+            assert i["level"] != "SAFE"
+    assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
+    assert "transcript_gaps" not in json.dumps(out)
+
+
+def test_r4_keeps_confirmed_risk_and_rejects_inconsistent_signal():
+    job, rep, jr = _fx("transcript_gaps")
+    rep["risk_scoring"]["items"]["A05"]["level"] = "ALERT"
+    assert _pick(cr.build(job, rep, jr), ("A05",))[0]["level"] == "ALERT"
+    for bad in ("yes", []):   # 목록이 아님 / 축 표시는 있는데 목록이 빔
+        rep["risk_scoring"]["transcript_gaps"] = bad
+        with pytest.raises(cr.ConversionError):
+            cr.build(job, rep, jr)
 
 
 # ── ③ 누출·SAFE 금지·계약 밖 입력 ─────────────────────────────────────────
@@ -331,12 +389,11 @@ def test_axis_with_nothing_checked_is_not_safe():
 
 
 @pytest.mark.parametrize("mutate", [
-    lambda r, j: r["risk_scoring"]["items"].update(A01=_item("NOT_CHECKED", "budget_exceeded", "UNKNOWN")),   # R1
     lambda r, j: r["risk_scoring"]["items"].update(A01=_item("NOT_CHECKED", "something_new", None)),
     lambda r, j: r["risk_scoring"]["items"].update(A01=_item("WEIRD")),
     lambda r, j: r["risk_scoring"]["items"].pop("C02"),
     lambda r, j: r["risk_scoring"]["items"].update(Z99=_item()),
-    lambda r, j: r["risk_scoring"].update(transcript_gaps=[{"start": 1, "end": 2}]),                         # R4
+    lambda r, j: r["risk_scoring"].update(transcript_gaps=[{"start": 1, "end": 2}]),   # R4: 목록만 있고 축 표시 없음(불일치)
     lambda r, j: r["risk_scoring"].update(genre={"code": "G99", "name": "x"}),
     lambda r, j: r["risk_scoring"]["hits"].append(_hit("A01L01", "A01", 120.0, "DANGER", 1.0, 2.0)),
     lambda r, j: r["risk_scoring"]["hits"].append(_hit("A01L01", "A01", 30.0, "CARE", 1.0, 2.0, loc="thumbnail")),
@@ -393,17 +450,21 @@ def test_only_finished_jobs_convert():
     ("failed", "리포트 3종 중 누락 있음(위 로그 참조)", "REPORT_MISSING", True, "system"),
     ("failed", "S3 업로드 실패: ClientError: x", "UPLOAD_FAILED", True, "system"),
     ("failed", "대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", True, "system"),
-    ("failed", "워커 시작 실패", "INTERNAL", True, "system"),
-    ("failed", None, "INTERNAL", True, "system"),
+    # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다
+    ("failed", "워커 시작 실패", "ANALYSIS_FAILED", False, "system"),
+    ("failed", None, "ANALYSIS_FAILED", False, "system"),
     ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", True, "system"),
     ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", True, "system"),
     ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", True, "system"),
-    # R3 보류: r3.4 밖 실패는 재시도를 권하지 않는 ANALYSIS_FAILED(재과금·무의미한 재시도 유도 금지)
-    ("failed", "NoSpeechError: 발화 없음", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "NoAudioError: 오디오 트랙 없음", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 중단", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "LLM_RESULT_UNKNOWN: LLM 결과 불명확 … 판정 누락: x", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "BUDGET_EXCEEDED", "ANALYSIS_FAILED", False, "system"),
+    # R3(PM 2026-12-21): 원인별 코드. 모두 재요청을 권하지 않는다
+    ("failed", "NoSpeechError: 발화 없음", "NO_SPEECH", False, "customer"),
+    ("failed", "NoAudioError: 오디오 트랙 없음", "NO_AUDIO", False, "customer"),
+    ("failed", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 중단", "ANALYSIS_LIMIT_REACHED", False, "system"),
+    ("failed", "LLM_RESULT_UNKNOWN: LLM 결과 불명확 … 판정 누락: x", "RESULT_UNCONFIRMED", False, "system"),
+    ("failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부", "ANALYSIS_LIMIT_REACHED", False, "system"),
+    # 묶는 범위 미결(S-10): 한도 도달로 단정하지 않는다
+    ("failed", "BUDGET_HOLD: 예산 확인에서 실행 거부", "ANALYSIS_FAILED", False, "system"),
+    ("failed", "BUDGET_UNAVAILABLE: 예산 확인에서 실행 거부", "ANALYSIS_FAILED", False, "system"),
     ("failed", "HALTED", "ANALYSIS_FAILED", False, "system"),
 ])
 def test_job_error_mapping(status, error, code, retryable, fault):
@@ -418,8 +479,13 @@ def test_job_error_none_for_other_states(status):
 
 def test_error_tables_cover_contract_codes():
     contract = {"VIDEO_TOO_LONG", "VIDEO_UNREADABLE", "TIMEOUT", "ANALYSIS_FAILED", "REPORT_MISSING", "UPLOAD_FAILED",
-                "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED"}
-    assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # r3.4 §5 밖 코드를 고객에게 내지 않는다
+                "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED",
+                "NO_AUDIO", "NO_SPEECH", "ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED", "REFERENCE_INCOMPLETE"}   # r3.4 12 + r3.5 후보 5
+    assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # 계약 §5 밖 코드를 고객에게 내지 않는다
+    retryable = {"REPORT_MISSING", "UPLOAD_FAILED", "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "COPYRIGHT_FAILED"}
+    assert {c for c in contract if cr.ERROR_POLICY[c][0]} == retryable
+    banned = ("예산", "Gemini", "LLM", "Proxy", "BUDGET", "$", "토큰")   # PD-04: 내부 코드·비용·공급자 미노출
+    assert not [m for m in cr.MESSAGES.values() if any(b in m for b in banned)]
     assert all(cr.MESSAGES.values())
     assert cr.WORDING_APPROVED is False   # PD-04 승인 전. 승인 문구로 바꿀 때 이 줄도 같이 바꾼다(A6)
 
@@ -430,10 +496,9 @@ def test_failed_result_never_invents_risk_model():
     assert cr.build_failed(job, cr.job_error("failed", "VIDEO_UNREADABLE: x"))["engine"]["risk_model"] is None
 
 
-def test_retry_later_wording_does_not_invite_resubmission():
-    """M2: retry_later 는 dispatcher 가 같은 작업을 자동 재투입할 수 있다. 새 요청 = 새 작업·일일 한도·재과금 →
-    문구가 재요청을 권하지 않는다. retryable·fault 는 r3.4 §5 고정값 그대로(바꾸면 계약 개정 — 배포 차단 항목)."""
+def test_retry_later_wording_matches_no_auto_requeue():
+    """M2(PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다리라는 문구는 끝나지 않는 대기가 된다."""
     for err in ("대기열 지연 한도 초과", "TransientAPIError: Gemini 429", "태스크 중지(SIGTERM)", None):
         e = cr.job_error("retry_later", err)
         assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (True, "system")
-        assert "다시 요청해" not in e["message"] and "다시 시도해" not in e["message"] and "새로 요청하기 전에" in e["message"]
+        assert "다시 요청해" in e["message"] and "상태를 다시 확인" not in e["message"]

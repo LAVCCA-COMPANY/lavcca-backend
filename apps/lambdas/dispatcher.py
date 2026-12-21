@@ -577,7 +577,8 @@ def reconcile(event=None, context=None):
     limit, delay = int(_env("RETRY_LATER_MAX", "1")), int(_env("RETRY_LATER_DELAY_SEC", "600"))
     since = retry_later_since()   # None = 4c 꺼짐. 이 시각 전에 제출된 작업은 재투입하지 않는다(배포 전 작업의 비승인 재실행 방지)
     for job in ([] if since is None else supabase().select("jobs", {
-            "status": "eq.retry_later", "lane": f"eq.{lane()}", "select": "*", "submitted_at": f"gt.{since}",
+            "status": "eq.retry_later", "lane": f"eq.{lane()}", "user_id": "is.null",   # M2(PM 2026-12-21): 고객 작업은 재투입하지 않는다
+            "select": "*", "submitted_at": f"gt.{since}",
             "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})", "order": "submitted_at.asc", "limit": "20"})):
         jid = job["id"]
         if not JOB_ID_RE.match(jid):

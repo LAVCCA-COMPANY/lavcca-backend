@@ -108,6 +108,7 @@ class StubHttp:
         key = (req.get_method(), f"{parts.scheme}://{parts.netloc}{parts.path}")
         headers = {k.lower(): v for k, v in req.header_items()}
         self.requests.append((key, headers, req.data))
+        self.urls = getattr(self, "urls", []) + [req.full_url]
         if key not in self.routes:
             pytest.fail(f"unexpected request {key[0]} {key[1]}", pytrace=False)
         queue = self.routes[key]
@@ -133,6 +134,7 @@ UPLOAD = ("POST", f"{BUCKET}/")
 SUBMIT = ("POST", f"{API}/jobs/j1/submit")
 POLL = ("GET", f"{SUPA}/rest/v1/jobs")
 FILES = ("GET", f"{API}/jobs/j1/files")
+RESULT = ("GET", f"{API}/jobs/j1/result")
 
 
 def routes(**over):
@@ -144,8 +146,8 @@ def routes(**over):
         UPLOAD: [(204, None)],
         SUBMIT: [(202, {"job_id": "j1", "status": "queued"}), (409, {"error": "again", "code": "ALREADY_SUBMITTED"})],
         POLL: [(200, [{"status": "queued"}]), (200, [{"status": "running"}]), (200, [{"status": "ok"}])],
-        FILES: [(200, {"files": [{"name": "report.md", "url": f"https://signed.example.invalid/{SIGNATURE}"},
-                                 {"name": "report.pdf", "url": f"https://signed.example.invalid/{SIGNATURE}"}]})],
+        FILES: [(200, {"files": []})],
+        RESULT: [(200, {"schema": "lavcca.result/v1", "status": "ok"})],
     }
     base.update(over)
     return base
@@ -335,7 +337,7 @@ def test_expired_token_relogin_does_not_expose_tokens(tmp_path):
 
 
 @pytest.mark.parametrize("files_resp,detail", [
-    ((200, {"files": [{"name": "report.pdf"}]}), "HTTP 200 ['report.pdf']"),
+    ((200, {"files": [{"name": "report.pdf", "url": f"https://signed.example.invalid/{SIGNATURE}"}]}), "HTTP 200 ['report.pdf']"),
     ((500, {"error": LEAKY_MSG}), "HTTP 500 []"),
     ((403, b"not json " + TOKEN.encode()), "HTTP 403 []"),
 ])
@@ -343,7 +345,20 @@ def test_report_files_errors_are_flagged(tmp_path, files_resp, detail):
     stub = StubHttp(routes(**{}) | {FILES: [files_resp]})
     code, out = _run(tmp_path, stub)
     _check(code == 1, "report file problem must exit 1")
-    _expect_line(out, f"FAIL  report files  {detail}")
+    _expect_line(out, f"FAIL  no raw report files  {detail}")
+
+
+def test_poll_reads_only_granted_columns_and_result_is_checked(tmp_path):
+    """0017: 폴링이 허용 열(status)만 고른다 — error 를 같이 고르면 사용자 토큰 조회가 통째로 거부된다. 결과는 /result 로 확인."""
+    stub = StubHttp(routes())
+    code, out = _run(tmp_path, stub)
+    polls = [u for u in stub.urls if "/rest/v1/jobs" in u]
+    _check(code == 0 and polls and all(u.endswith("select=status") for u in polls), f"poll query: {polls[:1]}")
+    _expect_line(out, "PASS  result lavcca.result/v1")
+    stub = StubHttp(routes() | {RESULT: [(500, {"code": "INTERNAL"})]})
+    code, out = _run(tmp_path, stub)
+    _check(code == 1, "unbuildable result must exit 1")
+    _expect_line(out, "FAIL  result lavcca.result/v1  HTTP 500 ")
 
 
 # ---------- main(): 입력 검증과 stdout/stderr 비노출 ----------

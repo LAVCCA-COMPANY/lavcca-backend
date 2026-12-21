@@ -40,7 +40,7 @@ class Resp:
 
 class FakeBackend:
     """배포된 API·S3·Supabase 를 흉내: 상태는 statuses 순서로 바뀐다."""
-    def __init__(self, statuses=("queued", "running", "ok"), files=("report.pdf", "report.md"), unauth_code="UNAUTHENTICATED"):
+    def __init__(self, statuses=("queued", "running", "ok"), files=(), unauth_code="UNAUTHENTICATED"):
         self.statuses, self.files, self.unauth_code = list(statuses), list(files), unauth_code
         self.submitted, self.uploads = 0, []
 
@@ -69,6 +69,8 @@ class FakeBackend:
             return self._r(200, [{"status": s, "error": None}])
         if url.endswith("/jobs/j1/files") and auth:
             return self._r(200, {"files": [{"name": n, "url": "https://signed/SECRET-SIG"} for n in self.files]})
+        if url.endswith("/jobs/j1/result") and auth:
+            return self._r(200, {"schema": "lavcca.result/v1", "status": "ok"})
         return self._r(404, {"code": "ROUTE_NOT_FOUND"})
 
     @staticmethod
@@ -101,7 +103,7 @@ def test_e2e_smoke_happy_path(tmp_path):
 
 @pytest.mark.parametrize("backend,expect", [
     (FakeBackend(statuses=("queued", "failed")), "finished ok/partial"),
-    (FakeBackend(files=("report.pdf",)), "report files"),
+    (FakeBackend(files=("report.pdf",)), "no raw report files"),
     (FakeBackend(unauth_code="SOMETHING_ELSE"), "no token → 401"),
 ])
 def test_e2e_smoke_fails_on_contract_breaks(tmp_path, backend, expect):
