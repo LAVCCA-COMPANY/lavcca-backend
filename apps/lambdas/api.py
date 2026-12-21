@@ -12,7 +12,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
   GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model·error(§5 주 오류, 원문 아님)
   GET  /jobs/{id}/result    lavcca.result/v1(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
                             ok·partial·failed 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.6 미만 409 LEGACY_RESULT,
-                            계약 규칙이 없는 엔진 출력(budget_exceeded·transcript_gaps 등)은 500 INTERNAL(로그에 사유)
+                            계약 규칙이 없는 엔진 출력(미검증 버전·화면 히트·손상된 형식 등)은 500 INTERNAL(로그에 사유)
   GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
                             예전 작업은 ai-output/{id}/ 또는 null). 같은 폴더의 _internal/ 은 내부용이라 주지 않는다
@@ -237,7 +237,10 @@ def create_job(user, body):
             "p_include_copyright": copyright_flag, "p_daily_limit": limit}
     fn = "lavcca_create_job"
     # S-6(PM 2026-12-21): 시스템 귀책으로 끝난 작업은 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
-    exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX")
+    exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
+    if exempt and not (exempt.isascii() and exempt.isdigit() and 1 <= int(exempt[:3]) <= 10):
+        print(f"DAILY_FAULT_EXEMPT_MAX 는 1~10: {exempt[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
+        exempt = ""
     if exempt:
         fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
                                                 p_customer_fault=list(customer_result.CUSTOMER_FAULT_PREFIXES))
@@ -515,6 +518,8 @@ def job_status(user, job_id):
         try:
             report, jr = _load_internal(job)
             model = customer_result.risk_model(report)
+            if not (model and len(model) < 40 and customer_result.VERSION_RE.match(model)):
+                model = None   # 형식이 깨진 값을 그대로 돌려주지 않는다
             out = customer_result.build(job, report, jr)
             st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
         except customer_result.LegacyResult:

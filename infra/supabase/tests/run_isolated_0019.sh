@@ -4,6 +4,7 @@
 HERE0="$(cd "$(dirname "$0")" && pwd)"
 eval "$(sed -n '/^set -uo pipefail/,/^check "기준 상태/p' "$HERE0/run_isolated_0013.sh" | sed '$d' | sed 's/lavcca-sb0013-/lavcca-sb0019-/')"
 check "기준 상태(0001~0012 + 기존 데이터)" base
+check "0016 적용(canceled 상태)" mig migrations/0016_jobs_canceled.sql
 C0="$(checksum)"
 schema > "$WORK/schema_before.sql"
 FAULT="array['NoSpeechError','NoAudioError','VIDEO_TOO_LONG','VIDEO_UNREADABLE']"
@@ -35,7 +36,18 @@ setjob n3 retry_later "'대기열 지연 한도 초과'"
 check "retry_later(시스템)는 면제 → 생성" same "$(v2 n4 3 3)" t
 setjob n4 failed null
 check "면제 4건이어도 상한 3까지만 → 거부" same "$(v2 n5 3 3)" f
-check "같은 작업의 상태만 바뀌면(자동 재시도) 수가 늘지 않음" same "$(count)" 6
+# 지금: seed_ok(ok) seed_fail(면제) n1(면제) n2(partial) n3(면제) n4(면제) = 6건, 면제 4 → 상한 3 → 3건으로 셈
+setjob n4 canceled null
+check "취소는 면제 안 함(면제 3, 셈 3) → 한도 3 거부" same "$(v2 n5 3 3)" f
+check "취소는 면제 안 함 → 한도 4 는 생성 가능" same "$(v2 n5 4 3)" t
+sql postgres -c "update public.jobs set created_at = (date_trunc('day', now() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul') - interval '1 second' where id in ('n5', 'n2')" >/dev/null
+check "KST 자정 직전 작업은 오늘 수에 없음 → 한도 3 생성" same "$(v2 n6 3 3)" t
+sql postgres -c "update public.jobs set created_at = (date_trunc('day', now() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul') where id = 'n5'" >/dev/null
+check "KST 자정 정각 작업은 오늘 수에 있음 → 한도 3 거부" same "$(v2 n7 3 3)" f
+check "거부: 목록에 NULL 원소" expect_fail v2 x1 5 3 "array['VIDEO_TOO_LONG', null]"
+setjob n3 running null
+setjob n3 retry_later "'x'"
+check "같은 작업이 다시 돌고 다시 멈춰도(자동 재시도) 행 수는 그대로" same "$(count)" 8
 check "거부: 빈 고객 귀책 목록" expect_fail v2 x1 5 3 "array[]::text[]"
 check "거부: 빈 문자열 앞머리" expect_fail v2 x1 5 3 "array['']"
 check "거부: 면제 상한 음수" expect_fail v2 x1 5 -1
@@ -45,7 +57,7 @@ check "거부: 고객(authenticated) 실행" expect_fail as_user "$C1" "select p
 check "거부: anon 실행" expect_fail sql postgres -c "set role anon" -c "select public.lavcca_create_job_v2('h1', '$C1', 'k', 'a.mp4', true, 99, 10, $FAULT)"
 check "옛 함수는 그대로 동작(한도 99)" same "$(old o2 99)" t
 
-sql postgres -c "delete from public.jobs where id in ('n1','n2','n3','n4','o2')" >/dev/null
+sql postgres -c "delete from public.jobs where id in ('n1','n2','n3','n4','n5','n6','o2')" >/dev/null
 check "되돌리기" mig rollback/0019_customer_fault_exempt_daily_limit_down.sql
 check "되돌리기 재실행은 멈춤" expect_fail mig rollback/0019_customer_fault_exempt_daily_limit_down.sql
 schema > "$WORK/schema_after.sql"

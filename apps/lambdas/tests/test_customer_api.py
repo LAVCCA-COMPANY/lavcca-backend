@@ -14,7 +14,7 @@ import api   # noqa: E402
 import customer_result as cr   # noqa: E402
 from test_lambdas import FakeS3, FakeSupa, _ev, env   # noqa: E402,F401
 
-FIX = json.loads((Path(__file__).parent / "fixtures/engine_v238_synthetic.json").read_text(encoding="utf-8"))["cases"]
+FIX = json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]
 JOB_KEYS = {"job_id", "status", "display_status", "input_name", "source_id", "include_copyright", "created_at",
             "submitted_at", "started_at", "finished_at", "risk_model", "error"}
 LEAK = ("s3://", "ai-output", "_internal", "attempts/", "RuntimeError", "secret", "usd")
@@ -47,7 +47,7 @@ def test_job_object_shape_and_display_status(status, display):
     code, body = _call(status, "partial_b_failed" if status == "partial" else "ok_copyright_care")
     assert code == 200 and set(body) == JOB_KEYS
     assert (body["status"], body["display_status"], body["source_id"]) == (status, display, None)
-    assert body["risk_model"] == ("risk-labels/v2.3.8" if status in ("ok", "partial") else None)
+    assert body["risk_model"] == ("risk-labels/v2.3.9" if status in ("ok", "partial") else None)
     if status == "canceled":
         code, body = _call(status, error=None)
     if status in ("partial", "failed", "retry_later"):   # §2-1: 이 상태들에서 error non-null
@@ -111,6 +111,17 @@ def test_job_object_unverified_engine_version_is_not_done():
         st = _call("ok", mutate=bad)[1]
         assert (st["status"], st["display_status"], st["error"]["code"], st["error"]["retryable"]) == ("ok", "failed", "ANALYSIS_FAILED", False)
         assert _call("ok", route="/result", mutate=bad)[0] == 500
+        assert st["risk_model"] is None   # 형식이 깨진 값을 그대로 돌려주지 않는다
+
+    def v238(r, j):   # 독립 재검수 차단 지적: main v2.3.8 의 reason 은 내부 근거 — 결과로 나가지 않는다
+        r["risk_scoring"]["version"] = "risk-labels/v2.3.8"
+        for h in r["risk_scoring"]["hits"]:
+            h.pop("score_note", None)
+            h["reason"] = "S=0.8 P=0.8 CM2 내부근거MARK"
+    code, body = _call("ok", route="/result", mutate=v238)
+    assert (code, body["code"]) == (409, "LEGACY_RESULT") and "내부근거MARK" not in json.dumps(body, ensure_ascii=False)
+    st = _call("ok", mutate=v238)[1]
+    assert st["display_status"] == "done" and "내부근거MARK" not in json.dumps(st, ensure_ascii=False)
     legacy_partial = _call("partial", mutate=older)[1]   # 구 엔진 부분 분석: error 없이 보이지 않는다
     assert (legacy_partial["display_status"], legacy_partial["error"]["code"]) == ("done_partial", "ANALYSIS_INCOMPLETE")
 

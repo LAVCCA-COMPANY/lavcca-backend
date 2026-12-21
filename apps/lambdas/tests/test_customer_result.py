@@ -1,7 +1,7 @@
 """
 customer_result.py(고객 결과 변환기) 테스트 — 계약 r3.4 §3·§4·§5·§6, D1~D12.
   ① 계약 §6 예시 6개를 엔진 입력으로 되돌려 만들고 출력이 예시와 같은지
-  ② 고정 엔진(ai ae0711e, v2.3.8) 합성 출력 7종(fixtures/engine_v238_synthetic.json)이 허용 목록대로 변환되는지
+  ② 고정 엔진(ai ae0711e, v2.3.8) 합성 출력 7종(fixtures/engine_v239_synthetic.json)이 허용 목록대로 변환되는지
   ③ 내부 값 누출 0, SAFE 금지, 계약 밖 입력은 변환 오류, D1 반올림, D6 버전
 """
 import copy
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import customer_result as cr   # noqa: E402
 
-FIX = json.loads((Path(__file__).parent / "fixtures/engine_v238_synthetic.json").read_text(encoding="utf-8"))["cases"]
+FIX = json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]
 
 
 # ── 엔진 입력 만들기(§6 예시 역구성) ────────────────────────────────────────
@@ -28,12 +28,12 @@ def _item(status="CHECKED", reason=None, level="SAFE", hold=0, unchecked=("M03-l
 def _hit(label, item, score, level, start=None, end=None, loc=None, review=False):
     return {"label": label, "item": item, "label_name": f"(라벨명 {label})", "status": "hit", "counted": True,
             "score": score, "level": level, "start_sec": start, "end_sec": end, "location": loc,
-            "evidence": "(인용)", "reason": "(판정 이유)", "manual_review": review,
+            "evidence": "(인용)", "reason": "(판정 이유)", "score_note": "(내부 근거)", "manual_review": review,
             "s": 0.8, "f": 0.4, "p": 0.6, "m": 0.6, "h_index": 70.0, "cm_llm": "CM2", "flags": []}
 
 
 def _engine(items=None, hits=(), cr_level="SAFE", requested=True, cr_ok=True, genre=("G02", "게임"),
-            version="risk-labels/v2.3.6", duration=287.0):
+            version="risk-labels/v2.3.9", duration=287.0):
     its = {c: _item() for c in cr.ITEMS}
     if requested and cr_ok:
         its["B03"] = _item(reason="copyright_detector", level={"LOW": "CARE", "MEDIUM": "ALERT", "HIGH": "DANGER"}.get(cr_level, cr_level))
@@ -70,7 +70,7 @@ def test_example_6_1_ok_with_risk():
     out = cr.build(_job(j, name="game_stream.mp4"), rep, jr)
     assert out["status"] == "ok" and out["error"] is None and out["error_details"] == []
     assert out["generated_at"] == "2026-12-09T10:00:00+09:00"
-    assert out["engine"] == {"risk_model": "risk-labels/v2.3.6", "suggestion_rules": "suggestion-rules/v1"}
+    assert out["engine"] == {"risk_model": "risk-labels/v2.3.9", "suggestion_rules": "suggestion-rules/v1"}
     assert out["video"] == {"input_name": "game_stream.mp4", "duration_sec": 287.0, "source_id": None}
     assert out["genre"] == {"code": "G02", "name": "게임"}
     assert out["coverage"] == {"status": "complete", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []}
@@ -239,10 +239,10 @@ def _fx(name, status=None, requested=True):
     ("partial_b_failed", "partial", "ANALYSIS_INCOMPLETE"),
     ("copyright_failed_c_uncertain", "partial", "COPYRIGHT_FAILED"),
 ])
-def test_engine_v238_fixtures_convert(name, want_status, want_error):
+def test_engine_fixtures_convert(name, want_status, want_error):
     out = cr.build(*_fx(name))
     assert out["status"] == want_status and (out["error"] or {}).get("code") == want_error
-    assert out["engine"]["risk_model"] == "risk-labels/v2.3.8" and len(out["items"]) == 15
+    assert out["engine"]["risk_model"] == "risk-labels/v2.3.9" and len(out["items"]) == 15
     assert out["genre"] == {"code": "G02", "name": FIX[name]["report"]["risk_scoring"]["genre"]["name"]}
 
 
@@ -384,34 +384,43 @@ def test_transcript_gap_signal_must_be_well_formed(bad):
 
 
 @pytest.mark.parametrize("text,first,last,want", [
-    ("[52] 화면 중앙에 흉기를 든 인물", 52, 52, "화면 중앙에 흉기를 든 인물"),
+    ("[52] 칸에 흉기를 든 인물", 52, 52, "흉기를 든 인물"),
     ("[52]~[53] 칸에 자막 '죽여버린다'가 크게 표시됨", 52, 53, "자막 '죽여버린다'가 크게 표시됨"),
     ("[52]번 칸: 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출"),
-    ("[52] 칸막이 뒤에 사람", 50, 55, "칸막이 뒤에 사람"),
-    ("[52] 번호판이 보임", 50, 55, "번호판이 보임"),
+    ("[52]: 화면 중앙에 흉기", 50, 55, "화면 중앙에 흉기"),
+    ("[52] 칸에는 흉기", 50, 55, "흉기"),
     ("번호 없는 근거 문장", 1, 2, "번호 없는 근거 문장"),
 ])
-def test_screen_quote_strips_only_a_leading_own_frame_number(text, first, last, want):
+def test_screen_quote_strips_only_an_explicit_leading_cell_reference(text, first, last, want):
     assert cr.screen_quote(text, first, last) == (want, False)
 
 
 @pytest.mark.parametrize("text,first,last", [
     ("간판에 [52]라고 적힌 가게 앞에서 다툼", 7, 8), ("간판에 [52]라고 적힌 가게 앞에서 다툼", 52, 52),   # 문장 안 번호 = 화면 글자일 수 있다
-    ("[52] 간판에 [52]라고 적힌 가게", 52, 52), ("[52] 간판에 [53] 이라고 적힘", 50, 55), ("[52] [53] 흉기", 50, 55),
+    ("[52] 칸에 간판에 [52]라고 적힌 가게", 52, 52), ("[52] 칸에 간판, [53] 이라고 적힘", 50, 55), ("[52] [53] 흉기", 50, 55),
     ("[52]~[53]~[54] 흉기", 50, 55), ("[7] 칸의 인물이 [3] 칸과 같은 옷을 입고 위협", 7, 8),
-    ("[3] 화면 글자로 시작하는 문장", 7, 8), ("[50]~[60] 범위 일부가 밖", 50, 55),
+    ("[3] 칸에 화면 글자", 7, 8), ("[50]~[60] 칸에 범위 일부가 밖", 50, 55),
     ("흉기를 든 인물이 [8] 칸에서 카메라를 향함", 7, 8),
+    ("[52] 화면 중앙에 흉기를 든 인물", 52, 52),   # "칸"·쌍점 없이 번호만 — 시트 번호인지 화면 글자인지 문장이 말하지 않는다
+    ("[52] 칸막이 뒤에 사람", 50, 55), ("[52] 번호판이 보임", 50, 55),
     ("[52] 번 버스가 지나감", 50, 55), ("[52]번 버스가 지나감", 50, 55), ("[52] 는 화면의 숫자", 50, 55), ("[52]라고 적힌 간판", 50, 55),
-    ("[52]", 50, 55), ("[52] 칸", 50, 55), ("［52］ 칸에 흉기", 50, 55), ("【52】 흉기", 50, 55), ("[５２] 흉기", 50, 55),
-    ("[52] 흉기", None, None), ("[52] 흉기", "50", "55"), ("[52] 흉기", True, 55),
+    ("[52] 라는 숫자가 벽에 적힘", 52, 52), ("[52] 번째 줄 좌석에서 다툼", 52, 52), ("[52] 번지 간판 앞", 52, 52),
+    ("[52] 호 열차 표지", 52, 52), ("[52] 만 원 지폐", 52, 52), ("[52] 명이 모여 있음", 52, 52), ("[52] % 할인 광고", 52, 52),
+    ("[52] 에는 흉기", 52, 52), ("[52] 부터 계속 흉기", 52, 52), ("[52] 까지 흉기 노출", 52, 52),
+    ("[52]", 50, 55), ("[52] 칸", 50, 55), ("[52] 칸에", 50, 55), ("[52]:", 50, 55),
+    ("［52］ 칸에 흉기", 50, 55), ("【52】 흉기", 50, 55), ("[５２] 칸에 흉기", 50, 55), ("[052] 칸에 흉기", 50, 55),
+    ("[" + "9" * 5000 + "] 칸에 흉기", 50, 55),
+    ("[52] 칸에 흉기", None, None), ("[52] 칸에 흉기", "50", "55"), ("[52] 칸에 흉기", True, 55),
 ])
 def test_screen_quote_leaves_ambiguous_sentences_untouched_and_flags_them(text, first, last):
     """PM 2026-12-21: 실제 화면의 번호와 내부 시트 번호를 임의로 같다고 보지 않는다 — 불명확하면 원문 그대로 + 검토 필요."""
     assert cr.screen_quote(text, first, last) == (text, True)
 
 
-def test_screen_quote_empty_evidence_needs_review():
-    assert cr.screen_quote(None, 1, 2) == ("", True) and cr.screen_quote("  ", 1, 2) == ("", True)
+@pytest.mark.parametrize("text", [None, 52, ["[52] 칸에 흉기"]])
+def test_screen_quote_non_text_evidence_comes_back_unchanged_and_flagged(text):
+    assert cr.screen_quote(text, 1, 2) == (text, True)
+    assert cr.screen_quote("  ", 1, 2) == ("", True)
 
 
 @pytest.mark.parametrize("flag", [1, 1.0, 0, "true", []])
@@ -456,7 +465,13 @@ def test_grades_kept_wording_is_not_used_when_something_was_not_checked():
 
 @pytest.mark.parametrize("error,code", [
     ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 risk) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
-    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 risk·tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 other) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: x", "ANALYSIS_LIMIT_REACHED"),
+    # 소진 단계가 교정·Tier2 뿐이면 판정 전체 실패는 한도 때문이 아니다(독립 재검수)
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_FAILED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_FAILED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine·tier2) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_FAILED"),
     ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine) — SAFE 로 읽지 말 것. Tier2 판정 보류 3건", "ANALYSIS_FAILED"),
 ])
 def test_s11_limit_code_does_not_cover_an_independent_failure(error, code):
@@ -592,7 +607,7 @@ def test_d6_legacy(version):
 
 
 @pytest.mark.parametrize("version", ["risk-labels/v2.3", "v2.3.5", "risk-labels/v2.3.10x", "risk-labels/v2.3.8 ", "risk-labels/v2.3.8-rc1",
-                                     "", None, 232, ["risk-labels/v2.3.8"]])
+                                     "", None, 232, ["risk-labels/v2.3.8"], "risk-labels/v2.3." + "9" * 5000])
 def test_damaged_version_is_a_conversion_failure_not_a_legacy_result(version):
     """PM 2026-12-21(N-3): 형식이 깨진 결과를 구버전 정상 결과로 보이지 않는다."""
     rep, jr = _engine(version=version)
@@ -607,6 +622,34 @@ def test_damaged_version_is_a_conversion_failure_not_a_legacy_result(version):
 def test_supported_engine_range(version):
     rep, jr = _engine(version=version)
     assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == version
+    rep, jr = _engine(version=version, hits=[_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)])   # 근거를 따로 적는 새 형식(score_note 있음)
+    assert cr.build(_job("j1"), rep, jr)["hits"][0]["evidence"]["reason"] == "(판정 이유)"
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.6", "risk-labels/v2.3.7", "risk-labels/v2.3.8"])
+def test_internal_reason_of_engines_before_v239_never_reaches_the_customer(version):
+    """독립 재검수 차단 지적: 엔진 main 의 v2.3.8(ae0711e)까지 hits[].reason 은 내부 판정 근거(S·P·계수)다.
+    score_note 칸이 없는 히트가 하나라도 있으면 이전 결과 형식으로 본다."""
+    old = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    del old["score_note"]
+    old["reason"] = "A01L01 정의 충족. S=0.8 P=0.6 CM2 적용"
+    rep, jr = _engine(version=version, hits=[_hit("B02L01", "B02", 60.0, "ALERT", 3.0, 4.0), old])
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), rep, jr)
+    rep["risk_scoring"]["version"] = "risk-labels/v2.3.9"   # v2.3.9 는 엔진이 reason 을 고객 문장으로 쓴다(프롬프트 계약)
+    assert cr.build(_job("j1"), rep, jr)["hits"]
+
+
+@pytest.mark.parametrize("report", [{}, {"meta": {}}, {"error": "boom"}, {"natam_risk": "x"}, {"risk_scoring": "str"}, {"risk_scoring": [1]}])
+def test_empty_or_truncated_report_is_not_a_legacy_result(report):
+    """독립 재검수: risk_scoring 이 없다는 것만으로 구버전으로 보지 않는다 — 그 시절 판정(natam_risk)이 있어야 한다."""
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), report, {})
+
+
+def test_pre_risk_label_report_is_legacy():
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), {"meta": {}, "natam_risk": {"A": {}}}, {})
 
 
 def test_d6_numeric_compare_and_missing_scoring():
@@ -617,7 +660,7 @@ def test_d6_numeric_compare_and_missing_scoring():
         with pytest.raises(cr.ConversionError):   # 검증 안 된 새 엔진은 새 신호를 놓칠 수 있다(리뷰 I1)
             cr.build(_job("j1"), rep, jr)
     with pytest.raises(cr.LegacyResult):
-        cr.build(_job("j1"), {"meta": {}}, {})          # risk_scoring 없는 옛 엔진
+        cr.build(_job("j1"), {"meta": {}, "natam_risk": {}}, {})          # risk_scoring 없는 옛 엔진
 
 
 def test_only_finished_jobs_convert():

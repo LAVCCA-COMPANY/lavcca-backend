@@ -15,7 +15,7 @@ import api   # noqa: E402
 from test_lambdas import FakeS3, FakeSupa, _ev, _job, env   # noqa: E402,F401
 
 OLD, NEW = "0b7f2a3e-1111-4c1a-9d2e-00000000000a", "0b7f2a3e-2222-4c1a-9d2e-00000000000b"
-_CASE = json.loads((Path(__file__).parent / "fixtures/engine_v238_synthetic.json").read_text(encoding="utf-8"))["cases"]["no_copyright_clean"]
+_CASE = json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]["no_copyright_clean"]
 
 
 def _internal(folder, version):

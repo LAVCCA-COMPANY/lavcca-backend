@@ -16,7 +16,10 @@ from decimal import ROUND_HALF_UP, Decimal
 
 SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
-MIN_VERSION = (2, 3, 6)   # PM 2026-12-21(N-1): v2.3.6 미만의 hits[].reason 은 내부 판정 근거(S·P·계수) — 고객에게 내지 않는다
+MIN_VERSION = (2, 3, 6)   # PM 2026-12-21(N-1). 번호만으로는 부족하다 — 아래 REASON_SPLIT_VERSION
+# 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
+# 내부 판정 근거(S·P·계수)다. 그 미만 버전은 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
+REASON_SPLIT_VERSION = (2, 3, 9)
 MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
@@ -67,7 +70,7 @@ ERROR_POLICY = {
     "RESULT_UNCONFIRMED": (False, "system"), "REFERENCE_INCOMPLETE": (False, "system"),
 }
 WORDING_APPROVED = False   # PD-04 승인 전. 배포 전 PM 승인 문구로 바꾸고 True 로(infra/README 배포 절차 확인 항목)
-MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계약 §6 예시(설명용 가상 값) 그대로
+MESSAGES = {   # r3.5 후보본 §D 문구 안(PM 승인 전 — WORDING_APPROVED)
     "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 길이를 줄여 다시 요청해 주세요.",
     "VIDEO_UNREADABLE": "영상을 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
     "TIMEOUT": "처리 시간이 초과되어 분석을 마치지 못했습니다.",
@@ -90,7 +93,7 @@ MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계
 # R3(PM 2026-12-21): jobs.error 앞머리 → 고객 코드. 긴 앞머리가 먼저(BUDGET_EXCEEDED < BUDGET_)
 FAILURE_CODE = (("NoSpeechError", "NO_SPEECH"), ("NoAudioError", "NO_AUDIO"), ("LLM_BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"),
                 ("BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"), ("LLM_RESULT_UNKNOWN", "RESULT_UNCONFIRMED"),
-                # 묶는 범위 미결(§F S-10): 보류·확인 장애·긴급 중단은 한도 도달로 단정하지 않는다 — 재요청을 권하지 않는 코드로만
+                # S-10(PM 2026-12-21): 보류·확인 장애·긴급 중단은 한도 도달 코드로 묶지 않는다
                 ("BUDGET_", "ANALYSIS_FAILED"), ("HALTED", "ANALYSIS_FAILED"),
                 ("VIDEO_TOO_LONG", "VIDEO_TOO_LONG"), ("VIDEO_UNREADABLE", "VIDEO_UNREADABLE"), ("판정 누락", "ANALYSIS_FAILED"),
                 ("리포트 3종 중 누락", "REPORT_MISSING"), ("S3 업로드 실패", "UPLOAD_FAILED"))
@@ -117,23 +120,29 @@ class ConversionError(Exception):
 
 
 class LegacyResult(Exception):
-    """risk-labels v2.3.2 미만(또는 형식 다름) → API 409 LEGACY_RESULT(D6)."""
+    """이전 결과 형식(지원 하한 미만, 위험 라벨 이전 리포트, reason 이 내부 근거인 판) → API 409 LEGACY_RESULT(D6·N-1)."""
 
 
 def risk_model(report) -> str | None:
-    v = ((report or {}).get("risk_scoring") or {}).get("version") if isinstance(report, dict) else None
+    scoring = report.get("risk_scoring") if isinstance(report, dict) else None
+    v = scoring.get("version") if isinstance(scoring, dict) else None
     return v if isinstance(v, str) else None
 
 
 def _check_version(report) -> str:
-    if isinstance(report, dict) and "risk_scoring" not in report:   # 위험 라벨 이전 엔진의 리포트
+    # 위험 라벨 이전 엔진의 리포트: risk_scoring 이 없고 그 시절 판정(natam_risk)이 있다. 둘 다 없으면 빈·잘린 리포트(N-3)
+    if isinstance(report, dict) and "risk_scoring" not in report and isinstance(report.get("natam_risk"), dict):
         raise LegacyResult()
     v = risk_model(report)
-    m = VERSION_RE.match(v) if v else None
+    m = VERSION_RE.match(v) if v and len(v) < 40 else None
     if not m:   # PM 2026-12-21(N-3): 버전이 없거나 형식이 깨진 결과는 구버전 정상 결과가 아니라 변환 실패
         raise ConversionError("엔진 버전 형식")
-    if tuple(int(x) for x in m.groups()) < MIN_VERSION:   # 문자열 비교 금지
+    num = tuple(int(x) for x in m.groups())   # 문자열 비교 금지
+    if num < MIN_VERSION:
         raise LegacyResult()
+    hits = report["risk_scoring"].get("hits") if isinstance(report.get("risk_scoring"), dict) else None
+    if num < REASON_SPLIT_VERSION and isinstance(hits, list) and any(not isinstance(h, dict) or "score_note" not in h for h in hits):
+        raise LegacyResult()   # reason 이 내부 근거인 판 — 고객에게 내지 않는다
     if tuple(int(x) for x in m.groups()) > MAX_VERSION:
         raise ConversionError(f"검증 안 된 엔진 버전 {v}")
     return v
@@ -152,8 +161,11 @@ def job_error(status: str, error: str | None) -> dict | None:
     if status != "failed":
         return None
     code = next((c for prefix, c in FAILURE_CODE if e.startswith(prefix)), None)
-    if code == "ANALYSIS_LIMIT_REACHED" and any(m in e for m in INDEPENDENT_FAILURE_MARKS):
-        code = "ANALYSIS_FAILED"
+    if code == "ANALYSIS_LIMIT_REACHED" and e.startswith("LLM_BUDGET_EXCEEDED"):
+        # 워커 문구 "(단계 refine·tier2, …)": 소진 단계가 교정·Tier2 뿐이면 판정 실패는 한도 때문이 아니다
+        stage = re.search(r"\(단계 ([^,)]+)", e)
+        if any(m in e for m in INDEPENDENT_FAILURE_MARKS) or (stage and set(stage.group(1).split("·")) <= {"refine", "tier2"}):
+            code = "ANALYSIS_FAILED"
     if code is None:
         if "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
             code = "QUEUE_TIMEOUT"
@@ -230,24 +242,27 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
     return "checked", None
 
 
-SHEET_REF_RE = re.compile(r"\[([0-9]+)\](?:\s*[~\-–]\s*\[([0-9]+)\])?(?:\s*(?:번\s*)?칸(?:에서는|에서|에는|에|의)?)?[:：]?(?:\s+|\Z)")
+# "[52] 칸에 …", "[52]~[53] 칸에서 …", "[52]번 칸: …", "[52]: …" — 시트 칸을 가리킨다고 문장이 스스로 말하는 꼴만
+SHEET_REF_RE = re.compile(r"\[([1-9][0-9]{0,5}|0)\](?:\s*[~\-–]\s*\[([1-9][0-9]{0,5}|0)\])?"
+                          r"(?:\s*(?:번\s*)?칸(?:에서는|에서|에는|에|의)?[:：]?\s+|\s*[:：]\s*)(?=\S)")
 _NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
-_PARTICLES = ("번", "는", "은", "이", "가", "을", "를", "의", "에", "에서", "와", "과", "도", "로", "으로", "라고", "이라고")
 
 
 def screen_quote(text, first, last) -> tuple:
     """구버전 호환용(PM 2026-12-21: 우선안은 엔진이 번호를 근거 문장에 쓰지 않고 frame_idx 로만 넘기는 것). 변환기에 연결하지 않는다.
-    → (문장, 검토 필요). 문장 **맨 앞**의 번호 표기 하나가 그 히트 자신의 프레임 범위(first~last)와 맞고, 떼고 난 문장에
-    번호 표기가 없고 뜻이 달라질 여지가 없을 때만 뗀다. 그 밖에는 원문을 한 글자도 바꾸지 않고 검토 필요(True) —
-    문장 안의 번호는 화면에 실제로 있는 글자일 수 있다."""
-    text = text.strip() if isinstance(text, str) else ""
+    → (문장, 검토 필요). 문장 **맨 앞**의 번호 표기 하나가 "칸" 또는 쌍점으로 시트 칸임을 스스로 밝히고, 그 히트 자신의
+    프레임 범위(first~last)와 맞고, 떼고 난 문장에 번호 표기가 없을 때만 뗀다. 그 밖에는 원문을 한 글자도 바꾸지 않고
+    검토 필요(True) — "[52] 번 버스", "[52] 라는 숫자"처럼 번호가 화면에 실제로 있는 글자일 수 있다."""
+    if not isinstance(text, str):
+        return text, True
+    text = text.strip()
     if not _NUM_MARK_RE.search(text):
         return text, not text          # 번호 없음: 그대로. 빈 근거는 검토 필요
     m = SHEET_REF_RE.match(text)
     nums = [int(n) for n in m.groups() if n is not None] if m else []
     rest = text[m.end():] if m else ""
     ok = (type(first) is int and type(last) is int and nums and all(first <= n <= last for n in nums)
-          and rest and not _NUM_MARK_RE.search(rest) and rest.split()[0] not in _PARTICLES and rest[0] not in "~-–")
+          and not _NUM_MARK_RE.search(rest))
     return (rest, False) if ok else (text, True)
 
 

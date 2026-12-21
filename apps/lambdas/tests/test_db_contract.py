@@ -47,6 +47,16 @@ def test_fault_exempt_switch_calls_the_new_function(env, monkeypatch):
     assert set(args["p_customer_fault"]) == {"NoSpeechError", "NoAudioError", "VIDEO_TOO_LONG", "VIDEO_UNREADABLE"}
 
 
+@pytest.mark.parametrize("bad", ["abc", "3.0", " ", "true", "-1", "0", "11", "9" * 20, "٣"])
+def test_bad_fault_exempt_setting_falls_back_to_the_plain_limit(env, monkeypatch, bad):
+    """독립 재검수: 설정이 틀려도 작업 생성을 막지 않는다 — 면제 없이 기존 함수로."""
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", bad)
+    calls, sb = [], FakeSupa()
+    monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, set(args))) or True)
+    assert _create(sb)["statusCode"] == 201
+    assert calls[0][0] == "lavcca_create_job" and "p_exempt_max" not in calls[0][1]
+
+
 def test_daily_limit_comes_from_env(env, monkeypatch):
     monkeypatch.setenv("DAILY_JOB_LIMIT", "2")
     assert _create(FakeSupa(used=1))["statusCode"] == 201
