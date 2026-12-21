@@ -85,6 +85,11 @@ Parameters:
     Default: ""
     AllowedPattern: '^$|^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$'
     Description: retry_later auto-requeue (4c) only for jobs submitted after this UTC time. Empty = off. Set to the deploy time so earlier jobs are never re-run.
+  MaxRunning:
+    Type: Number
+    Default: 1
+    AllowedValues: [1, 2, 3, 4]
+    Description: Concurrent Sandbox worker tasks (code also refuses values outside 1..4). Above 1 only for a PM-approved concurrency test (AI-05 5b).
   MaxReceives:
     Type: Number
     Default: 3
@@ -793,7 +798,7 @@ Resources:
             - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole","${PmPrincipal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRolePm"}'
             - !Sub '{"${Principal}":"arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LavccaSandboxTaskRole"}'
           QUEUE_URL: !Ref JobsQueue
-          MAX_RUNNING: "1"
+          MAX_RUNNING: !Ref MaxRunning
           MAX_RECEIVES: !Ref MaxReceives
           QUEUED_MAX_SEC: "21600"             # reconciler 와 같은 값: 대기 한도(MAX_DEFERS 기본 = 이 값의 절반 ÷ DEFER)
           SUPABASE_SECRET_ARN: !Ref LambdaSecretArn

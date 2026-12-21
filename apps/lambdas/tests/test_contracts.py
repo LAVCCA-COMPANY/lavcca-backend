@@ -402,6 +402,15 @@ def test_api_stack_queue_and_dispatcher_settings():
     assert "TASK_DEFINITION: !Ref TaskDefinitionFamily" in disp        # revision 이 아니라 family(digest 교체에 안 깨짐)
 
 
+def test_sandbox_max_running_is_parameter_default_1():
+    """Sandbox 동시 실행 수 = 파라미터(기본 1, 코드 상한과 같은 1~4). 올리는 것은 PM 승인 change set 뿐(AI-05 5b)."""
+    t = (Path(__file__).resolve().parents[3] / "infra/aws/cloudformation/lavcca-sandbox-dev.yaml").read_text(encoding="utf-8")
+    assert re.search(r"\n  MaxRunning:\s*\n\s*Type: Number\s*\n\s*Default: 1\n", t)
+    allowed = re.search(r"\n  MaxRunning:[\s\S]*?AllowedValues:\s*\[([^\]]*)\]", t).group(1)
+    assert [int(x) for x in allowed.split(",")] == list(range(1, dispatcher.MAX_RUNNING_CAP + 1))
+    assert t.count("MAX_RUNNING: !Ref MaxRunning") == 1 and 'MAX_RUNNING: "' not in t
+
+
 def test_api_stack_handlers_exist_and_no_cors():
     t = API_TPL.read_text(encoding="utf-8")
     for handler in re.findall(r"Handler:\s*(\S+)", t):
