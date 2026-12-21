@@ -88,6 +88,12 @@ def test_job_object_out_of_contract_status_is_500():
     assert code == 500 and body["code"] == "INTERNAL"
 
 
+def test_result_out_of_contract_status_is_500_not_not_ready():
+    """M3: canceled 는 r3.4·contract.ts 상태 7개 밖 — 409 RESULT_NOT_READY(곧 나옴)로 보이지 않고 상태 조회와 같이 500."""
+    code, body = _call("canceled", route="/result")
+    assert code == 500 and body["code"] == "INTERNAL"
+
+
 def test_result_ok_and_partial():
     code, body = _call("ok", route="/result")
     assert code == 200 and body["schema"] == "lavcca.result/v1" and body["status"] == "ok" and len(body["items"]) == 15

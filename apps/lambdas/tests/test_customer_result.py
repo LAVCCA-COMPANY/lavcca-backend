@@ -422,3 +422,18 @@ def test_error_tables_cover_contract_codes():
     assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # r3.4 §5 밖 코드를 고객에게 내지 않는다
     assert all(cr.MESSAGES.values())
     assert cr.WORDING_APPROVED is False   # PD-04 승인 전. 승인 문구로 바꿀 때 이 줄도 같이 바꾼다(A6)
+
+
+def test_failed_result_never_invents_risk_model():
+    """I2: failed 작업에는 risk_scoring.version 출처가 없다 — 작업 행의 다른 버전 값으로 채우지 않는다(R35-2 결정 전 null)."""
+    job = dict(_job("j1", "failed"), model_version="1.9.3", pipeline_version="risk-labels/v2.3.8", risk_model="risk-labels/v2.3.8")
+    assert cr.build_failed(job, cr.job_error("failed", "VIDEO_UNREADABLE: x"))["engine"]["risk_model"] is None
+
+
+def test_retry_later_wording_does_not_invite_resubmission():
+    """M2: retry_later 는 dispatcher 가 같은 작업을 자동 재투입할 수 있다. 새 요청 = 새 작업·일일 한도·재과금 →
+    문구가 재요청을 권하지 않는다. retryable·fault 는 r3.4 §5 고정값 그대로(바꾸면 계약 개정 — 배포 차단 항목)."""
+    for err in ("대기열 지연 한도 초과", "TransientAPIError: Gemini 429", "태스크 중지(SIGTERM)", None):
+        e = cr.job_error("retry_later", err)
+        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (True, "system")
+        assert "다시 요청해" not in e["message"] and "다시 시도해" not in e["message"] and "새로 요청하기 전에" in e["message"]

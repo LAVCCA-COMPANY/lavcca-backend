@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run_isolated_0017.sh — 0017(고객 jobs 열 단위 SELECT)을 dev 와 같은 상태(0001~0012 + 기존 데이터) 위에서 검증한다.
-#   ① 0013 미적용 상태에 적용 ② 되돌리기 ③ 0013 적용 뒤 다시 적용(risk_genre 포함) ④ 복원 스크립트(post_restore)가 0017 상태를 지키는지.
+#   ① 0013 미적용 상태에 적용 ② 되돌리기 ③ 0013 적용 뒤 다시 적용(risk_genre 포함) ④ 복원 스크립트(post_restore)가 0017 상태를 지키는지 — 실제 pg_dump(권한 포함·-x·--no-comments) 복원 포함(verify_backup.sh).
 #   일회용 supabase/postgres 컨테이너 1개. 원격 DB 접속 없음. Docker 필요.   bash infra/supabase/tests/run_isolated_0017.sh
 HERE0="$(cd "$(dirname "$0")" && pwd)"
 eval "$(sed -n '/^set -uo pipefail/,/^check "기준 상태/p' "$HERE0/run_isolated_0013.sh" | sed '$d' | sed 's/lavcca-sb0013-/lavcca-sb0017-/')"
@@ -55,5 +55,47 @@ check "post_restore 뒤 0017_verify 전부 ok" all_ok tests/0017_verify.sql
 check "post_restore 뒤 0001_jobs_verify 전부 ok" all_ok tests/0001_jobs_verify.sql
 check "post_restore 두 번째 실행도 같은 결과" restore
 check "두 번째 뒤 0017_verify 전부 ok" all_ok tests/0017_verify.sql
+
+# 실제 덤프 → 새 컨테이너 복원(verify_backup.sh, post_restore 포함) — I4: 근거는 열 권한이 아니라 0017 표식
+#   $1 이름  $2 pg_dump 추가 옵션  $3 기대(ok = 0017 상태로 통과 / closed = 고객 조회 막고 FAIL)
+dump_restore() {
+  local d="$WORK/bk-$1"; mkdir -p "$d"
+  # shellcheck disable=SC2086
+  docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -n public $2 > "$d/public-t.sql" || return 1
+  docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -a -t auth.users > "$d/users-t.sql" || return 1
+  docker exec "$A" pg_dumpall -U supabase_admin -h localhost -r --no-role-passwords > "$d/roles-t.sql" || return 1
+  case "$2" in *-x*) grep -qE '^GRANT .* ON TABLE public\.jobs ' "$d/public-t.sql" && { echo "-x 덤프에 GRANT 가 남음"; return 1; } ;; esac
+  case "$2" in *--no-comments*) grep -q 'lavcca:migration=0017' "$d/public-t.sql" && { echo "표식이 덤프에 남음"; return 1; } ;;
+               *) grep -q 'lavcca:migration=0017' "$d/public-t.sql" || { echo "표식이 덤프에 없음"; return 1; } ;; esac
+  bash "$HERE/verify_backup.sh" "$d" > "$WORK/restore-$1.log" 2>&1; local rc=$?
+  grep -E '^(FAIL|결과)|^      ' "$WORK/restore-$1.log" | sed 's/^/      /'
+  # -x 덤프는 0007 데이터팀 GRANT 도 잃는다(post_restore 가 다시 주지 않는 기존 한계) → 그 FAIL 만 허용하고, 복원본은 어차피 FAIL(재개 금지)
+  local allow='0007_test PASS'; [ "$3" = closed ] && allow="$allow|0017 상태 확인"
+  local other; other="$(grep '^FAIL' "$WORK/restore-$1.log" | grep -vE "$allow")"
+  [ -z "$other" ] || { echo "예상 밖 FAIL: $other"; return 1; }
+  case "$2" in *-x*) [ "$rc" -ne 0 ] || { echo "-x 복원이 통과함(데이터팀 권한 소실이 잡혀야 함)"; return 1; } ;; esac
+  if [ "$3" = ok ]; then
+    grep -q '^PASS  0017_verify 전부 ok(복원본)' "$WORK/restore-$1.log" && grep -q '^PASS  0017_test PASS' "$WORK/restore-$1.log" \
+      && grep -q '^PASS  0001_jobs_verify 8/8(0017 상태)' "$WORK/restore-$1.log" && { [ -n "$2" ] || [ "$rc" -eq 0 ]; }
+  else
+    [ "$rc" -ne 0 ] && grep -q '^PASS  0017 표식 없음 → 고객 jobs·copyright_matches 조회 권한 복구 안 함(fail closed)' "$WORK/restore-$1.log" \
+      && grep -q '^FAIL  0017 상태 확인' "$WORK/restore-$1.log"
+  fi
+}
+check "실제 덤프(권한 포함) 복원 → 0017 상태" dump_restore full "" ok
+check "권한 없는 덤프(pg_dump -x) 복원 → 표식으로 0017 상태(전체 SELECT 재부여 없음)" dump_restore noacl "-x" ok
+check "표식 없는 덤프(--no-comments) 복원 → 고객 조회 막고 FAIL(서비스 재개 금지)" dump_restore nocomment "--no-comments" closed
+check "권한·표식 모두 없는 덤프(-x --no-comments) 복원 → 고객 조회 막고 FAIL" dump_restore bare "-x --no-comments" closed
+
+# 같은 DB 에서 표식만 지운 경우: post_restore 는 고객 조회를 주지 않고, 점검이 실패해 재개를 막는다 → 0017 재적용으로 회복
+check "표식 제거(흉내)" sql postgres -c "comment on table public.jobs is null"
+check "post_restore(표식 없음) 실행 — 경고만, 오류 아님" restore
+check "표식 없음 → authenticated jobs·copyright_matches 조회 없음" same "$(sql postgres -c "select has_table_privilege('authenticated', 'public.jobs', 'SELECT') or has_column_privilege('authenticated', 'public.jobs', 'id', 'SELECT') or has_table_privilege('authenticated', 'public.copyright_matches', 'SELECT')")" f
+check "표식 없음 → c1 조회 거부" expect_fail as_user "$C1" "select id from public.jobs"
+check "표식 없음 → 0001_jobs_verify 실패(서비스 재개 금지)" expect_fail all_ok tests/0001_jobs_verify.sql
+check "표식 없음 → 0017_verify 실패" expect_fail all_ok tests/0017_verify.sql
+check "막힌 상태에 0017 재적용 가능(SELECT 없는 시작 상태 허용)" mig migrations/0017_customer_column_grants.sql
+check "재적용 뒤 0017_verify 전부 ok" all_ok tests/0017_verify.sql
+check "재적용 뒤 0001_jobs_verify 전부 ok" all_ok tests/0001_jobs_verify.sql
 echo "결과: PASS $pass / FAIL $fail"
 [ "$fail" -eq 0 ]

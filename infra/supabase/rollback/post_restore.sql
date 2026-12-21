@@ -6,29 +6,40 @@
 --   또 이벤트 트리거는 클러스터 객체라 `pg_dump -n public` 에 없다 → RLS 자동 활성화가 조용히 사라진다.
 -- 내용: 0001·0002·0003·0004·0005·0009·0010·0011·0017 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
 --   (데이터·테이블 구조 변경 없음). 몇 번 실행해도 결과가 같다. postgres 로 실행(SQL Editor).
--- 다음: tests/0001_jobs_verify.sql 8/8(0017 상태면 + tests/0017_verify.sql 전부 ok), tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
+-- 다음: tests/0001_jobs_verify.sql 8/8(0017 표식이 있으면 + tests/0017_verify.sql 전부 ok), tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
+--
+-- 고객(authenticated)의 jobs·copyright_matches 조회 권한(I4): 근거는 0017 표식(jobs 표 주석)뿐이다.
+--   열 권한(ACL)은 권한 없는 덤프(pg_dump -x·--no-privileges)에서 사라지므로 근거로 쓰지 않는다.
+--   · 표식 있음 → 0017 상태(허용 열만).
+--   · 표식 없음 → 0017 전 백업인지, 표식이 빠진 덤프(--no-comments 등)인지 알 수 없다 → 조회 권한을 주지 않는다(fail closed).
+--     경고를 남기고 0001_jobs_verify 가 실패한다 = 서비스 재개 금지. PM 이 마이그레이션 기록으로 "0017 전 백업"임을 확인한 경우에만
+--     이 파일 맨 앞에 다음 한 줄을 붙여 다시 실행한다(0001 상태 = 표 전체 SELECT):
+--       select set_config('lavcca.restore_without_0017', 'confirmed', true);   -- true = 이 트랜잭션만(세션에 남아 다음 복원에 새지 않게)
+--     0017 을 쓰기로 하면 표식 없이 막힌 이 상태에 migrations/0017 을 그대로 적용하면 된다.
 
--- 0017 상태였는지 먼저 기록한다: 아래 0001 의 revoke all 이 열 단위 권한까지 걷는다
-select set_config('lavcca.m0017', (exists (select 1 from pg_attribute a cross join aclexplode(a.attacl) x
-  where a.attrelid = 'public.jobs'::regclass and x.grantee = 'authenticated'::regrole))::text, false);
+-- 0017 표식을 먼저 읽는다(아래는 권한만 바꾸고 주석은 건드리지 않는다)
+select set_config('lavcca.m0017', (coalesce(obj_description('public.jobs'::regclass, 'pg_class'), '') like 'lavcca:migration=0017%')::text, false);
 
 -- 0001 + 0002: 기존 5개 테이블
 revoke all on table public.jobs, public.job_steps, public.feedback, public.copyright_matches, public.labels
   from public, anon, authenticated;   -- service_role 은 0001 처럼 기본 권한 유지
 revoke all on sequence public.job_steps_id_seq, public.feedback_id_seq, public.copyright_matches_id_seq,
   public.labels_id_seq from public, anon, authenticated;
-grant select on table public.jobs, public.copyright_matches, public.feedback to authenticated;
+grant select on table public.feedback to authenticated;
 grant insert (job_id, target, target_ref, verdict, comment) on table public.feedback to authenticated;
--- 0017: 복원 전이 0017 상태였으면 고객 직접 조회를 허용 열로 다시 줄인다(마이그레이션과 같은 열)
+-- jobs·copyright_matches 고객 조회: 0017 표식 → 허용 열만 / PM 확인한 0017 전 백업 → 0001 상태 / 그 밖 → 주지 않음(위 설명)
 do $$
 begin
   if current_setting('lavcca.m0017') = 'true' then
-    revoke select on table public.jobs, public.copyright_matches from authenticated;
     grant select (id, status, input_name, include_copyright, created_at, submitted_at, started_at, finished_at)
       on table public.jobs to authenticated;
     if exists (select 1 from pg_attribute where attrelid = 'public.jobs'::regclass and attname = 'risk_genre' and not attisdropped) then
       grant select (risk_genre) on table public.jobs to authenticated;
     end if;
+  elsif current_setting('lavcca.restore_without_0017', true) = 'confirmed' then
+    grant select on table public.jobs, public.copyright_matches to authenticated;   -- 0001 상태(PM 확인: 0017 전 백업)
+  else
+    raise warning 'post_restore: 0017 표식 없음 — 고객 jobs·copyright_matches 조회 권한을 복구하지 않았다. PM 확인 전 서비스 재개 금지(파일 머리말 참고)';
   end if;
 end $$;
 grant select, insert, update, delete

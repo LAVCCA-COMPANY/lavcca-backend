@@ -134,7 +134,8 @@ restore_ok() {
   local want; want="$(sql postgres -c "$LEDGER_Q")"
   docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -n public > "$d/public-$t.sql" || return 1
   docker exec "$A" pg_dump -U supabase_admin -h localhost -d postgres -a -t auth.users > "$d/users-$t.sql" || return 1
-  LEDGER_MD5="$want" bash "$HERE/verify_backup.sh" "$d" > "$WORK/restore.log" 2>&1
+  # 0017 전 상태의 덤프(이 하네스는 0017 을 적용하지 않는다) → PM 확인 경로로 0001 상태 복원
+  RESTORE_WITHOUT_0017=confirmed LEDGER_MD5="$want" bash "$HERE/verify_backup.sh" "$d" > "$WORK/restore.log" 2>&1
   local rc=$?
   grep -E '^(PASS|FAIL|원장|결과)|^      ' "$WORK/restore.log" | grep -v '^PASS' | sed 's/^/      /'
   [ "$rc" -eq 0 ] && grep -q '^PASS  0011_verify 전부 ok(복원본)' "$WORK/restore.log" && grep -q '^PASS  0009_verify 전부 ok(복원본)' "$WORK/restore.log" && grep -q '^PASS  원장 체크섬 = 백업 전 값' "$WORK/restore.log" || return 1

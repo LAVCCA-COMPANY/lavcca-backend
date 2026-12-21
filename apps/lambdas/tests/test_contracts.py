@@ -446,9 +446,18 @@ def test_api_stack_has_no_plaintext_supabase_keys():
 def test_cors_origin_pattern_and_s3_cors_file():
     """P0-04: 정확한 origin 만(와일드카드·경로·자격 증명 없음). S3 는 presigned POST 업로드만."""
     tpl = API_TPL.read_text(encoding="utf-8")
-    pat = re.search(r'CorsAllowOrigins:.*?AllowedPattern: "(.*?)"', tpl, re.S).group(1).replace("\\\\", "\\")
-    ok = ["", "http://localhost:5173", "https://app.lavcca.com", "http://localhost:5173,https://app.lavcca.com"]
-    bad = ["*", "https://*.lavcca.com", "http://localhost:5173/", "https://a.com/path", "null", "http://localhost:5173, https://b.com"]
+    import yaml   # requirements-dev. 실제 YAML 로 읽는다 — 큰따옴표 안 \. 같은 잘못된 이스케이프는 여기서 실패(2차 검수 B1)
+
+    class _Cfn(yaml.SafeLoader):
+        pass
+    _Cfn.add_multi_constructor("!", lambda loader, suffix, node: None)   # !Ref·!Sub 등 태그는 값 검사 대상 아님
+    pat = yaml.load(tpl, Loader=_Cfn)["Parameters"]["CorsAllowOrigins"]["AllowedPattern"]
+    ok = ["", "http://localhost:5173", "http://127.0.0.1:5173", "http://localhost", "https://app.lavcca.com", "https://localhost:8443",
+          "http://localhost:5173,https://app.lavcca.com"]
+    bad = ["*", "https://*.lavcca.com", "http://localhost:5173/", "https://a.com/path", "null", "http://localhost:5173, https://b.com",
+           # M5: 외부 도메인은 https 만 — localhost 를 흉내 낸 호스트도 거부
+           "http://app.lavcca.com", "http://evil.com:5173", "http://localhost.evil.com", "http://127.0.0.1.evil.com",
+           "http://10.0.0.5:5173", "http://localhost:5173,http://app.lavcca.com", "ftp://localhost"]
     assert all(re.match(pat, o) for o in ok) and not any(re.match(pat, o) for o in bad)
     rules = json.loads((ROOT / "infra/aws/s3/customer-uploads-cors.json").read_text(encoding="utf-8"))["CORSRules"]
     assert len(rules) == 1 and rules[0]["AllowedMethods"] == ["POST"] and rules[0]["AllowedOrigins"] == ["http://localhost:5173"]

@@ -1,9 +1,8 @@
 -- 0001_jobs_verify.sql — 적용 후 카탈로그 점검. 읽기 전용(SELECT 만)이라 MCP read_only 상태에서도 실행 가능.
 -- 모든 행의 ok 가 true 여야 한다. false 면 detail 이 실제 값.
 with t(name) as (values ('jobs'), ('job_steps'), ('feedback'), ('copyright_matches'), ('labels')),
-m17 as (            -- 0017 적용 상태(authenticated 의 jobs 열 단위 권한) — 고객 조회 권한 검사는 0017_verify 가 본다
-  select exists (select 1 from pg_attribute a cross join aclexplode(a.attacl) x
-                 where a.attrelid = 'public.jobs'::regclass and x.grantee = 'authenticated'::regrole) v
+m17 as (            -- 0017 적용 표식(jobs 표 주석, I4). 고객 jobs 열 권한 검사는 0017_verify 가 본다.
+  select coalesce(obj_description('public.jobs'::regclass, 'pg_class'), '') like 'lavcca:migration=0017%' v     -- 표식 없이 고객 조회가 막힌 상태(post_restore fail closed)는 아래 행이 false → 서비스 재개 금지
 ),
 cls as (
   select c.oid, c.relname, c.relrowsecurity, c.relacl

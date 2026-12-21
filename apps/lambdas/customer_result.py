@@ -72,8 +72,9 @@ MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계
     "UPLOAD_FAILED": "결과를 저장하지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다. 잠시 후 다시 요청해 주세요.",
     "INTERNAL": "분석 중 오류가 발생했습니다. 잠시 후 다시 요청해 주세요.",
-    "UPSTREAM_TRANSIENT": "외부 AI 서비스의 일시 오류로 분석을 마치지 못했습니다.",
-    "INTERRUPTED": "분석이 중단되었습니다.",
+    # retry_later(M2): 시스템이 같은 작업을 자동 재투입할 수 있다(dispatcher 4c) — 새 요청은 새 작업·일일 한도·비용이 된다 → 재요청을 권하지 않는다
+    "UPSTREAM_TRANSIENT": "외부 AI 서비스의 일시 오류로 분석이 멈춰 있습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
+    "INTERRUPTED": "분석이 중단되었습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
     "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다.",
     "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다.",
 }
@@ -346,7 +347,9 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
 
 
 def build_failed(job: dict, error: dict) -> dict:
-    """failed 작업(§6-4): 분석 결과 없음, 주 오류만. risk_model 은 알 수 없어 null(분석 전 실패 = r3.5 R35-2 미결)."""
+    """failed 작업(§6-4): 분석 결과 없음, 주 오류만.
+    engine.risk_model: 계약 §3-6 출처는 report 의 risk_scoring.version 뿐인데 failed 작업은 고객 결과 폴더(report_prefix)가 없다 →
+    null. jobs.model_version·엔진 ref 등 다른 값으로 만들어 내지 않는다(I2). §3-1·contract.ts 는 string — R35-2 계약 결정 전 배포 차단."""
     requested = job.get("include_copyright")
     if not isinstance(requested, bool) or not isinstance(error, dict):
         raise ConversionError("입력 형식")

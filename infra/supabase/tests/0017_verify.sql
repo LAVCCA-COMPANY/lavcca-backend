@@ -13,7 +13,9 @@ cm_cols as (
   select count(*) n from pg_attribute a cross join aclexplode(a.attacl) x
   where a.attrelid = 'public.copyright_matches'::regclass and x.grantee in ('anon'::regrole, 'authenticated'::regrole)
 )
-select 'jobs: authenticated 표 단위 SELECT 없음' as check, not has_table_privilege('authenticated', 'public.jobs', 'SELECT') as ok, null as detail
+select '0017 표식(jobs 표 주석) 있음 — 복원 후 판단 근거' as check, coalesce(obj_description('public.jobs'::regclass, 'pg_class'), '') like 'lavcca:migration=0017%' as ok, obj_description('public.jobs'::regclass, 'pg_class') as detail
+union all
+select 'jobs: authenticated 표 단위 SELECT 없음', not has_table_privilege('authenticated', 'public.jobs', 'SELECT') as ok, null as detail
 union all
 select 'jobs: authenticated 열 SELECT = 허용 목록', (select v from cols) = (select v from want), (select v from cols)
 union all

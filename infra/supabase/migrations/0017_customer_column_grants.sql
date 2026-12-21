@@ -8,15 +8,19 @@
 --   RLS 정책(jobs_select_own 등)·anon·service_role·데이터팀·Proxy 역할·feedback 권한은 그대로.
 --   정책 식의 user_id 는 열 권한 검사를 받지 않는다 → 본인 행 제한은 그대로 동작한다.
 -- 영향: PostgREST `select=*`·허용 밖 열 조회는 42501. 웹은 상태를 API(GET /jobs/{id})로 읽는다(P0-03).
+-- 표식: jobs 표 주석 'lavcca:migration=0017 …'. 열 권한(ACL)은 권한 없는 덤프(pg_dump -x)·복원에서 사라지지만 주석은 남는다 →
+--   post_restore.sql 은 이 표식으로만 0017 상태를 판단한다(I4). 되돌리기가 표식을 지운다.
 -- 되돌리기: rollback/0017_customer_column_grants_down.sql. 복원 뒤: rollback/post_restore.sql 이 이 상태를 다시 맞춘다.
+-- 시작 상태: 0001 상태(표 전체 SELECT) 또는 post_restore 가 표식 없는 복원에서 고객 조회를 막아 둔 상태(SELECT 없음) 둘 다 받는다.
 do $$
 begin
-  if exists (select 1 from pg_attribute a cross join aclexplode(a.attacl) x
-             where a.attrelid = 'public.jobs'::regclass and x.grantee = 'authenticated'::regrole) then
-    raise exception '0017 이미 적용됨(jobs 에 열 단위 권한 있음) — 재실행하지 않는다';
+  if coalesce(obj_description('public.jobs'::regclass, 'pg_class'), '') like 'lavcca:migration=0017%'
+     or exists (select 1 from pg_attribute a cross join aclexplode(a.attacl) x
+                where a.attrelid = 'public.jobs'::regclass and x.grantee = 'authenticated'::regrole) then
+    raise exception '0017 이미 적용됨(jobs 표식 또는 열 단위 권한 있음) — 재실행하지 않는다';
   end if;
-  if not has_table_privilege('authenticated', 'public.jobs', 'select') then
-    raise exception '0017 사전 확인 실패: authenticated 의 jobs SELECT 가 없음(0001 상태가 아님)';
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'jobs' and policyname = 'jobs_select_own') then
+    raise exception '0017 사전 확인 실패: jobs_select_own 정책 없음(본인 행 제한 없이 열 권한을 주지 않는다)';
   end if;
 end $$;
 
@@ -30,3 +34,4 @@ begin
   end if;
 end $$;
 revoke select on table public.copyright_matches from authenticated;
+comment on table public.jobs is 'lavcca:migration=0017 고객(authenticated) 열 단위 SELECT — post_restore.sql 이 이 표식으로 복원 후 권한을 정한다. 지우지 말 것';

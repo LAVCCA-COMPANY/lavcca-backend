@@ -99,6 +99,11 @@ WSL 에 Docker 통합이 없어 Docker Desktop 의 `docker.exe` 를 쓰면 `-e P
 2. **`rollback/post_restore.sql` 실행.** 안 하면 대상의 기본 권한이 붙어 anon/authenticated 가 모든 테이블 권한과 특권 함수 EXECUTE 를 다시 얻고,
    `ensure_rls` 이벤트 트리거(덤프에 없음)가 빠진다 — 격리 테스트에서 재현됨.
 3. `0001_jobs_verify` 8/8, `0003_0004_verify` 전부 ok, 두 RLS 테스트 PASS 를 본 뒤에만 서비스를 연다.
+   0017(고객 jobs 열 단위 SELECT) 판단 근거는 jobs 표 주석 표식 `lavcca:migration=0017` 하나다(열 권한은 `pg_dump -x` 에서 사라짐).
+   표식이 있으면 `0017_verify` 도 전부 ok 여야 한다. **표식이 없으면 post_restore 가 고객 jobs·copyright_matches 조회를 막고 경고만 남기며, 검증이 실패한다 = 서비스 재개 금지.**
+   PM 이 마이그레이션 기록으로 0017 전 백업임을 확인한 경우에만 확인 줄(`post_restore.sql` 머리말)을 붙여 다시 실행하거나, 0017 을 다시 적용한다.
+   표식은 Supabase Table Editor 에서 jobs 표 "description" 으로 보인다 — **편집·삭제 금지**(지우면 다음 복원이 고객 조회를 막는다. 0017 재적용으로 회복).
+   덤프는 권한 포함(`-x` 없이)·주석 포함(`--no-comments` 없이)으로 받는다 — `-x` 덤프는 데이터팀 등 다른 GRANT 도 잃는다(복원 판정 FAIL).
 
 금지: `DROP TABLE` 을 쓰는 down 은 해당 테이블이 비어 있을 때만 스스로 진행한다. `TRUNCATE`·`CASCADE`·기존 행 덮어쓰기는 어떤 단계에도 없다.
 

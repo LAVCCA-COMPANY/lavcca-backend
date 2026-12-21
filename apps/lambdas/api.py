@@ -471,6 +471,8 @@ def job_result(user, job_id):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     st = job["status"]
+    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태(M3) — 상태 조회와 같이 500. 409 RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
+        raise RuntimeError(f"계약 밖 작업 상태: {st}")
     if st == "failed":
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):

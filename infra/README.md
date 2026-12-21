@@ -252,7 +252,7 @@ Supabase MCP 는 `read_only=true` 로 둔다. 다음 마이그레이션도 새 �
 고객 경로는 `app_metadata.lavcca_beta=true` 사용자만(P0-02, 부여·회수는 PM — service_role).
 
 CORS(P0-04, **파일만 — 적용은 별도 PM 승인**):
-- API: 스택 파라미터 `CorsAllowOrigins`(기본 빈 값 = CORS 없음). dev 웹은 `http://localhost:5173` 한 개. 와일드카드·자격 증명 허용 금지
+- API: 스택 파라미터 `CorsAllowOrigins`(기본 빈 값 = CORS 없음). dev 웹은 `http://localhost:5173` 한 개. 와일드카드·자격 증명 허용 금지, `http://` 는 `localhost`·`127.0.0.1` 만(그 밖은 `https://`)
   (템플릿 `AllowedPattern`·테스트가 막는다). 적용은 change set(파라미터만 바뀜) 검토 후.
 - 업로드 버킷: `infra/aws/s3/customer-uploads-cors.json`(origin `http://localhost:5173`, `POST` 만).
   적용(승인 후): `aws s3api put-bucket-cors --bucket lavcca-dev-customer-uploads --cors-configuration file://infra/aws/s3/customer-uploads-cors.json`.

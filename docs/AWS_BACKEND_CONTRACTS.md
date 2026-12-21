@@ -14,8 +14,8 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `POST /jobs/{id}/submit` `{"genre"?: "auto"\|"G01"~"G20"}` | 202 | `{"job_id", "status": "queued"}` — `genre` = 사용자가 고른 리스크 라벨 장르(없으면 엔진 기본값 auto). `jobs.risk_genre`(0013, PM 승인 대기)에도 기록 — 예약·queued 를 이긴 요청만, 메시지 전송 전에(진·거부된 요청은 안 씀, 기록 실패 시 되돌림). 내부·sandbox submit 도 같은 본문 |
 | `POST /jobs/{id}/cancel` (초안, r3.5 — 0016 적용 전 배포 금지) | 200 | `{"job_id", "status": "canceled", "was": "<이전 상태>"}` — uploading·queued·retry_later·running 만. 본인 작업만(남의 작업 = 404). queued·retry_later 는 열린 예약 해제, running 은 reconcile 이 다음 주기(최대 10분)에 태스크 중지, 정산은 실제 실행분. 이용권 환불 없음(PM 결정 사항) |
 | `GET /jobs/{id}/files` | 200 | `{"job_id", "status", "files": [], "expires_in": 600}` — 2026-12-20 P0-01(PM A2)부터 고객 파일 없음(엔진 원본 report.pdf·md 미제공). 내부 경로는 그대로 |
-| `GET /jobs/{id}` | 200 | 고객 계약 r3.4 §2-1 작업 객체(`job_id status display_status input_name source_id include_copyright created_at submitted_at started_at finished_at risk_model error`). `error` 는 §5 주 오류 객체(원문 아님), `source_id` 항상 null. 계약 밖 상태(canceled)는 500 |
-| `GET /jobs/{id}/result` | 200 | `lavcca.result/v1`(r3.4 §3, `apps/lambdas/customer_result.py` 가 요청 시점 변환). ok·partial·failed 에서. 그 외 409 `RESULT_NOT_READY`, D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
+| `GET /jobs/{id}` | 200 | 고객 계약 r3.4 §2-1 작업 객체(`job_id status display_status input_name source_id include_copyright created_at submitted_at started_at finished_at risk_model error`). `error` 는 §5 주 오류 객체(원문 아님), `source_id` 항상 null. 계약 밖 상태(canceled)는 500. failed 의 `risk_model` 은 null(출처 없음 — R35-2) |
+| `GET /jobs/{id}/result` | 200 | `lavcca.result/v1`(r3.4 §3, `apps/lambdas/customer_result.py` 가 요청 시점 변환). ok·partial·failed 에서. uploading·queued·running·retry_later 는 409 `RESULT_NOT_READY`, 계약 밖 상태(canceled)는 500(상태 조회와 같음), D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
