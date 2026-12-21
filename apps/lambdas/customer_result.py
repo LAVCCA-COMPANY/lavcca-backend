@@ -216,6 +216,22 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
     return "checked", None
 
 
+_SHEET_REF = r"\[(\d+)\]\s*(?:번\s*)?(?:칸(?:에서는|에서|에는|에|의|은|는)?)?"
+SHEET_REF_RE = re.compile(rf"{_SHEET_REF}(?:\s*[~\-–]\s*{_SHEET_REF})?[\s:：,]*")
+
+
+def screen_quote(text: str, first: int, last: int) -> tuple:
+    """화면 히트(엔진 v2.4.0, location "frame") 근거에서 내부 시트 칸 번호([52], [52]~[53] 칸에 …)만 지운다 → (문장, 남은 번호 있음).
+    그 히트의 프레임 범위(first~last) 번호만 지운다 — 화면에 실제로 적힌 "[3]" 같은 글자나 다른 장면을 가리키는 번호는 건드리지 않고
+    '남음'으로 알린다(호출부가 검토 표시·거부를 정한다). 나머지 글자는 그대로다.
+    v2.4.0 계약(히트 위치 frame)이 정해질 때까지 _hits 에 연결하지 않는다 — 지금 변환기는 화면 히트를 거부한다(D9)."""
+    def drop(m):
+        nums = [int(n) for n in m.groups() if n is not None]
+        return "" if all(first <= n <= last for n in nums) else m.group(0)
+    out = re.sub(r"\s{2,}", " ", SHEET_REF_RE.sub(drop, text or "")).strip(" :：,")
+    return out, bool(re.search(r"\[\d+\]", out))
+
+
 def _hits(job_id, scoring) -> list:
     """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트."""
     by_label = {}
@@ -338,9 +354,12 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     why = {i["check_reason"] for i in items}
     reference_only = bool(reference) and not incomplete and not gaps and err.startswith("PARTIAL_RECORD_ONLY")
     # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
-    hidden = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why) \
+    # 엔진 검토(이지후, PM 3차 2026-12-21): 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다(전사 원문·시간 유지,
+    # transcript_gaps 없음, 작업만 partial). 엔진이 판정을 ok 로 끝냈으면 그 경우다 — 축 등급을 지우지 않는다(상태는 partial 유지)
+    budget_only = err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why and scoring["evaluation_status"] == "ok"
+    hidden = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why and not budget_only) \
         or (err.startswith("LLM_RESULT_UNKNOWN") and "evaluation_failed" not in why)
-    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only))
+    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only))
 
     reasons = {}
     for i in incomplete:
