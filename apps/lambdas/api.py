@@ -238,8 +238,8 @@ def create_job(user, body):
     fn = "lavcca_create_job"
     # S-6(PM 2026-12-21): 서버 기록으로 확인되는 시스템 귀책 실패만 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
     exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
-    if exempt and not (len(exempt) <= 2 and exempt.isascii() and exempt.isdigit() and 1 <= int(exempt) <= 10):
-        print(f"DAILY_FAULT_EXEMPT_MAX 는 1~10: {exempt[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
+    if exempt and not (len(exempt) <= 2 and exempt.isascii() and exempt.isdigit() and 1 <= int(exempt) <= 3):
+        print(f"DAILY_FAULT_EXEMPT_MAX 는 1~3(PM: 하루 최대 3건): {exempt[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
         exempt = ""
     if exempt:
         fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
@@ -377,15 +377,18 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env
 CANCELABLE = ("uploading", "queued", "retry_later", "running")
 
 
-def cancel_job(job, job_id, owner: dict):
+CUSTOMER_CANCELABLE = ("uploading", "queued", "running")   # M2(PM 4차): 고객의 retry_later 는 최종 실패 — 취소 대상이 아니다
+
+
+def cancel_job(job, job_id, owner: dict, cancelable=CANCELABLE):
     """사용자 취소. 이전 상태를 조건으로 한 번만 바꾼다 — 워커 완료·dispatcher 잡기와 겹치면 먼저 쓴 쪽만 남는다.
     queued·retry_later: 아직 실행 안 함 → 열린 예약 해제. running: 태스크 중지는 reconcile(StopTask 권한)이 다음 주기에,
     정산은 task_stopped 가 실제 실행 시간·LLM 비용으로(발생 비용은 지우지 않는다). 이용권 환불은 하지 않는다(PM 결정 사항)."""
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     was = job["status"]
-    if was not in CANCELABLE:
-        return _err(409, "NOT_CANCELABLE", f"취소할 수 없는 상태(status={was})")
+    if was not in cancelable:
+        return _err(409, "NOT_CANCELABLE", f"취소할 수 없는 상태(status={'failed' if was == 'retry_later' else was})")
     done = supabase().update("jobs", dict({"id": f"eq.{job_id}", "status": f"eq.{was}"}, **owner),
                              {"status": "canceled", "error": f"사용자 취소({was})",
                               "finished_at": datetime.now(timezone.utc).isoformat()})
@@ -494,6 +497,8 @@ def job_files(user, job_id):
     job = _owned_job(user["id"], job_id)
     if job and job["status"] == "canceled":
         return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
+    if job and job["status"] == "retry_later":   # M2: 고객에게는 최종 실패(내부 상태명을 내지 않는다)
+        job = dict(job, status="failed")
     return _files(job, job_id, CUSTOMER_FILES)
 
 
@@ -767,5 +772,5 @@ def _route(event):
         return job_files(user, m.group(1))
     if m and method == "POST" and m.group(2) == "cancel":
         owner = {"user_id": f"eq.{user['id']}"}
-        return cancel_job(_job_by_owner(owner, m.group(1), "id,status"), m.group(1), owner)
+        return cancel_job(_job_by_owner(owner, m.group(1), "id,status"), m.group(1), owner, CUSTOMER_CANCELABLE)
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")

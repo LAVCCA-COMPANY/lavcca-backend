@@ -87,7 +87,7 @@ MESSAGES = {   # r3.5 후보본 §D 문구 안(PM 승인 전 — WORDING_APPROVE
     "NO_AUDIO": "영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
     "NO_SPEECH": "영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
     "ANALYSIS_LIMIT_REACHED": "서비스 사정으로 지금은 분석을 진행하지 못했습니다. 자동으로 다시 실행되지 않습니다. 문의해 주세요.",
-    "RESULT_UNCONFIRMED": "분석 응답을 확인하지 못해 분석을 마치지 못했습니다. 같은 영상을 다시 요청하면 새 분석으로 처음부터 진행됩니다.",
+    "RESULT_UNCONFIRMED": "분석 응답을 확인하지 못해 분석을 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",   # 면제 대상이 아니다 — 재요청을 안내하지 않는다
     "REFERENCE_INCOMPLETE": "참고 기록 항목 일부를 검사하지 못했습니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
 }
 # R3(PM 2026-12-21): jobs.error 앞머리 → 고객 코드. 긴 앞머리가 먼저(BUDGET_EXCEEDED < BUDGET_)
@@ -144,11 +144,13 @@ def _check_version(report) -> str:
     num = tuple(int(x) for x in m.groups())   # 문자열 비교 금지
     if num < MIN_VERSION:
         raise LegacyResult()
-    hits = report["risk_scoring"].get("hits") if isinstance(report.get("risk_scoring"), dict) else None
-    if isinstance(hits, list) and any(not isinstance(h, dict) or "score_note" not in h for h in hits):
-        raise LegacyResult()   # reason 이 내부 근거인 판 — 고객에게 내지 않는다
-    if tuple(int(x) for x in m.groups()) > MAX_VERSION:
+    if num > MAX_VERSION:   # 미검증 새 엔진은 이전 결과 형식이 아니다 — 아래 형식 확인보다 먼저
         raise ConversionError(f"검증 안 된 엔진 버전 {v}")
+    hits = report["risk_scoring"].get("hits")
+    if hits is not None and (not isinstance(hits, list) or not all(isinstance(h, dict) for h in hits)):
+        raise ConversionError("hits 형식")   # 손상된 결과(N-3) — 히트 없음·이전 형식으로 읽지 않는다
+    if any("score_note" not in h for h in hits or []):
+        raise LegacyResult()   # reason 이 내부 근거인 판 — 고객에게 내지 않는다
     return v
 
 
@@ -286,6 +288,9 @@ def _hits(job_id, scoring) -> list:
             raise ConversionError(f"{label}: 히트 위치 형식")
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
+        # v2.3.9 는 판정 근거를 score_note 에 먼저 쓰게 한다. 비어 있으면 모델이 옛 형식으로 답한 것 — reason 이 내부 근거일 수 있다
+        if not (isinstance(h.get("score_note"), str) and h["score_note"].strip()):
+            raise ConversionError(f"{label}: score_note 없음(reason 을 고객 문장으로 볼 수 없음)")
         by_label.setdefault(label, []).append(h)
     out = []
     for label, hs in by_label.items():
@@ -407,8 +412,6 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
                                        for group, kinds in ((final, INCOMPLETE), ([i for i in items if i["axis"] == "C"], INCOMPLETE),
                                                             (final, EXCLUDED)))
     # §3-4(R2·R4, PM 2026-12-21): A·B 미완료, C 미완료, 작업 partial, 전사 누락 — 하나라도 있으면 partial. ok 로 올리지 않는다
-    status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
-                           or scoring["evaluation_status"] == "partial") else "ok"
     # C 만 미완료라고 말하려면 워커 기록도 그래야 한다. 아니면 사유를 모르는 partial — 축을 완전·SAFE 로 두지 않는다
     err = str(job.get("error") or "") if job["status"] == "partial" else ""
     why = {i["check_reason"] for i in items}
@@ -418,14 +421,23 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
     # PM 2026-12-21(4차): 미완료 단계가 축 평가에 영향을 줄 수 있으면 SAFE 를 내지 않는다. 영향 범위는 명시 기록으로만 정한다 —
     # 항목 판정(risk) 단계는 사유가 붙은 항목까지만, 그 밖의 단계(전사·장르·stage1·other)나 기록 없음은 전 축에 영향(hidden)
-    budget, unknown = err.startswith("LLM_BUDGET_EXCEEDED"), err.startswith("LLM_RESULT_UNKNOWN")
-    stages = (_proven_stages(report, "llm_budget_exceeded", "limit_reached" in why) if budget else
-              _proven_stages(report, "llm_result_unknown", "evaluation_failed" in why, own_records=False) if unknown else None)
-    marked = ("limit_reached" if budget else "evaluation_failed") in why
-    scoped = stages is not None and ("risk" in stages) == marked   # 단계 기록과 항목 사유가 서로 맞음
-    budget_only = budget and scoped and not marked and scoring["evaluation_status"] == "ok"
-    hidden = (budget or unknown) and not budget_only and not (scoped and marked)
-    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only))
+    # 워커 기록(jobs.error 앞머리)만 믿지 않는다: 워커는 판정 누락이 없는 응답 불명확(예: 장르 분류)을 ok 로 끝낸다.
+    # 리포트의 단계 기록이나 항목 사유가 있으면 같은 규칙을 적용한다
+    meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
+    checks = {}   # 종류 → (단계 기록과 항목 사유가 서로 맞음, 사유가 붙은 항목 있음)
+    for kind, prefix, key, reason, own in (("budget", "LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "limit_reached", True),
+                                           ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False)):
+        marked = reason in why
+        if err.startswith(prefix) or meta.get(key) or (marked and kind == "budget"):
+            st = _proven_stages(report, key, marked, own)
+            checks[kind] = (st is not None and ("risk" in st) == marked, marked)
+    budget, unknown = "budget" in checks, "unknown" in checks
+    budget_only = not unknown and checks.get("budget") == (True, False) and scoring["evaluation_status"] == "ok"
+    hidden = not budget_only and any(c != (True, True) for c in checks.values())
+    scoped = bool(checks) and not hidden and not budget_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
+    status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
+                           or scoring["evaluation_status"] == "partial" or checks) else "ok"
+    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not scoped))
 
     reasons = {}
     for i in incomplete:
@@ -435,7 +447,7 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         reasons["REFERENCE_INCOMPLETE"] = [i["code"] for i in reference]
     order = ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE")
     # 한도·응답 불명확으로 끝난 partial 은 사유 항목이 어디에 있든 재요청을 권하는 코드(COPYRIGHT_FAILED)를 주 오류로 두지 않는다
-    limited = err.startswith(("LLM_BUDGET_EXCEEDED", "LLM_RESULT_UNKNOWN"))
+    limited = budget or unknown
     primary = "ANALYSIS_INCOMPLETE" if unexplained or limited else next((c for c in order if c in reasons), None)
 
     out = {

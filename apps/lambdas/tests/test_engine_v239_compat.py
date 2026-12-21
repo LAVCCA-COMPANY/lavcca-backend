@@ -46,9 +46,10 @@ def test_engines_above_v239_are_not_supported(name, version):
 
 @pytest.mark.parametrize("name", sorted(V239["cases"]))
 def test_v239_converts_like_v238_and_leaks_no_score_note(name):
+    h0 = "(내부 판정 근거: S·P·CM 을 고른 이유)"
     marked = copy.deepcopy(V238)   # v2.3.8 회귀 비교용: 같은 입력에 score_note 칸만 더한 것(원본은 아래 시험대로 변환하지 않는다)
     for h in marked["cases"][name]["report"]["risk_scoring"]["hits"]:
-        h["score_note"] = None
+        h["score_note"] = h0   # 원본 v2.3.9 합성본과 같은 값
     marked["cases"][name]["report"]["risk_scoring"]["version"] = "risk-labels/v2.3.9"   # 하한 v2.3.9 — 번호도 올려야 변환된다
     new, old = _build(V239, name), _build(marked, name)
     assert new["engine"]["risk_model"] == "risk-labels/v2.3.9"

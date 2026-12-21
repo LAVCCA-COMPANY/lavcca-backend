@@ -486,7 +486,10 @@ def test_only_server_recorded_system_faults_are_exempt_from_the_daily_limit():
     """S-6(PM 2026-12-21 4차): 면제 목록 = 서버가 적는 서버 쪽 원인뿐. 고객 귀책·원인 불명·실행 중 한도 도달·응답 불명확은 없다."""
     for p in cr.SYSTEM_FAULT_PREFIXES:
         assert p and cr.job_error("failed", p + ": x")["fault"] == "system"
-        assert cr.job_error("failed", p + ": x")["code"] not in ("ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED") or p == "BUDGET_"
+        assert cr.job_error("failed", p + ": x")["code"] not in ("ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED")
+    # PM 확인 필요(구현자 해석): 실행 전 예산 거부는 분석을 시작하지 않아 면제한다 — 고객 코드는 한도 도달
+    assert "BUDGET_EXCEEDED: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES)
+    assert cr.job_error("failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부")["code"] == "ANALYSIS_LIMIT_REACHED"
     not_exempt = ("NoSpeechError: x", "NoAudioError: x", "VIDEO_TOO_LONG: x", "VIDEO_UNREADABLE: x", "LLM_BUDGET_EXCEEDED: x",
                   "LLM_RESULT_UNKNOWN: x", "RuntimeError: x", "KeyError: 'a'", "TransientAPIError: Gemini 429", "")
     assert not [e for e in not_exempt if e.startswith(cr.SYSTEM_FAULT_PREFIXES)]
@@ -772,3 +775,60 @@ def test_retry_later_wording_matches_no_auto_requeue():
         assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (False, "system")
         # PM 4차: 최종 실패 — 기다리라고도, 다시 요청하라고도 하지 않는다
         assert "다시 요청" not in e["message"] and "잠시 후" not in e["message"] and "상태를 다시 확인" not in e["message"]
+
+
+# ── 독립 재검수(4차) 지적 ──────────────────────────────────────────────────
+@pytest.mark.parametrize("key", ["llm_result_unknown", "llm_budget_exceeded"])
+@pytest.mark.parametrize("stage", ["genre", "stage1", "other", "transcribe", "refine", "risk"])
+@pytest.mark.parametrize("job_error", [None, "PARTIAL_RECORD_ONLY: C02", "NATAM 일부 미검사: A축 판정 실패"])
+def test_unfinished_stage_in_report_hides_safe_even_when_the_job_row_does_not_say_so(key, stage, job_error):
+    """워커는 판정 누락이 없는 응답 불명확(예: 장르 분류 실패 → 기본 라벨 세트)을 앞머리 없이 ok 로 끝낸다.
+    리포트의 단계 기록만으로도 완료·SAFE 로 내지 않는다."""
+    rep, jr = _engine()
+    rep["meta"][key] = [{"stage": stage}]
+    out = cr.build(dict(_job("j1", "partial" if job_error else "ok"), error=job_error), rep, jr)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert all((a["level"], a["check_status"]) == (None, "incomplete") for a in out["axes"].values())
+
+
+def test_limit_on_reference_items_only_keeps_the_final_axes():
+    """항목 판정 단계에서 C 항목만 못 봤고 기록이 그렇게 말하면 A·B 는 영향이 없다 — SAFE 유지."""
+    rep, jr = _engine(items={c: _item("NOT_CHECKED", "budget_exceeded", None) for c in ("C01", "C02")})
+    rep["meta"]["llm_budget_exceeded"] = [{"stage": "risk"}]
+    out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert (out["status"], out["error"]["code"]) == ("partial", "ANALYSIS_INCOMPLETE")
+    assert out["error_details"] == [{"code": "REFERENCE_INCOMPLETE", "items": ["C01", "C02"]}]
+
+
+def test_limit_reason_on_items_without_any_stage_record_hides_safe():
+    rep, jr = _engine(items={"B01": _item("NOT_CHECKED", "budget_exceeded", None)})
+    out = cr.build(dict(_job("j1", "partial"), error="판정 누락: x"), rep, jr)
+    assert all(a["level"] is None and a["check_status"] == "incomplete" for a in out["axes"].values())
+
+
+@pytest.mark.parametrize("note", [None, "", "  ", 3, ["x"]])
+def test_v239_hit_without_score_note_text_is_not_shown(note):
+    """엔진 v2.3.9 는 모델이 score_note 를 빠뜨려도 칸(None)은 쓴다. 그때 reason 은 내부 근거일 수 있다 — 변환하지 않는다."""
+    h = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    h.update(score_note=note, reason="S 0.8: 직접 위협, P 0.6")
+    rep, jr = _engine(hits=[h])
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.10", "risk-labels/v2.4.0"])
+def test_unverified_new_engine_is_never_reported_as_a_legacy_result(version):
+    old = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    del old["score_note"]
+    rep, jr = _engine(version=version, hits=[old])
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("hits", [[None], ["x"], {"a": 1}, "x", 3])
+def test_damaged_hits_are_a_conversion_failure(hits):
+    rep, jr = _engine()
+    rep["risk_scoring"]["hits"] = hits
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)

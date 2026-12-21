@@ -47,7 +47,7 @@ def test_fault_exempt_switch_calls_the_new_function(env, monkeypatch):
     assert args["p_system_fault"] == list(api.customer_result.SYSTEM_FAULT_PREFIXES) and "p_customer_fault" not in args
 
 
-@pytest.mark.parametrize("bad", ["abc", "3.0", " ", "true", "-1", "0", "11", "9" * 20, "٣", "0011", "00199999", "010"])
+@pytest.mark.parametrize("bad", ["abc", "3.0", " ", "true", "-1", "0", "4", "10", "11", "9" * 20, "٣", "0011", "00199999", "010"])
 def test_bad_fault_exempt_setting_falls_back_to_the_plain_limit(env, monkeypatch, bad):
     """독립 재검수: 설정이 틀려도 작업 생성을 막지 않는다 — 면제 없이 기존 함수로."""
     monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", bad)

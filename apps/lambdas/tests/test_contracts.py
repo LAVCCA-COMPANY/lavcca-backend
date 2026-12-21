@@ -245,7 +245,10 @@ def test_all_transitions_are_in_contract(env, monkeypatch):
     for st in ("uploading", "queued", "retry_later", "running"):
         sb = FakeSupa(jobs={"j1": _job(st)})
         api._clients = {"supa": sb, "s3": FakeS3(), "sqs": FakeSQS()}
-        api.handler(_ev("POST", "/jobs/j1/cancel"))
+        if st == "retry_later":   # 고객 경로는 retry_later 를 취소하지 않는다(M2: 최종 실패). 팀원(내부) 경로만
+            api.cancel_job(dict(sb.jobs["j1"]), "j1", {})
+        else:
+            api.handler(_ev("POST", "/jobs/j1/cancel"))
         seen |= _transitions(sb)
     # 관리자 재처리
     sb = FakeSupa(jobs={"j8": {"id": "j8", "status": "failed", "input_key": "uploads/j8/a.mp4", "include_copyright": True}})

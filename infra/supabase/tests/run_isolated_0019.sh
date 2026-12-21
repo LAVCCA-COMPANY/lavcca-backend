@@ -35,6 +35,16 @@ setjob seed_fail failed null
 check "경합: 옛 함수와 새 함수가 섞여도 한도 3, 남은 1 → 정확히 1개" same "$(race 3 old:r1 v2:r2 old:r3 v2:r4 old:r5 v2:r6 old:r7 v2:r8)" 1
 sql postgres -c "delete from public.jobs where user_id = '$C1' and id like 'r_'" >/dev/null
 check "경합 시험 정리 뒤 행 수 2" same "$(count)" 2
+# 직렬화의 직접 증명: 다른 세션이 이 사용자의 잠금을 쥔 동안 요청 4개가 모두 기다리고, 풀리면 남은 1건만 만들어진다
+( sql postgres -c "select pg_advisory_lock(hashtextextended('lavcca_create_job:$C1', 0))" -c "select pg_sleep(5)" >/dev/null 2>&1 ) &
+sleep 1.5; rm -f "$WORK"/race.*
+for i in 1 2 3 4; do ( v2 "w$i" 3 3 > "$WORK/race.w$i" 2>&1 ) & done
+sleep 2
+WAITING="$(sql postgres -c "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and wait_event = 'advisory'")"
+wait
+check "잠금: 사용자 잠금이 잡힌 동안 요청 4개가 모두 대기" same "$WAITING" 4
+check "잠금이 풀린 뒤 남은 1건만 생성" same "$(cat "$WORK"/race.* | grep -cx t)" 1
+sql postgres -c "delete from public.jobs where user_id = '$C1' and id like 'w_'" >/dev/null
 setjob seed_fail failed "'S3 업로드 실패: ClientError'"
 check "새 함수: 서버 귀책 실패 1건 면제 → 생성" same "$(v2 n1 2 3)" t
 check "한도 도달 → 거부" same "$(v2 n2 2 3)" f

@@ -23,7 +23,18 @@ def _call(sb, ev, s3=None, sqs=None):
 
 
 # ── 취소 ─────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("status", ["uploading", "queued", "retry_later", "running"])
+def test_customer_retry_later_is_final_and_not_cancelable(env):
+    """M2(PM 2026-12-21 4차): 고객에게 실패로 보이는 작업을 취소로 바꾸지 않는다(면제 대상 실패가 차감 대상이 되지 않게). 내부 상태명도 내지 않는다."""
+    sb = FakeSupa(jobs={"j1": _job("retry_later")})
+    code, body = _call(sb, _ev("POST", "/jobs/j1/cancel"))
+    assert code == 409 and body["code"] == "NOT_CANCELABLE" and "retry_later" not in json.dumps(body, ensure_ascii=False)
+    assert sb.jobs["j1"]["status"] == "retry_later" and sb.updates == []
+    code, body = _call(sb, _ev("GET", "/jobs/j1/files"))
+    assert code == 409 and "retry_later" not in json.dumps(body, ensure_ascii=False)
+    assert "retry_later" in api.CANCELABLE   # 팀원(내부) lane 은 자동 재투입이 있어 그대로 취소 가능
+
+
+@pytest.mark.parametrize("status", ["uploading", "queued", "running"])
 def test_cancel_allowed_states(env, status):
     sb = FakeSupa(jobs={"j1": _job(status)})
     code, body = _call(sb, _ev("POST", "/jobs/j1/cancel"))
