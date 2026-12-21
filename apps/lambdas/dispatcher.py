@@ -129,7 +129,7 @@ def parse_sandbox(body: str) -> tuple[dict, str]:
 
 
 def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str, genre: str | None = None,
-                   principal: str | None = None) -> list:
+                   principal: str | None = None, max_video_sec: int | None = None) -> list:
     """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/attempts/{attempt_id}/(시도마다 따로 — 늦은 업로드가 서로 덮지 않는다)."""
     owner = f"{principal}/" if principal else ""   # sandbox: sandbox-output/<owner>/ (태스크 역할이 그 접두어만 쓸 수 있다)
     output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{owner}{job_id}/attempts/{attempt_id}/"
@@ -142,6 +142,8 @@ def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt
         cmd.append("--no-copyright")
     if genre:
         cmd += ["--genre", genre]
+    if max_video_sec:
+        cmd += ["--max-video-sec", str(max_video_sec)]
     return cmd
 
 
@@ -196,7 +198,7 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
             overrides={**({"taskRoleArn": role} if sandbox else {}), "containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
                 "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id, msg.get("genre"),
-                                          principal if sandbox else None)}] + signer},
+                                          principal if sandbox else None, msg.get("max_video_sec"))}] + signer},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -390,6 +392,10 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
+            # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
+            if claimed[0].get("user_id") and os.getenv("CUSTOMER_WORKER_LIMIT_ENABLED") == "true":
+                msg = {**msg, "max_video_sec": int(_env("CUSTOMER_MAX_VIDEO_SEC", "900"))}
             if "risk_genre" in claimed[0]:   # 0013 뒤: 장르는 행이 기준(api 가 메시지보다 먼저 씀 — 늦게 온 옛 메시지와 달라도 reconcile 과 같은 값)
                 msg = {**msg, "genre": claimed[0]["risk_genre"]}
         except Exception as e:

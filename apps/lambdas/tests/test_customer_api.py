@@ -166,7 +166,7 @@ def test_other_users_job_is_404(route):
     assert code == 404 and body["code"] == "JOB_NOT_FOUND"
 
 
-@pytest.mark.parametrize("method,path", [("POST", "/jobs/j1"), ("POST", "/jobs/j1/result"), ("GET", "/jobs"),
+@pytest.mark.parametrize("method,path", [("POST", "/jobs/j1"), ("POST", "/jobs/j1/result"), ("DELETE", "/jobs"),
                                          ("GET", "/jobs/j1/result/x"), ("GET", "/jobs/j1/"), ("DELETE", "/jobs/j1")])
 def test_undefined_routes_404(method, path):
     """GET /jobs 목록은 만들지 않는다(금지 사항)."""

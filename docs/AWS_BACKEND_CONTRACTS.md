@@ -21,6 +21,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 | HTTP | code | 언제 | 재시도 |
 |---|---|---|---|
+| 400 | `INVALID_LIMIT` · `INVALID_CURSOR` | `GET /jobs`(고객 목록, r3.5 후보 S-8): limit 가 1~50 정수가 아님 · cursor 형식이 다름 |
 | 400 | `INVALID_JSON` · `UNSUPPORTED_FILE` · `INVALID_SIZE` · `INVALID_OPTION` · `INVALID_GENRE` | 요청 형식(`INVALID_OPTION`: `include_copyright` 가 bool 아님 — `"false"`·`0`·`null` 도 거부 / `INVALID_GENRE`: submit `genre` 가 `auto`·`G01`~`G20` 아님) | 고쳐서 |
 | 400 | `UPLOAD_MISSING` · `UPLOAD_MISMATCH` | 업로드 없음 / 크기·Content-Type 이 요청과 다름 | 다시 업로드 |
 | 400 | `VIDEO_TOO_LONG` | 제출: 업로드된 MP4·MOV·M4A 의 실제 길이(mvhd)가 lane 상한(공용 `MAX_VIDEO_SEC` 1800, Sandbox `SANDBOX_MAX_VIDEO_SEC` 900)+1초 초과(4g). 예약·큐 전이라 비용 0, 상태는 uploading 그대로. 다른 형식·읽기 실패는 막지 않고 워커가 엔진 전에 다시 잰다 | 잘라서 새 작업 |

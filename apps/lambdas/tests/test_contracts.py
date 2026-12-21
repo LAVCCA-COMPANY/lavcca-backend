@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
-ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG"},
+ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG", "INVALID_LIMIT", "INVALID_CURSOR"},
                401: {"UNAUTHENTICATED"}, 403: {"BETA_NOT_ALLOWED", "SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 고객 403 은 베타 미승인(P0-02)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
                409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "LEGACY_RESULT", "NOT_CANCELABLE", "STATE_CHANGED", "JOB_CANCELED"}, 429: {"DAILY_LIMIT"},
@@ -78,7 +78,7 @@ class AuthDown(FakeSupa):
     ({"supa": FakeSupa()}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": True}), 400, "INVALID_SIZE"),
     ({"supa": FakeSupa(used=5)}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 1}), 429, "DAILY_LIMIT"),
     ({"supa": FakeSupa()}, _ev("POST", "/jobs/nope/submit"), 404, "JOB_NOT_FOUND"),
-    ({"supa": FakeSupa()}, _ev("GET", "/jobs"), 404, "ROUTE_NOT_FOUND"),
+    ({"supa": FakeSupa()}, _ev("GET", "/jobs/"), 404, "ROUTE_NOT_FOUND"),
     ({"supa": FakeSupa(jobs={"j1": _job(status="queued")})}, _ev("POST", "/jobs/j1/submit"), 409, "ALREADY_SUBMITTED"),
     ({"supa": FakeSupa(jobs={"j1": _job(status="running")})}, _ev("GET", "/jobs/j1/files"), 409, "RESULT_NOT_READY"),
     ({"supa": FakeSupa(jobs={"j1": _job()}), "s3": FakeS3()}, _ev("POST", "/jobs/j1/submit"), 400, "UPLOAD_MISSING"),

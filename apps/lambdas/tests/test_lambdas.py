@@ -487,6 +487,19 @@ def test_dispatch_passes_genre_to_worker(env):
     assert "--genre" not in dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x")
 
 
+@pytest.mark.parametrize("user,switch,want", [("u-1", "true", True), ("u-1", None, False), (None, "true", False)])
+def test_dispatch_passes_customer_video_limit_to_worker(env, monkeypatch, user, switch, want):
+    """S-7: 고객 작업(user_id 있음)만, 스위치가 켜졌을 때만 워커에 900초를 넘긴다. 내부 작업·옛 워커 이미지는 그대로."""
+    if switch:
+        monkeypatch.setenv("CUSTOMER_WORKER_LIMIT_ENABLED", switch)
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    sb.jobs["j1"]["user_id"] = user
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    dispatcher.dispatch(_sqs_event(MSG))
+    cmd = ecs.runs[0]["overrides"]["containerOverrides"][0]["command"]
+    assert (cmd[-2:] == ["--max-video-sec", "900"]) is want and ("--max-video-sec" in cmd) is want
+
+
 def test_submit_job_with_ai_genre_choice(env, monkeypatch):
     monkeypatch.setenv("PUBLIC_GENRE_ENABLED", "true")
     """사용자가 'AI 자동 선택'을 고르면 auto 가 그대로 워커까지 — env 기본값이 바뀌어도 AI 분류로 돈다."""

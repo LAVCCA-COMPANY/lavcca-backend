@@ -44,6 +44,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
 계약(요청·응답·오류 코드, SQS 메시지): docs/AWS_BACKEND_CONTRACTS.md. 오류 본문은 {"error": 사람용 문장, "code": 기계용 코드}.
 """
+import base64
 import json
 import os
 import re
@@ -240,6 +241,49 @@ def create_job(user, body):
     if created is not True:
         raise SupabaseError("lavcca_create_job: 예상 밖 응답")
     return _upload_created(job_id, key, name)
+
+
+# 목록(S-8, PM 2026-12-21). 결과 상태(완료·부분)는 요청 시점 변환으로만 알 수 있다(S3 2회) — 목록은 작업마다 S3 를 읽지 않는다.
+# 그래서 끝난 작업(ok·partial)은 성공·완전 분석을 뜻하지 않는 "finished" 로만 보이고, 완료·부분은 GET /jobs/{id} 가 답한다.
+LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes"   # error·경로·비용·user_id 없음
+LIST_DISPLAY = dict(DISPLAY_STATUS, ok="finished", partial="finished")
+LIST_DEFAULT, LIST_MAX = 20, 50
+CURSOR_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(\+00:00|Z)\Z")
+JOB_ID_ONLY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+
+
+def _cursor_decode(text):
+    """커서 = 마지막 행의 (created_at, id). 형식이 정확할 때만 — 필터 문자열에 그대로 들어가므로 다른 글자는 받지 않는다."""
+    try:
+        at, jid = json.loads(base64.urlsafe_b64decode(text.encode() + b"=" * (-len(text) % 4)))
+    except Exception:
+        return None
+    ok = isinstance(at, str) and isinstance(jid, str) and CURSOR_TIME_RE.match(at) and JOB_ID_ONLY_RE.match(jid)
+    return (at, jid) if ok else None
+
+
+def list_jobs(user, query):
+    """고객 본인 작업만, 최신순. (created_at, id) 키셋 커서 — 사이에 새 작업이 생겨도 건너뛰거나 겹치지 않는다."""
+    raw = query.get("limit", str(LIST_DEFAULT))
+    if not (isinstance(raw, str) and raw.isascii() and raw.isdigit() and 1 <= int(raw) <= LIST_MAX):
+        return _err(400, "INVALID_LIMIT", f"limit 는 1 ~ {LIST_MAX}")
+    limit = int(raw)
+    params = {"user_id": f"eq.{user['id']}", "select": LIST_FIELDS, "order": "created_at.desc,id.desc", "limit": str(limit + 1)}
+    if query.get("cursor") is not None:
+        cur = _cursor_decode(query["cursor"]) if isinstance(query["cursor"], str) else None
+        if not cur:
+            return _err(400, "INVALID_CURSOR", "cursor 형식이 올바르지 않습니다.")
+        params["or"] = f'(created_at.lt."{cur[0]}",and(created_at.eq."{cur[0]}",id.lt.{cur[1]}))'
+    rows = supabase().select("jobs", params)
+    page, more = rows[:limit], len(rows) > limit
+    last = page[-1] if page else None
+    return _resp(200, {
+        "jobs": [{"job_id": j["id"], "display_status": LIST_DISPLAY[j["status"]], "input_name": j.get("input_name"),
+                  "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
+                  "submitted_at": j.get("submitted_at"), "finished_at": j.get("finished_at"),
+                  "size_bytes": j.get("input_bytes")} for j in page],   # 영상 길이는 작업 행에 없다 — 내지 않는다
+        "next_cursor": base64.urlsafe_b64encode(json.dumps([last["created_at"], last["id"]]).encode()).decode().rstrip("=")
+        if more else None})
 
 
 def submit_job(user, job_id, body):
@@ -468,7 +512,7 @@ def job_status(user, job_id):
             out = customer_result.build(job, report, jr)
             st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
         except customer_result.LegacyResult:
-            pass   # D6: 완료된 구 엔진 작업 — r3.4 그대로(/result 는 409 LEGACY_RESULT). 표시 값은 PM 미결
+            pass   # D6: 구 엔진 작업은 완료 상태 유지(PM 2026-12-21). 이전 형식 안내는 /result 409 LEGACY_RESULT
         except Exception as e:
             # S-5(PM 2026-12-21): 결과를 만들 수 없으면 완료로 보이지 않는다(/result 는 500). 재요청을 권하지 않는 코드로
             print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")
@@ -498,7 +542,8 @@ def job_result(user, job_id):
     try:
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:
-        return _err(409, "LEGACY_RESULT", "이전 분석 기준으로 만든 결과라 볼 수 없습니다. 다시 분석해 주세요.")
+        return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
+                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다. 새 형식으로 보려면 다시 분석해 주세요.")
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")
@@ -691,6 +736,8 @@ def _route(event):
     if (user.get("app_metadata") or {}).get("lavcca_beta") is not True:
         return _err(403, "BETA_NOT_ALLOWED", "베타 이용 승인이 필요합니다.")
 
+    if method == "GET" and path == "/jobs":
+        return list_jobs(user, event.get("queryStringParameters") or {})
     if method == "POST" and path == "/jobs":
         body = _json_body(event)
         return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(user, body)
