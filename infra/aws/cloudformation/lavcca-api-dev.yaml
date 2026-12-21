@@ -36,6 +36,11 @@ Parameters:
     Default: 1
     AllowedValues: [1, 2, 3, 4]
     Description: Concurrent worker tasks (code also refuses values outside 1..4).
+  RedriveEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Create the admin redrive Lambda, its IAM role (LavccaRedriveLambdaRole) and log group. "false" (default) = none of the three exist; separate PM approval to turn on.
   RetryLaterSince:
     Type: String
     Default: ""
@@ -89,6 +94,7 @@ Conditions:
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
   HasSandbox: !Not [!Equals [!Ref SandboxQueueArn, ""]]
   HasCors: !Not [!Equals [!Ref CorsAllowOrigins, ""]]
+  RedriveOn: !Equals [!Ref RedriveEnabled, "true"]
 
 Resources:
   # Supabase keys for the Lambdas. Created empty; the PM sets the JSON value in the console
@@ -133,6 +139,7 @@ Resources:
     Properties: { LogGroupName: /aws/lambda/lavcca-dev-reconciler, RetentionInDays: 14 }
   RedriveLogGroup:                  # 감사 기록(redrive 결과 JSON) — 다른 함수보다 오래 보관
     Type: AWS::Logs::LogGroup
+    Condition: RedriveOn
     Properties: { LogGroupName: /aws/lambda/lavcca-dev-redrive, RetentionInDays: 90 }
   ApiAccessLogGroup:
     Type: AWS::Logs::LogGroup
@@ -319,6 +326,7 @@ Resources:
 
   RedriveRole:                      # 관리자 재처리(dispatcher.redrive): 조건부 failed→queued + 큐 전송만. ECS·S3 없음
     Type: AWS::IAM::Role
+    Condition: RedriveOn
     Properties:
       RoleName: LavccaRedriveLambdaRole
       AssumeRolePolicyDocument:
@@ -488,6 +496,7 @@ Resources:
   # 관리자 재처리 — 트리거·리소스 정책 없음: lambda:InvokeFunction 권한이 있는 관리자만 직접 부른다(dry_run 기본, 승인 기록 필수)
   RedriveFunction:
     Type: AWS::Lambda::Function
+    Condition: RedriveOn
     DependsOn: RedriveLogGroup
     Properties:
       FunctionName: lavcca-dev-redrive
