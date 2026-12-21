@@ -32,6 +32,11 @@ HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). �
 과금 분류(엔진 연동): Gemini 에 닿기 전 끝난 거부(authorize·gate·countTokens·DB·소유권)는 과금 없음. Google 이 HTTP 오류로 답한 호출은 0.
   결과를 모르는 것은 UPSTREAM_ERROR(504, 이 Proxy)와 SIGNER_UPSTREAM(502, signer) 둘뿐 — 과금됐을 수 있다(최악값으로 셈, billing=unknown).
 시크릿: LLM_PROXY_SECRET_ARN(Gemini 키·DB 접속, Proxy 만) · JOB_TOKEN_SECRET_ARN(job_token_key, dispatcher 와 공유 — 발급/검증).
+공용 lane(AI-06, 0018): 같은 코드를 별도 함수로 PROXY_LANE=public 배포. lane 은 요청이 아니라 배포 설정이 정한다(요청 값은 보지 않음).
+  호출자 = PUBLIC_TASK_ROLE 역할(기본 LavccaWorkerTaskRole)의 태스크 세션, DescribeTasks = PUBLIC_CLUSTER·PUBLIC_TASK_FAMILY,
+  토큰 principal = "public", DB = 공용 전용 역할 lavcca_llm_proxy_public 과 lavcca_public_* 함수(Sandbox 함수는 그 역할로 못 부른다).
+  결과 폴더 = s3://<OUTPUT_BUCKET>/<PUBLIC_OUTPUT_ROOT 기본 ai-output/><job>/attempts/<attempt>/. 영상 길이 보고는 DB 를 부르지 않고 0행
+  (길이 비례 상한은 Sandbox 0015 정책뿐 — 공용 상한은 0011 예약 LLM 몫). 값이 sandbox·public 이 아니면 모든 요청 거부.
 """
 import base64
 import json
@@ -169,7 +174,23 @@ SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
     "lavcca_sandbox_authorize_v2": ("text", "text", "boolean", "numeric", "text"),
     "lavcca_llm_gate_v2": ("text", "text", "text", "text", "numeric", "text", "integer"),
     "lavcca_sandbox_set_video_sec": ("text", "text", "numeric"),
+    # 0018 공용 lane(PROXY_LANE=public 일 때만, 공용 전용 DB 역할)
+    "lavcca_public_authorize": ("text", "text", "boolean", "numeric", "text"),
+    "lavcca_public_llm_gate": ("text", "text", "text", "text", "numeric", "text"),
+    "lavcca_public_llm_record": ("text", "text", "numeric", "integer", "integer", "jsonb"),
+    "lavcca_public_job_update": ("text", "text", "jsonb"),
+    "lavcca_public_add_steps": ("text", "text", "jsonb"),
 }
+LANE_FN = {   # lane → (상태 기록, 단계 기록, 실비 기록) DB 함수
+    "sandbox": ("lavcca_sandbox_job_update", "lavcca_sandbox_add_steps", "lavcca_llm_record"),
+    "public": ("lavcca_public_job_update", "lavcca_public_add_steps", "lavcca_public_llm_record"),
+}
+
+
+def proxy_lane() -> str | None:
+    """배포 설정의 lane(기본 sandbox). 모르는 값이면 None → 모든 요청 거부(fail closed)."""
+    v = os.environ.get("PROXY_LANE", "sandbox")
+    return v if v in LANE_FN else None
 
 
 class Db:
@@ -289,12 +310,20 @@ def role_principals() -> dict:
     return out
 
 
+PUBLIC_ROLE_RE = re.compile(r"^LavccaWorkerTaskRole[A-Za-z0-9]{0,32}\Z")
+
+
 def caller(event: dict) -> tuple[str, str] | None:
-    """(태스크 ID, 역할의 principal). 등록된 sandbox 태스크 역할의 세션만."""
+    """(태스크 ID, 역할의 principal). sandbox: 등록된 sandbox 태스크 역할의 세션만. public: PUBLIC_TASK_ROLE 한 역할의 세션만(principal "public")."""
     # Function URL(AWS_IAM) 은 requestContext.authorizer.iam 에 넣는다(AWS 문서 urls-invocation). "authorization" 은 없는 키 → R17 탐침 denied=caller
     iam = (((event.get("requestContext") or {}).get("authorizer") or {}).get("iam") or {})
     m = CALLER_RE.match(str(iam.get("userArn") or ""))
-    p = role_principals().get(m.group(1)) if m else None
+    lane = proxy_lane()
+    if lane == "public":
+        role = os.environ.get("PUBLIC_TASK_ROLE", "LavccaWorkerTaskRole")
+        p = "public" if m and PUBLIC_ROLE_RE.match(role) and m.group(1) == role else None
+    else:
+        p = role_principals().get(m.group(1)) if m and lane == "sandbox" else None
     if not p or not TASK_ID_RE.match(m.group(2)):
         return None
     return m.group(2), p
@@ -318,7 +347,7 @@ def task_owner(task_id: str) -> tuple[str, str] | None:
     if hit and hit[0] > time.time():
         return hit[1]
     try:
-        r = _client("ecs").describe_tasks(cluster=_env("SANDBOX_CLUSTER"), tasks=[task_id])
+        r = _client("ecs").describe_tasks(cluster=_env("PUBLIC_CLUSTER" if proxy_lane() == "public" else "SANDBOX_CLUSTER"), tasks=[task_id])
     except Exception as e:
         raise Unavailable(f"DescribeTasks {type(e).__name__}") from e
     t = next((x for x in r.get("tasks") or [] if str(x.get("taskArn", "")).endswith("/" + task_id)), None)
@@ -329,7 +358,7 @@ def task_owner(task_id: str) -> tuple[str, str] | None:
     cmd = next((o.get("command") or [] for o in (t.get("overrides") or {}).get("containerOverrides", [])
                 if o.get("name") == _env("CONTAINER_NAME", "worker")), [])
     job, attempt = started[4:], _arg(cmd, "--attempt-id")
-    if (family != _env("SANDBOX_TASK_FAMILY") or not started.startswith("job-") or not JOB_ID_RE.match(job)
+    if (family != _env("PUBLIC_TASK_FAMILY" if proxy_lane() == "public" else "SANDBOX_TASK_FAMILY") or not started.startswith("job-") or not JOB_ID_RE.match(job)
             or _arg(cmd, "--job-id") != job or not attempt or not ATTEMPT_ID_RE.match(attempt)):
         return None
     _owner_cache[task_id] = (time.time() + OWNER_CACHE_SEC, (job, attempt))
@@ -349,7 +378,7 @@ def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
         return None, "token"
     if claims["p"] != role_p:   # 토큰(dispatcher 가 작업 소유자로 발급)의 principal = 이 태스크를 돌리는 역할의 principal
         return None, "principal"
-    return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid}, ""
+    return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid, "lane": proxy_lane()}, ""
 
 
 # ── Gemini ───────────────────────────────────────────────────────
@@ -474,7 +503,13 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     tags = _request_tags(headers)
     stage = _stage(headers)
     risk_calls = _risk_calls(headers)
-    if staged:
+    if ctx.get("lane") == "public":   # 0018: 단계 기록 늘 켬(공용 예약엔 Sandbox 정책 사본이 없어 보호 몫 0), risk 호출 수 신고 없음
+        def auth_fn():
+            return db().call("lavcca_public_authorize", ctx["job"], ctx["attempt"], True, min_usd, stage)
+
+        def gate_fn():
+            return db().call("lavcca_public_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd, stage)
+    elif staged:
         def auth_fn():
             return db().call("lavcca_sandbox_authorize_v2", ctx["job"], ctx["attempt"], True, min_usd, stage)
 
@@ -550,7 +585,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         else:
             status, cost = "done", 0.0      # Google 이 오류로 답한 호출은 과금되지 않는다
     try:
-        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
+        rec = db().call(LANE_FN[ctx.get("lane", "sandbox")][2], call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
              over_max=(rec or {}).get("over_max"), **tags, **{k: usage[k] for k in ("in", "out") if k in usage})
     except (Unavailable, DbRejected) as e:
@@ -583,6 +618,8 @@ def _usage(um) -> dict | None:
 
 # ── 워커 상태 기록(service_role 대신). 같은 검사를 DB 함수가 다시 한다(권위는 DB) ─────
 def _expected_prefix(ctx: dict) -> str:
+    if ctx.get("lane") == "public":
+        return f"s3://{_env('OUTPUT_BUCKET')}/{_env('PUBLIC_OUTPUT_ROOT', 'ai-output/')}{ctx['job']}/attempts/{ctx['attempt']}/"
     return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_ROOT', 'sandbox-output/')}{ctx['principal']}/{ctx['job']}/attempts/{ctx['attempt']}/"
 
 
@@ -605,7 +642,7 @@ def update_job(ctx: dict, query: str, body: bytes) -> dict:
             or f.get("llm_cost_usd") is not None and not (isinstance(f["llm_cost_usd"], (int, float))
                                                           and not isinstance(f["llm_cost_usd"], bool) and 0 <= f["llm_cost_usd"] <= 20)):
         return _err(400, "FIELD_VALUE")
-    n = int(db().call("lavcca_sandbox_job_update", ctx["job"], ctx["attempt"], f))
+    n = int(db().call(LANE_FN[ctx.get("lane", "sandbox")][0], ctx["job"], ctx["attempt"], f))
     _log(job=ctx["job"], update=sorted(f), status=f.get("status"), rows=n)
     return {"statusCode": 204, "headers": {"content-range": f"*/{n}"}, "body": ""}
 
@@ -615,7 +652,7 @@ def set_video_sec(ctx: dict, sec) -> dict:
     같은 값 재보고 204, 다른 값 409(첫 값 유지), 소유권 없음 403."""
     if isinstance(sec, bool) or not isinstance(sec, (int, float)) or not 0 < sec <= VIDEO_SEC_MAX:
         return _err(400, "FIELD_VALUE")
-    if not stage_budget_enabled():
+    if ctx.get("lane") == "public" or not stage_budget_enabled():   # 공용: 길이 비례 상한 없음(0011 예약 몫이 상한)
         _log(job=ctx["job"], video_sec=sec, code="STAGE_BUDGET_OFF")
         return {"statusCode": 204, "headers": {"content-range": "*/0"}, "body": ""}
     r = db().call("lavcca_sandbox_set_video_sec", ctx["job"], ctx["attempt"], sec)
@@ -638,7 +675,7 @@ def add_steps(ctx: dict, body: bytes) -> dict:
             and all(r.get(k) is None or isinstance(r[k], num) and not isinstance(r[k], bool) for k in ("sec", "maxrss_mb"))
             for r in rows)):
         return _err(400, "STEPS")
-    if not int(db().call("lavcca_sandbox_add_steps", ctx["job"], ctx["attempt"], rows)):
+    if not int(db().call(LANE_FN[ctx.get("lane", "sandbox")][1], ctx["job"], ctx["attempt"], rows)):
         return _err(403, "NOT_CURRENT_ATTEMPT")
     return {"statusCode": 201, "headers": {}, "body": ""}
 

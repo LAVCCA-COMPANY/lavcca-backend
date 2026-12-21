@@ -179,6 +179,9 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
             raise ValueError(f"sandbox 메시지 오류: {job_id}")
         signer = [{"name": _env("SIGNER_CONTAINER_NAME", "signer"), "environment": [
             {"name": "LAVCCA_JOB_TOKEN", "value": jobtoken.mint(_token_key(), job_id, attempt_id, principal)}]}]
+    elif public_proxy():   # AI-06: 공용도 Proxy 경유 — 토큰 principal 은 lane 고정값 "public"(공용 Proxy 가 역할로 같은 값을 정한다)
+        signer = [{"name": _env("SIGNER_CONTAINER_NAME", "signer"), "environment": [
+            {"name": "LAVCCA_JOB_TOKEN", "value": jobtoken.mint(_token_key(), job_id, attempt_id, "public")}]}]
     launch = ({"capacityProviderStrategy": [{"capacityProvider": provider, "weight": 1}]}
               if provider == "FARGATE_SPOT" else {"launchType": "FARGATE"})
     try:
@@ -213,6 +216,11 @@ def lane() -> str:
     if v not in ("public", "sandbox"):
         raise RuntimeError(f"LANE 은 public 또는 sandbox: {v}")   # 설정 오류면 아무것도 하지 않는다
     return v
+
+
+def public_proxy() -> bool:
+    """AI-06(0018): 공용 태스크를 공용 Proxy 경유로 띄울지. PUBLIC_LLM_PROXY="true" 일 때만(기본 꺼짐 = 지금 공용 그대로)."""
+    return lane() == "public" and os.getenv("PUBLIC_LLM_PROXY") == "true"
 
 
 def _token_key() -> str:
@@ -504,6 +512,16 @@ def _settle(job_id: str, attempt_id: str, detail: dict, exit_code) -> dict:
             "p_job_id": job_id, "p_attempt_id": attempt_id, "p_fargate_sec": fargate_seconds(detail), "p_detail": info})
         code = r.get("code") if isinstance(r, dict) else None
         print(f"정산(sandbox): {job_id} {code} {r.get('settled_usd') if isinstance(r, dict) else ''}")
+        return {"code": code, "settled_usd": r.get("settled_usd") if isinstance(r, dict) else None}
+    overrides = (detail.get("overrides") or {}).get("containerOverrides") or []
+    if any(o.get("name") == _env("SIGNER_CONTAINER_NAME", "signer") for o in overrides):
+        # 이 시도는 공용 Proxy 경유로 떴다(토큰을 받은 signer) → LLM = 계량 합계. 스위치가 그 사이 바뀌어도 시도가 뜬 방식으로 정한다
+        r = supabase().rpc("lavcca_public_settle", {
+            "p_job_id": job_id, "p_attempt_id": attempt_id, "p_fargate_sec": fargate_seconds(detail),
+            "p_detail": {"exit_code": exit_code, "task_arn": str(detail.get("taskArn", ""))[-120:],
+                         "stop_code": str(detail.get("stopCode", ""))[:64]}})
+        code = r.get("code") if isinstance(r, dict) else None
+        print(f"정산(public 계량): {job_id} {code} {r.get('settled_usd') if isinstance(r, dict) else ''}")
         return {"code": code, "settled_usd": r.get("settled_usd") if isinstance(r, dict) else None}
     rows = supabase().select("jobs", {"id": f"eq.{job_id}", "lane": "eq.public", "select": "attempt_id,llm_cost_usd"})
     llm = None
