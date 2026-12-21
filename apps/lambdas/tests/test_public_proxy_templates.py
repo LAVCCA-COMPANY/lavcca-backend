@@ -1,0 +1,116 @@
+"""
+AI-06 배포 템플릿(공용 LLM Proxy). 꺼짐(기본) = 지금 main 템플릿과 자원·속성이 같다(조건을 풀어 비교),
+켜짐 = 태스크에 진짜 Gemini·service_role 키가 없고 signer·Proxy 가 Sandbox 와 같은 방식으로 붙는다.
+"""
+import subprocess
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+CF = ROOT / "infra/aws/cloudformation"
+
+
+class _Cfn(yaml.SafeLoader):
+    pass
+
+
+def _tag(loader, suffix, node):
+    v = (loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode)
+         else loader.construct_sequence(node, deep=True) if isinstance(node, yaml.SequenceNode)
+         else loader.construct_mapping(node, deep=True))
+    return {("Ref" if suffix == "Ref" else f"Fn::{suffix}"): v}
+
+
+_Cfn.add_multi_constructor("!", _tag)
+DROP = object()
+
+
+def resolve(x, on: dict):
+    """Fn::If 를 조건 값으로 풀고 AWS::NoValue 를 지운다(다른 함수는 그대로)."""
+    if isinstance(x, dict):
+        if set(x) == {"Fn::If"}:
+            c, a, b = x["Fn::If"]
+            return resolve(a if on[c] else b, on)
+        if x == {"Ref": "AWS::NoValue"}:
+            return DROP
+        out = {k: resolve(v, on) for k, v in x.items()}
+        return {k: v for k, v in out.items() if v is not DROP}
+    if isinstance(x, list):
+        return [v for v in (resolve(i, on) for i in x) if v is not DROP]
+    return x
+
+
+def rendered(text: str, on: dict) -> dict:
+    t = yaml.load(text, Loader=_Cfn)
+    res = {k: v for k, v in t["Resources"].items() if on.get(v.get("Condition"), True)}
+    return {k: resolve({kk: vv for kk, vv in v.items() if kk != "Condition"}, on) for k, v in res.items()}
+
+
+def main_text(name: str) -> str | None:
+    r = subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:infra/aws/cloudformation/{name}"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _now(name):
+    return (CF / name).read_text(encoding="utf-8")
+
+
+def test_worker_default_off_equals_main():
+    old = main_text("lavcca-worker-dev.yaml")
+    if old is None:
+        import pytest
+        pytest.skip("origin/main 없음")
+    base = {"CreateOidc": False, "UseDigest": True}
+    assert rendered(_now("lavcca-worker-dev.yaml"), {**base, "ProxyOn": False}) == rendered(old, base)
+
+
+def test_api_default_off_equals_main():
+    old = main_text("lavcca-api-dev.yaml")
+    if old is None:
+        import pytest
+        pytest.skip("origin/main 없음")
+    base = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False}
+    assert rendered(_now("lavcca-api-dev.yaml"), {**base, "PublicProxyOn": False}) == rendered(old, base)
+
+
+def test_worker_on_has_no_real_llm_or_service_keys():
+    r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True})
+    signer, worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"]
+    assert signer["Name"] == "signer" and signer["EntryPoint"] == ["python", "sandbox_signer.py"] and "Secrets" not in signer
+    assert worker["DependsOn"] == [{"ContainerName": "signer", "Condition": "HEALTHY"}]
+    secrets = {s["Name"] for s in worker["Secrets"]}
+    assert secrets == {"GOOGLE_API_KEY", "YOUTUBE_API_KEY"}            # Gemini·service_role·SUPABASE_URL 진짜 값 없음
+    env = {e["Name"]: e["Value"] for e in worker["Environment"]}
+    assert env["GOOGLE_GEMINI_BASE_URL"] == env["SUPABASE_URL"] == "http://127.0.0.1:8787"
+    assert env["GEMINI_API_KEY"] == env["SUPABASE_SERVICE_ROLE_KEY"] == "public-proxy-dummy"
+    fn = r["PublicProxyFunction"]["Properties"]
+    v = fn["Environment"]["Variables"]
+    assert v["PROXY_LANE"] == "public" and v["PUBLIC_TASK_FAMILY"] == "lavcca-worker" and "SANDBOX_TASK_ROLES" not in v
+    assert v["JOB_TOKEN_SECRET_ARN"] == {"Ref": "PublicJobTokenSecret"} and fn["FunctionName"] == "lavcca-dev-public-llm-proxy"
+    stmts = r["PublicProxyRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    assert {s["Sid"] for s in stmts} == {"OwnSecrets", "CheckCallerTask", "Logs"}
+    assert "task/lavcca-dev/" in stmts[1]["Resource"]["Fn::Sub"]
+    perms = [r[k]["Properties"] for k in ("PublicProxyUrlPermission", "PublicProxyViaUrlPermission")]
+    assert all(p["Principal"] == {"Fn::GetAtt": "WorkerTaskRole.Arn"} for p in perms)
+    task_sids = [s["Sid"] for s in r["WorkerTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]]
+    assert {"CallPublicProxyUrl", "CallPublicProxyOnlyViaUrl"} <= set(task_sids)
+
+
+def test_worker_on_requires_inputs_by_rule():
+    t = yaml.load(_now("lavcca-worker-dev.yaml"), Loader=_Cfn)
+    asserts = t["Rules"]["PublicProxyInputs"]["Assertions"]
+    named = {a["Assert"]["Fn::Not"][0]["Fn::Equals"][0]["Ref"] for a in asserts}
+    assert named == {"ProxyCodeKey", "PublicProxySecretArn", "LlmPricesPer1M", "ImageDigest"}
+
+
+def test_api_on_dispatcher_gets_token_secret_only():
+    base = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": True}
+    r = rendered(_now("lavcca-api-dev.yaml"), base)
+    v = r["DispatcherFunction"]["Properties"]["Environment"]["Variables"]
+    assert v["PUBLIC_LLM_PROXY"] == "true" and v["SIGNER_CONTAINER_NAME"] == "signer"
+    assert v["JOB_TOKEN_SECRET_ARN"] == {"Ref": "PublicJobTokenSecretArn"}
+    sids = {s["Sid"]: s for s in r["DispatcherRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]}
+    assert sids["PublicJobTokenKey"]["Resource"] == {"Ref": "PublicJobTokenSecretArn"}
+    for k in ("TaskStoppedFunction", "ReconcilerFunction"):   # 정산·정리 함수는 토큰 키를 모른다
+        assert "JOB_TOKEN_SECRET_ARN" not in r[k]["Properties"]["Environment"]["Variables"]

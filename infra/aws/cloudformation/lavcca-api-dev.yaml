@@ -82,6 +82,13 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: PM switch for POST /internal/v1/sandbox/jobs/{id}/submit (after P3-5). Independent of the public switches.
+  PublicJobTokenSecretArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:lavcca/dev/public-job-token-[A-Za-z0-9]{6}$"
+    Description: >-
+      AI-06. Worker stack output PublicJobTokenSecretArn (PublicLlmProxy=true). Set = the public dispatcher mints a job token
+      for the signer sidecar (PUBLIC_LLM_PROXY=true). Empty (default) = today's behaviour. Change only with QueueMappingEnabled=false.
   CorsAllowOrigins:
     Type: String
     Default: ""
@@ -92,6 +99,7 @@ Parameters:
 
 Conditions:
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
+  PublicProxyOn: !Not [!Equals [!Ref PublicJobTokenSecretArn, ""]]
   HasSandbox: !Not [!Equals [!Ref SandboxQueueArn, ""]]
   HasCors: !Not [!Equals [!Ref CorsAllowOrigins, ""]]
   RedriveOn: !Equals [!Ref RedriveEnabled, "true"]
@@ -261,6 +269,13 @@ Resources:
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref LambdaSecret
+              - !If
+                - PublicProxyOn
+                - Sid: PublicJobTokenKey   # AI-06: 공용 작업 토큰 발급 키(Proxy 비밀은 아님)
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref PublicJobTokenSecretArn
+                - !Ref AWS::NoValue
               - Sid: Logs
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
@@ -408,6 +423,9 @@ Resources:
           MAX_RECEIVES: !Ref MaxReceives
           QUEUED_MAX_SEC: "21600"             # reconciler 와 같은 값: 대기 한도(MAX_DEFERS 기본 = 이 값의 절반 ÷ DEFER)
           SUPABASE_SECRET_ARN: !Ref LambdaSecret
+          PUBLIC_LLM_PROXY: !If [PublicProxyOn, "true", !Ref AWS::NoValue]          # AI-06: signer 토큰(공용 Proxy 경유)
+          JOB_TOKEN_SECRET_ARN: !If [PublicProxyOn, !Ref PublicJobTokenSecretArn, !Ref AWS::NoValue]
+          SIGNER_CONTAINER_NAME: !If [PublicProxyOn, signer, !Ref AWS::NoValue]
 
   DispatcherQueueMapping:
     Type: AWS::Lambda::EventSourceMapping
