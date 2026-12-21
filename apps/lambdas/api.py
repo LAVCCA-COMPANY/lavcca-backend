@@ -266,9 +266,12 @@ def create_job(user, body):
         exempt = ""
     if exempt:
         fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
-                                                p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES),
-                                                p_unconvertible=_unconvertible_recent(user["id"]))
+                                                p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES), p_unconvertible=[])
     created = supabase().rpc(fn, args)
+    if created is False and exempt:   # 한도에 걸렸을 때만 변환 불가 작업을 찾는다(S3 읽기) — 평소 생성을 느리게 하지 않는다
+        failed_ids = _unconvertible_recent(user["id"])
+        if failed_ids:
+            created = supabase().rpc(fn, dict(args, p_unconvertible=failed_ids))
     if created is False:
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
     if created is not True:

@@ -867,3 +867,25 @@ def test_known_scope_keeps_item_grades():
     rep["meta"].update(refine_failed_budget=2, llm_budget_exceeded=[{"stage": "refine"}])
     out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
     assert all(i["level"] == "SAFE" and i["check_status"] in ("checked", "partially_checked") for i in out["items"])
+
+
+def test_c_axis_only_failure_recorded_by_the_engine_keeps_the_final_axes_and_items():
+    """5차 검수 지적: C 축 판정만 실패했다고 엔진이 적었으면(meta.natam_failed_axes == ["C"]) A·B 는 검사 완료가 확인된 것이다."""
+    rep, jr = _engine(items={c: _item("NOT_CHECKED", "evaluation_failed", None) for c in ("C01", "C02")})
+    err = "NATAM 일부 미검사: C축 판정 실패 — SAFE 로 읽지 말 것"
+    rep["meta"]["natam_failed_axes"] = ["C"]
+    out = cr.build(dict(_job("j1", "partial"), error=err), rep, jr)
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert out["error"]["code"] == "REFERENCE_INCOMPLETE" and len([i for i in out["items"] if i["level"] == "SAFE"]) == 13
+    for axes in (["A", "C"], [], None, "C"):   # 기록이 다르면 범위를 모른다
+        rep["meta"]["natam_failed_axes"] = axes
+        out = cr.build(dict(_job("j1", "partial"), error=err), rep, jr)
+        assert all(a["level"] is None for a in out["axes"].values())
+
+
+def test_b03_keeps_safe_under_unknown_scope_only_when_it_is_the_detector_result():
+    rep, jr = _engine()
+    rep["meta"]["llm_result_unknown"] = [{"stage": "genre"}]
+    assert {i["code"] for i in cr.build(_job("j1"), rep, jr)["items"] if i["level"] == "SAFE"} == {"B03"}
+    rep["risk_scoring"]["items"]["B03"].update(status_reason=None, unchecked_labels=[])   # 탐지기 결과라는 기록이 없으면 다른 항목과 같이
+    assert not [i for i in cr.build(_job("j1"), rep, jr)["items"] if i["level"] == "SAFE"]

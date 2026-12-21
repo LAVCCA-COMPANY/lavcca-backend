@@ -64,13 +64,16 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
             for j in ("good", "newer", "broken", "legacy", "missing")]
     monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
     calls, seen, sb = [], [], FakeSupa()
-    monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or True)
+    monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or bool(args["p_unconvertible"]))   # 목록 없이는 한도
     monkeypatch.setattr(sb, "select", lambda table, params: seen.append(params) or rows)
     api._clients = {"supa": sb, "s3": FakeS3(files)}
     r = api.handler(_ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}))
-    assert r["statusCode"] == 201 and calls[0][1]["p_unconvertible"] == ["newer", "broken"]
+    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken"]]   # 한도에 걸린 뒤에만 찾는다
     assert seen[0]["user_id"] == "eq.u-1" and seen[0]["status"] == "in.(ok,partial)" and seen[0]["limit"] == "10"
     assert sb.updates == []
+    calls.clear(); seen.clear(); rows.clear()   # 변환 불가 작업이 없으면 다시 부르지 않고 429
+    r = api.handler(_ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}))
+    assert r["statusCode"] == 429 and len(calls) == 1 and len(seen) == 1
 
 
 @pytest.mark.parametrize("bad", ["abc", "3.0", " ", "true", "-1", "0", "4", "10", "11", "9" * 20, "٣", "0011", "00199999", "010"])

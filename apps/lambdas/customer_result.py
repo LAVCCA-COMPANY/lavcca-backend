@@ -419,7 +419,10 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     # C 만 미완료라고 말하려면 워커 기록도 그래야 한다. 아니면 사유를 모르는 partial — 축을 완전·SAFE 로 두지 않는다
     err = str(job.get("error") or "") if job["status"] == "partial" else ""
     why = {i["check_reason"] for i in items}
-    reference_only = bool(reference) and not incomplete and not gaps and err.startswith("PARTIAL_RECORD_ONLY")
+    meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
+    # 워커 기록: 기록용 항목만 판정 불가(PARTIAL_RECORD_ONLY), 또는 C 축 판정만 실패(엔진 meta.natam_failed_axes == ["C"])
+    c_only_record = err.startswith("PARTIAL_RECORD_ONLY") or (err.startswith("NATAM 일부 미검사") and meta.get("natam_failed_axes") == ["C"])
+    reference_only = bool(reference) and not incomplete and not gaps and c_only_record
     # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
     # PM 2026-12-21: 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다 → 등급·항목 보존, 상태는 partial.
     # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
@@ -427,7 +430,6 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     # 항목 판정(risk) 단계는 사유가 붙은 항목까지만, 그 밖의 단계(전사·장르·stage1·other)나 기록 없음은 전 축에 영향(hidden)
     # 워커 기록(jobs.error 앞머리)만 믿지 않는다: 워커는 판정 누락이 없는 응답 불명확(예: 장르 분류)을 ok 로 끝낸다.
     # 리포트의 단계 기록이나 항목 사유가 있으면 같은 규칙을 적용한다
-    meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
     checks = {}   # 종류 → (단계 기록과 항목 사유가 서로 맞음, 사유가 붙은 항목 있음)
     for kind, prefix, key, reason, own in (("budget", "LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "limit_reached", True),
                                            ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False)):
@@ -446,7 +448,8 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
         # B03 은 저작권 탐지기 결과(위에서 저작권 status=ok 와 맞춰 봄) — 판정 단계와 별개로 끝난 것이 확인된 항목이라 그대로
         for i in items:
-            if i["check_status"] in ("checked", "partially_checked") and i["code"] != "B03":
+            if i["check_status"] in ("checked", "partially_checked") and not (
+                    i["code"] == "B03" and eng["B03"].get("status_reason") == "copyright_detector"):
                 i.update(check_status="undetermined", check_reason="undetermined", needs_review=True,
                          level=i["level"] if i["level"] in RISKY else None)
         incomplete, reference, excluded = lists()
