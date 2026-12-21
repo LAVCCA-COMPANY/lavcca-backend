@@ -1,0 +1,379 @@
+"""
+customer_result.py — 내부 엔진 결과 → 고객용 결과 `lavcca.result/v1`(공통 데이터 계약 r3.4 §3·§4·§5, D1~D12).
+
+API 가 요청 시점에 부른다(PM A1·R5, 2026-12-20: 계약 §10 순서 2→3 변경, 필드·값 불변). 순수 함수·표준 라이브러리만.
+  build(job, report, job_result)   ok·partial 작업 — report = _internal/report.json, job_result = _internal/job_result.json
+  build_failed(job, error)         failed 작업(분석 결과 없음, §6-4)
+  job_error(status, error_text)    failed·retry_later 의 주 오류 객체(§5). jobs.error 앞머리로 정한다(DB 변경 없음)
+  risk_model(report)               report 의 risk-labels 버전 문자열(없으면 None)
+
+원칙: 허용 목록(D10) 밖 값은 내보내지 않는다. 계약 규칙에 없는 입력은 ConversionError — SAFE·완전 분석으로 추정하지 않는다.
+예외 메시지에는 항목 코드·키 이름만 넣는다(영상 내용·원문 없음 — 로그에 남겨도 된다).
+"""
+import re
+from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
+
+SCHEMA = "lavcca.result/v1"
+SUGGESTION_RULES = "suggestion-rules/v1"
+MIN_VERSION = (2, 3, 2)   # D6
+MAX_VERSION = (2, 3, 8)   # 검증한 최신 엔진(ai ae0711e). 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
+VERSION_RE = re.compile(r"risk-labels/v(\d+)\.(\d+)\.(\d+)\Z")
+GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
+
+ITEMS = {   # 계약 §3-2 항목 15개(코드 → 축·이름). 순서 = 출력 순서
+    "A01": ("A", "정치 이념 리스크"), "A02": ("A", "특정 인물·집단 낙인 리스크"), "A03": ("A", "사생활 윤리 리스크"),
+    "A04": ("A", "이미지 역반전 리스크"), "A05": ("A", "갈등 증폭 리스크"), "A06": ("A", "밈화·조롱 소비 리스크"),
+    "A07": ("A", "감정 선동 리스크"), "A08": ("A", "기존 논란 결합 리스크"),
+    "B01": ("B", "괴롭힘·혐오 차별 표현 리스크"), "B02": ("B", "폭력·위협·불법행위 리스크"), "B03": ("B", "저작권 리스크"),
+    "B04": ("B", "성적 표현 및 성적 대상화 리스크"), "B05": ("B", "광고친화성 정책 리스크"),
+    "C01": ("C", "맥락 절단·클립화 리스크"), "C02": ("C", "광고주 비친화성 리스크"),
+}
+AXIS_NAME = {"A": "커뮤니티", "B": "플랫폼"}
+LEVELS = ("SAFE", "CARE", "ALERT", "DANGER")
+RISKY = LEVELS[1:]
+CR_LEVEL = {"HIGH": "DANGER", "MEDIUM": "ALERT", "LOW": "CARE", "SAFE": "SAFE"}   # mvp_ver_1_9_3._CR_LEVEL_TO_NATAM
+INCOMPLETE = ("undetermined", "pending_review", "failed")   # A·B 의 partial 사유(§3-2)
+EXCLUDED = ("not_requested", "unsupported")                 # 검사 범위 밖(D3)
+NOT_CHECKED_RULE = {   # §3-6 ①~④. 이 밖의 사유(엔진 v2.3.5 budget_exceeded 등)는 변환 오류 — R1 PM 결정 전
+    "evaluation_failed": ("failed", "evaluation_failed"),
+    "copyright_not_requested": ("not_requested", "copyright_not_requested"),
+    "copyright_failed": ("failed", "copyright_failed"),
+    "no_checkable_media": ("unsupported", "media_not_supported"),
+}
+
+# §4 suggestion-rules/v1: 대상 → (action, (DANGER, ALERT, CARE) 문구)
+_DEFAULT_SUGGESTION = ("rephrase", ("해당 발언을 삭제하거나 표현을 바꾸세요", "표현 수정을 권장합니다", "맥락상 오해 소지가 없는지 검토하세요"))
+SUGGESTION = {
+    "B02": ("remove", ("해당 발언 구간 삭제를 강력히 권고합니다", "삭제 또는 재편집을 권장합니다", "맥락 설명 추가를 검토하세요")),
+    "B05": ("add_disclosure", ("광고·협찬 고지를 화면과 설명란에 추가하세요", "고지 추가를 권장합니다", "고지 필요 여부를 검토하세요")),
+    "A03": ("rephrase", ("개인을 식별할 수 있는 언급을 삭제하세요", "식별 정보 언급 삭제를 권장합니다", "당사자 동의 여부를 확인하세요")),
+    "B04": ("rephrase", ("해당 발언을 삭제하거나 표현을 바꾸세요", "표현 수정을 권장합니다", "표현 수위를 검토하세요")),
+    "C01": ("add_context", ("앞뒤 맥락을 같은 구간에 넣으세요", "앞뒤 맥락 보강을 권장합니다", "잘려도 오해가 없는지 검토하세요")),
+}
+COPYRIGHT_SUGGESTION = ("mute_or_replace", ("해당 음원·영상을 삭제하거나 사용 권한이 있는 소재로 바꾸세요",
+                                            "사용 권한을 확인하고, 없으면 교체를 권장합니다", "출처 표기와 사용 범위를 확인하세요"))
+_TEXT_INDEX = {"DANGER": 0, "ALERT": 1, "CARE": 2}
+
+# §5 오류 코드 → (retryable, fault). 고객 문구는 PD-04 미승인(A6) — 아래 MESSAGES 는 전부 임시 문구다.
+ERROR_POLICY = {
+    "VIDEO_TOO_LONG": (False, "customer"), "VIDEO_UNREADABLE": (False, "customer"), "TIMEOUT": (False, "system"),
+    "ANALYSIS_FAILED": (False, "system"), "REPORT_MISSING": (True, "system"), "UPLOAD_FAILED": (True, "system"),
+    "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (True, "system"),
+    "INTERRUPTED": (True, "system"), "ANALYSIS_INCOMPLETE": (False, "system"), "COPYRIGHT_FAILED": (True, "system"),
+}
+WORDING_APPROVED = False   # PD-04 승인 전. 배포 전 PM 승인 문구로 바꾸고 True 로(infra/README 배포 절차 확인 항목)
+MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계약 §6 예시(설명용 가상 값) 그대로
+    "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 잘라서 다시 요청해 주세요.",
+    "VIDEO_UNREADABLE": "영상 길이를 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
+    "TIMEOUT": "처리 시간이 초과되어 분석을 마치지 못했습니다.",
+    "ANALYSIS_FAILED": "분석을 완료하지 못했습니다.",
+    "REPORT_MISSING": "결과를 만들지 못했습니다. 잠시 후 다시 요청해 주세요.",
+    "UPLOAD_FAILED": "결과를 저장하지 못했습니다. 잠시 후 다시 요청해 주세요.",
+    "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다. 잠시 후 다시 요청해 주세요.",
+    "INTERNAL": "분석 중 오류가 발생했습니다. 잠시 후 다시 요청해 주세요.",
+    # retry_later(M2): 시스템이 같은 작업을 자동 재투입할 수 있다(dispatcher 4c) — 새 요청은 새 작업·일일 한도·비용이 된다 → 재요청을 권하지 않는다
+    "UPSTREAM_TRANSIENT": "외부 AI 서비스의 일시 오류로 분석이 멈춰 있습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
+    "INTERRUPTED": "분석이 중단되었습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
+    "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다.",
+    "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다.",
+}
+# R3 보류(PM 결정 전): r3.4 §5 에 없는 실패. INTERNAL(retryable=true)로 보내면 재시도·재과금을 유도한다 →
+# 재시도를 권하지 않는 r3.4 코드 ANALYSIS_FAILED 로 임시 대응. 결정이 나면 이 줄만 바꾼다
+HELD_FAILURES = ("NoSpeechError", "NoAudioError", "LLM_BUDGET_EXCEEDED", "LLM_RESULT_UNKNOWN", "BUDGET_", "HALTED")
+
+TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
+            "reference_c", "items", "hits", "copyright", "error", "error_details"}
+AXIS_KEYS = {"name", "level", "check_status", "incomplete_items", "excluded_items", "driving_items"}
+ITEM_KEYS = {"code", "name", "axis", "level", "check_status", "check_reason", "needs_review", "hit_count"}
+HIT_KEYS = {"hit_id", "label_code", "label_name", "item_code", "axis", "hit_score", "hit_level", "occurrences",
+            "evidence", "suggestion", "needs_review"}
+
+
+class ConversionError(Exception):
+    """계약 규칙으로 고객 결과를 만들 수 없음 → API 500 INTERNAL(SAFE 로 내보내지 않는다)."""
+
+
+class LegacyResult(Exception):
+    """risk-labels v2.3.2 미만(또는 형식 다름) → API 409 LEGACY_RESULT(D6)."""
+
+
+def risk_model(report) -> str | None:
+    v = ((report or {}).get("risk_scoring") or {}).get("version") if isinstance(report, dict) else None
+    return v if isinstance(v, str) else None
+
+
+def _check_version(report) -> str:
+    v = risk_model(report)
+    m = VERSION_RE.match(v) if v else None
+    if not m or tuple(int(x) for x in m.groups()) < MIN_VERSION:   # 문자열 비교 금지, 형식이 다르면 미만
+        raise LegacyResult()
+    if tuple(int(x) for x in m.groups()) > MAX_VERSION:
+        raise ConversionError(f"검증 안 된 엔진 버전 {v}")
+    return v
+
+
+def error_obj(code: str) -> dict:
+    retryable, fault = ERROR_POLICY[code]
+    return {"code": code, "message": MESSAGES[code], "retryable": retryable, "fault": fault}
+
+
+def job_error(status: str, error: str | None) -> dict | None:
+    """failed·retry_later 의 주 오류(§5). 원본 jobs.error 문장은 내보내지 않는다 — 앞머리로 코드만 고른다."""
+    e = error or ""
+    if status == "retry_later":
+        return error_obj("UPSTREAM_TRANSIENT" if ("Gemini" in e or "429" in e) else "INTERRUPTED")
+    if status != "failed":
+        return None
+    if e.startswith(HELD_FAILURES):
+        code = "ANALYSIS_FAILED"
+    elif e.startswith("VIDEO_TOO_LONG"):
+        code = "VIDEO_TOO_LONG"
+    elif e.startswith("VIDEO_UNREADABLE"):
+        code = "VIDEO_UNREADABLE"
+    elif e.startswith("판정 누락"):
+        code = "ANALYSIS_FAILED"
+    elif e.startswith("리포트 3종 중 누락"):
+        code = "REPORT_MISSING"
+    elif e.startswith("S3 업로드 실패"):
+        code = "UPLOAD_FAILED"
+    elif "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
+        code = "QUEUE_TIMEOUT"
+    elif e.startswith("제한 시간") or "실행 시간 초과" in e:   # 워커 SIGALRM · reconcile
+        code = "TIMEOUT"
+    else:
+        code = "INTERNAL"
+    return error_obj(code)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _copyright(job, report, job_result) -> dict:
+    """§3-5 ①~③ 순서."""
+    requested = job.get("include_copyright")
+    if not isinstance(requested, bool):
+        raise ConversionError("include_copyright 형식")
+    if "copyright_requested" in job_result and job_result["copyright_requested"] is not requested:
+        raise ConversionError("저작권 요청 여부 불일치(jobs ↔ job_result)")
+    cr = report.get("copyright")
+    raw = str(((cr.get("summary") or {}) if isinstance(cr, dict) else {}).get("overall_risk_level") or "").upper()
+    level = CR_LEVEL.get(raw)
+    if not requested:
+        status = "not_requested"
+    elif job_result.get("copyright_ok") is True and level in LEVELS:
+        status = "ok"
+    else:
+        status = "failed"
+    level = level if status == "ok" else None
+    return {"requested": requested, "status": status, "level": level,
+            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
+
+
+def _suggest(rule, level, location, needs_review) -> dict:
+    action, texts = rule
+    text = texts[_TEXT_INDEX[level]]
+    if location in ("title", "description"):
+        text = text.replace("발언", "제목·설명 문구")
+    return {"action": action, "text": ("사람 확인 후 " + text) if needs_review else text}
+
+
+def _item_status(code, v, copyright_status) -> tuple:
+    """§3-6 ①~⑨, 처음 맞는 규칙 하나."""
+    st, why = v.get("status"), v.get("status_reason")
+    if st == "NOT_CHECKED":
+        if why not in NOT_CHECKED_RULE:
+            raise ConversionError(f"{code}: NOT_CHECKED 사유가 계약 규칙 밖")
+        return NOT_CHECKED_RULE[why]
+    if st == "UNCERTAIN":
+        return "undetermined", "undetermined"
+    if st != "CHECKED":
+        raise ConversionError(f"{code}: 모르는 항목 상태")
+    hold = v.get("hold_count") or 0
+    if not isinstance(hold, int) or isinstance(hold, bool):
+        raise ConversionError(f"{code}: hold_count 형식")
+    if v.get("level") == "UNKNOWN" and hold > 0:
+        return "pending_review", "pending_review"
+    if v.get("level") not in LEVELS:   # 검사했다면서 등급이 없음 — SAFE·완전 분석으로 추정하지 않는다
+        raise ConversionError(f"{code}: CHECKED 인데 등급 {v.get('level')!r}")
+    if code == "B03" and why == "copyright_detector":
+        if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
+            raise ConversionError("B03: copyright_detector 인데 저작권 status 가 ok 아님")
+        return "checked", None
+    if v.get("unchecked_labels"):
+        return "partially_checked", "media_not_supported"
+    return "checked", None
+
+
+def _hits(job_id, scoring) -> list:
+    """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트."""
+    by_label = {}
+    for h in scoring.get("hits") or []:
+        if not isinstance(h, dict) or h.get("status") != "hit" or h.get("counted") is not True or h.get("level") not in RISKY:
+            continue
+        label, item = h.get("label"), h.get("item")
+        if not isinstance(label, str) or item not in ITEMS or not _num(h.get("score")) or not 0 <= h["score"] <= 100:
+            raise ConversionError("히트 형식(label·item·score)")
+        start, end, loc = h.get("start_sec"), h.get("end_sec"), h.get("location")
+        if (loc not in (None, "title", "description") or not all(x is None or _num(x) for x in (start, end))
+                or (loc is not None and (start is not None or end is not None))):   # D9: 제목·설명 히트는 시간 없음
+            raise ConversionError(f"{label}: 히트 위치 형식")
+        if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
+            raise ConversionError(f"{label}: 히트 문자열 형식")
+        by_label.setdefault(label, []).append(h)
+    out = []
+    for label, hs in by_label.items():
+        best = max(hs, key=lambda h: h["score"])   # 같은 점수면 먼저 나온 것
+        if len({h["item"] for h in hs}) != 1:
+            raise ConversionError(f"{label}: 라벨 하나가 여러 항목")
+        review = any(h.get("manual_review") is True for h in hs)
+        occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": h.get("location")} for h in hs),
+                     key=lambda o: (o["start_sec"] is None, o["start_sec"] or 0))
+        item = best["item"]
+        out.append({
+            "hit_id": f"{job_id}-{label}", "label_code": label, "label_name": best["label_name"],
+            "item_code": item, "axis": ITEMS[item][0],
+            "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
+            "hit_level": best["level"], "occurrences": occ,
+            "evidence": {"quote": best["evidence"], "reason": best["reason"]},
+            "suggestion": _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review),
+            "needs_review": review,
+        })
+    return out
+
+
+def _axis(axis, items) -> dict:
+    mine = [i for i in items if i["axis"] == axis]
+    incomplete = [i["code"] for i in mine if i["check_status"] in INCOMPLETE]
+    risky = [i["level"] for i in mine if i["level"] in RISKY]
+    top = max(risky, key=LEVELS.index) if risky else None
+    if top is None:
+        # 확인된 위험 없음: 완전하면 SAFE. 단, 실제로 검사한 항목이 하나도 없으면 SAFE 로 쓰지 않는다(SAFE 금지 원칙)
+        checked = any(i["check_status"] in ("checked", "partially_checked") for i in mine)
+        top = "SAFE" if not incomplete and checked else None
+    return {"name": AXIS_NAME[axis], "level": top, "check_status": "incomplete" if incomplete else "complete",
+            "incomplete_items": incomplete, "excluded_items": [i["code"] for i in mine if i["check_status"] in EXCLUDED],
+            "driving_items": [i["code"] for i in mine if top in RISKY and i["level"] == top]}
+
+
+def _video(job, report, job_result) -> dict:
+    d = (report.get("meta") or {}).get("duration_sec") if isinstance(report.get("meta"), dict) else None
+    if not _num(d):
+        d = job_result.get("duration_sec")
+    return {"input_name": job.get("input_name"), "duration_sec": d if _num(d) else None, "source_id": None}
+
+
+def _genre(scoring):
+    g = scoring.get("genre")
+    if g is None:
+        return None   # D8: 기본 라벨 세트 → "장르 미지정"
+    if not isinstance(g, dict) or not isinstance(g.get("code"), str) or not GENRE_RE.match(g["code"]) \
+            or not isinstance(g.get("name"), str):
+        raise ConversionError("genre 형식")
+    return {"code": g["code"], "name": g["name"]}
+
+
+def build(job: dict, report: dict, job_result: dict) -> dict:
+    """ok·partial 작업 → lavcca.result/v1. LegacyResult(D6)·ConversionError 를 낸다."""
+    if job.get("status") not in ("ok", "partial"):
+        raise ConversionError("ok·partial 작업만 변환")
+    if not isinstance(report, dict) or not isinstance(job_result, dict):
+        raise ConversionError("입력 형식")
+    version = _check_version(report)
+    scoring = report["risk_scoring"]
+    if scoring.get("evaluation_status") not in ("ok", "partial"):
+        raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
+    if scoring.get("transcript_gaps"):   # R4(v2.3.8): 전사 못 한 구간 — 계약 규칙 없음, 완전 분석으로 내보내지 않는다
+        raise ConversionError("transcript_gaps 있음(계약 r3.4 규칙 없음)")
+    eng = scoring.get("items")
+    if not isinstance(eng, dict) or set(eng) != set(ITEMS):
+        raise ConversionError("항목 집합이 계약 15개와 다름")
+    copyright_ = _copyright(job, report, job_result)
+    hits = _hits(job["id"], scoring)
+
+    items = []
+    for code, (axis, name) in ITEMS.items():
+        v = eng[code]
+        if not isinstance(v, dict):
+            raise ConversionError(f"{code}: 항목 형식")
+        cs, reason = _item_status(code, v, copyright_["status"])
+        lv = v.get("level") if v.get("level") in LEVELS else None   # UNKNOWN·null·N/A → null
+        if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):
+            lv = None
+        mine = [h for h in hits if h["item_code"] == code]
+        items.append({"code": code, "name": name, "axis": axis, "level": lv, "check_status": cs, "check_reason": reason,
+                      "needs_review": cs in ("undetermined", "pending_review") or (v.get("hold_count") or 0) > 0
+                                      or any(h["needs_review"] for h in mine),
+                      "hit_count": len(mine)})
+
+    b03 = next(i for i in items if i["code"] == "B03")   # D12: B03 = 저작권 결과
+    expect = {"not_requested": "not_requested", "failed": "failed", "ok": "checked"}[copyright_["status"]]
+    if b03["check_status"] != expect or (expect == "checked" and b03["level"] != copyright_["level"]):
+        raise ConversionError("B03 ↔ 저작권 결과 불일치")
+
+    final = [i for i in items if i["axis"] in AXIS_NAME]
+    incomplete = [{"code": i["code"], "check_status": i["check_status"]} for i in final if i["check_status"] in INCOMPLETE]
+    excluded = [{"code": i["code"], "check_status": i["check_status"]} for i in final if i["check_status"] in EXCLUDED]
+    status = "partial" if incomplete else "ok"   # §3-4: 작업 status 도 coverage 로(R2 — C-12 와의 충돌은 PM 결정 전)
+
+    reasons = {}
+    for i in incomplete:
+        code = "COPYRIGHT_FAILED" if i["code"] == "B03" and b03["check_reason"] == "copyright_failed" else "ANALYSIS_INCOMPLETE"
+        reasons.setdefault(code, []).append(i["code"])
+    primary = next((c for c in ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED") if c in reasons), None)
+
+    out = {
+        "schema": SCHEMA, "job_id": job["id"], "status": status,
+        "generated_at": job.get("finished_at") or _now(),
+        "engine": {"risk_model": version, "suggestion_rules": SUGGESTION_RULES},
+        "video": _video(job, report, job_result),
+        "genre": _genre(scoring),
+        "coverage": {"status": "partial" if incomplete else "complete", "incomplete_items": incomplete,
+                     "excluded_items": excluded},
+        "axes": {a: _axis(a, items) for a in AXIS_NAME},
+        "reference_c": {"name": "참고 기록", "items": ["C01", "C02"]},
+        "items": items, "hits": hits, "copyright": copyright_,
+        "error": error_obj(primary) if primary else None,
+        "error_details": [{"code": c, "items": reasons[c]} for c in ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED")
+                          if c in reasons and c != primary],
+    }
+    _check_shape(out)
+    return out
+
+
+def build_failed(job: dict, error: dict) -> dict:
+    """failed 작업(§6-4): 분석 결과 없음, 주 오류만.
+    engine.risk_model: 계약 §3-6 출처는 report 의 risk_scoring.version 뿐인데 failed 작업은 고객 결과 폴더(report_prefix)가 없다 →
+    null. jobs.model_version·엔진 ref 등 다른 값으로 만들어 내지 않는다(I2). §3-1·contract.ts 는 string — R35-2 계약 결정 전 배포 차단."""
+    requested = job.get("include_copyright")
+    if not isinstance(requested, bool) or not isinstance(error, dict):
+        raise ConversionError("입력 형식")
+    out = {
+        "schema": SCHEMA, "job_id": job["id"], "status": "failed", "generated_at": job.get("finished_at") or _now(),
+        "engine": {"risk_model": None, "suggestion_rules": SUGGESTION_RULES},
+        "video": {"input_name": job.get("input_name"), "duration_sec": None, "source_id": None},
+        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "excluded_items": []},
+        "axes": None, "reference_c": None, "items": [], "hits": [],
+        "copyright": {"requested": requested, "status": "failed" if requested else "not_requested", "level": None,
+                      "suggestion": None},
+        "error": error, "error_details": [],
+    }
+    _check_shape(out)
+    return out
+
+
+def _check_shape(out: dict) -> None:
+    """D10: 출력 키 = 계약 표. assert 가 아니라 예외(-O 에서도 동작)."""
+    bad = set(out) != TOP_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
+        or any(set(h) != HIT_KEYS for h in out["hits"]) \
+        or (out["axes"] is not None and any(set(a) != AXIS_KEYS for a in out["axes"].values()))
+    if bad:
+        raise ConversionError("출력 키가 허용 목록과 다름")
+    levels = [i["level"] for i in out["items"]] + [a["level"] for a in (out["axes"] or {}).values()]
+    if any(lv not in (None,) + LEVELS for lv in levels):
+        raise ConversionError("등급 값이 계약 밖")

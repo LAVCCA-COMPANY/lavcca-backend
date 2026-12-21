@@ -18,7 +18,7 @@ import dispatcher   # noqa: E402
 from supa import Supabase, SupabaseError   # noqa: E402
 from budget_fake import FakeBudget   # noqa: E402
 
-USER = {"id": "u-1"}
+USER = {"id": "u-1", "app_metadata": {"lavcca_beta": True}}   # 베타 승인 고객(P0-02)
 
 
 class FakeSupa:
@@ -90,6 +90,12 @@ class FakeS3:
 
     def generate_presigned_url(self, op, Params, ExpiresIn):
         return f"https://signed/{Params['Key']}"
+
+    def get_object(self, Bucket, Key):
+        v = self.objects.get(Key)
+        if not isinstance(v, bytes):
+            raise KeyError(Key)
+        return {"Body": io.BytesIO(v)}
 
 
 class FakeSQS:
@@ -205,8 +211,7 @@ def test_job_files(env):
             "ai-output/j1x/report.pdf": 6}
     api._clients = {"supa": FakeSupa(jobs={"j1": _job(status="ok")}), "s3": FakeS3(objs)}
     r = api.handler(_ev("GET", "/jobs/j1/files"))
-    names = sorted(f["name"] for f in json.loads(r["body"])["files"])
-    assert names == ["report.md", "report.pdf"]   # _internal/·다른 작업 파일 제외
+    assert json.loads(r["body"])["files"] == []   # PM A2: 엔진 원본 리포트·_internal/ 은 고객에게 주지 않는다(결과는 /result)
 
     api._clients = {"supa": FakeSupa(jobs={"j1": _job(status="running")}), "s3": FakeS3(objs)}
     assert api.handler(_ev("GET", "/jobs/j1/files"))["statusCode"] == 409
@@ -640,3 +645,23 @@ def test_nfd_key_rejected_last_receive_failed_with_finished_at(env):
     assert out == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
     j = sb.jobs["j1"]
     assert j["status"] == "failed" and j["error"].startswith("워커 시작 실패") and j["finished_at"]
+
+
+# ── P0-02 베타 접근 통제 ───────────────────────────────────────────────────
+import pytest as _pytest   # noqa: E402
+
+
+@_pytest.mark.parametrize("meta", [
+    {}, {"app_metadata": {}}, {"app_metadata": None}, {"app_metadata": {"lavcca_beta": False}},
+    {"app_metadata": {"lavcca_beta": "true"}}, {"app_metadata": {"lavcca_beta": 1}},
+    {"user_metadata": {"lavcca_beta": True}},   # 사용자가 스스로 고칠 수 있는 칸은 무시
+])
+def test_beta_gate_rejects_non_beta_users(monkeypatch, meta):
+    class Sb:
+        def get_user(self, token):
+            return dict({"id": "u-1"}, **meta)
+    monkeypatch.setattr(api, "supabase", lambda: Sb())
+    for method, path in [("POST", "/jobs"), ("POST", "/jobs/j1/submit"), ("GET", "/jobs/j1/files")]:
+        r = api.handler({"requestContext": {"http": {"method": method}}, "rawPath": path,
+                         "headers": {"authorization": "Bearer t"}, "body": "{}"}, None)
+        assert r["statusCode"] == 403 and json.loads(r["body"])["code"] == "BETA_NOT_ALLOWED"

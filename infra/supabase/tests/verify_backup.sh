@@ -8,6 +8,9 @@
 # 원격 접속 없음. 백업 받는 법: docs/SUPABASE_MIGRATION_PLAN.md §4. Docker 필요(이미지는 run_isolated.sh 와 같음).
 #   EXPECT_FN_MD5=<md5> 를 주면 복원된 rls_auto_enable() 정의가 dev 감사 값과 같은지도 본다.
 #   EXTRACT_FN=<파일> 을 주면 복원된 rls_auto_enable() 정의를 그 파일로 꺼낸다(dev_state_fixture.sql 갱신용).
+#   0017(고객 jobs 열 단위 SELECT): 백업의 jobs 표 주석 표식으로 판단한다(post_restore.sql 과 같은 근거). 표식이 없으면
+#   post_restore 가 고객 조회를 막고 이 스크립트도 FAIL 이다. 0017 전 백업임을 PM 이 마이그레이션 기록으로 확인했으면
+#   RESTORE_WITHOUT_0017=confirmed 로 실행한다(post_restore 앞에 확인 한 줄을 붙인다 = 0001 상태).
 # 결과는 PASS/FAIL 한 줄씩, FAIL 이 있으면 종료 코드 1.
 set -uo pipefail
 
@@ -116,9 +119,29 @@ check "복원: public 스키마+데이터" restore_public
 has_role lavcca_data_writer && HAS0007=1 || HAS0007=
 [ -n "${EXPECT_FN_MD5:-}" ] && check "복원된 rls_auto_enable 정의 md5 = dev 감사 값" fn_md5
 [ -n "${EXTRACT_FN:-}" ] && sql postgres -c "select pg_get_functiondef('public.rls_auto_enable()'::regprocedure)" > "$EXTRACT_FN"
-check "post_restore.sql 적용" sql postgres -1 < "$SB/rollback/post_restore.sql"
-check "0001_jobs_verify 8/8" all_ok tests/0001_jobs_verify.sql
-check "0001_jobs_rls_test PASS" rls_pass tests/0001_jobs_rls_test.sql
+post_restore() {
+  { [ "${RESTORE_WITHOUT_0017:-}" = confirmed ] && echo "select set_config('lavcca.restore_without_0017', 'confirmed', true);"
+    cat "$SB/rollback/post_restore.sql"; } | sql postgres -1
+}
+has_m0017() { [ "$(sql postgres -c "select coalesce(obj_description('public.jobs'::regclass, 'pg_class'), '') like 'lavcca:migration=0017%'")" = t ]; }
+no_customer_jobs_read() { [ "$(sql postgres -c "select not has_table_privilege('authenticated', 'public.jobs', 'SELECT')
+  and not has_column_privilege('authenticated', 'public.jobs', 'error', 'SELECT')
+  and not has_table_privilege('authenticated', 'public.copyright_matches', 'SELECT')")" = t ]; }
+test0017_pass() { sql postgres < "$SB/tests/0017_test.sql" | tail -1 | grep -qx '0017_test ok'; }
+check "post_restore.sql 적용" post_restore
+if has_m0017; then
+  echo "      0017 표식 있음 → 고객 jobs 는 허용 열만"
+  check "0017_verify 전부 ok(복원본)" all_ok tests/0017_verify.sql
+  check "0017_test PASS(내부 열·copyright_matches 거부)" test0017_pass
+  check "0001_jobs_verify 8/8(0017 상태)" all_ok tests/0001_jobs_verify.sql
+elif [ "${RESTORE_WITHOUT_0017:-}" = confirmed ]; then
+  echo "      0017 표식 없음 + RESTORE_WITHOUT_0017=confirmed(PM 확인) → 0001 상태"
+  check "0001_jobs_verify 8/8" all_ok tests/0001_jobs_verify.sql
+  check "0001_jobs_rls_test PASS" rls_pass tests/0001_jobs_rls_test.sql
+else
+  check "0017 표식 없음 → 고객 jobs·copyright_matches 조회 권한 복구 안 함(fail closed)" no_customer_jobs_read
+  check "0017 상태 확인(표식 또는 PM 확인 RESTORE_WITHOUT_0017=confirmed) — 없으면 서비스 재개 금지" false
+fi
 check "rls_auto_enable: 이벤트 트리거 있음, anon/authenticated 실행 불가" fn_guarded
 check "public 정책 전체 = 기대 집합(0001 4개${HAS0007:+ + 0007 4개})" policies_exact
 [ -n "$HAS0007" ] && check "0007_test PASS(데이터팀 최소 권한, postgres 로)" test0007_pass

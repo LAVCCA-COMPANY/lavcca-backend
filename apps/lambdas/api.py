@@ -9,11 +9,16 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
                             재투입 때 그대로 쓴다. 내부·sandbox submit 도 같은 본문을 받는다.
                             예산 거부: 402 BUDGET_EXCEEDED / 423 BUDGET_HOLD / 503 HALTED·BUDGET_UNAVAILABLE(상태 그대로, 큐에 안 넣음).
                             고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
-  GET  /jobs/{id}/files     ok/partial 작업의 고객용 리포트(report.pdf·report.md) presigned GET 링크
+  GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model·error(§5 주 오류, 원문 아님)
+  GET  /jobs/{id}/result    lavcca.result/v1(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
+                            ok·partial·failed 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.2 미만 409 LEGACY_RESULT,
+                            계약 규칙이 없는 엔진 출력(budget_exceeded·transcript_gaps 등)은 500 INTERNAL(로그에 사유)
+  GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
                             예전 작업은 ai-output/{id}/ 또는 null). 같은 폴더의 _internal/ 은 내부용이라 주지 않는다
+  모든 고객 경로: 로그인 + app_metadata.lavcca_beta=true(아니면 403 BETA_NOT_ALLOWED). GET /jobs 목록은 없다.
 
-상태 조회는 웹이 Supabase 에서 직접 jobs 를 읽는다(RLS: 자기 것만).
+상태 조회는 GET /jobs/{id}. Supabase 직접 조회는 0017 적용 뒤 고객 허용 열만(RLS: 자기 것만).
 
 내부 팀원 API(/internal/v1/*, API GW 라우트 AuthorizationType=AWS_IAM — Supabase 토큰을 쓰지 않는다):
   GET  /internal/v1/me                 SigV4 서명자(AWS SSO 세션)를 internal_principals(0009)와 맞춰 본인 신원·권한을 돌려준다
@@ -46,6 +51,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 
+import customer_result
 import internal_auth
 import jobmsg
 from jobmsg import ATTEMPT_ID_RE
@@ -55,9 +61,13 @@ from supa import Supabase, SupabaseError, config as supa_config
 MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
         ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 VIDEO_EXTS = set(MIME)
-CUSTOMER_FILES = ("report.pdf", "report.md")   # worker.py 가 결과 폴더 바로 아래에 두는 고객용 파일
-INTERNAL_FILES = CUSTOMER_FILES + ("_internal/report.json",)   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
-JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})/(submit|files|cancel)\Z")
+# 고객은 엔진 원본 리포트(report.pdf·md — 내부 점수·근거 포함)를 받지 않는다(PM A2, 계약 r3.4). 결과는 GET /jobs/{id}/result
+CUSTOMER_FILES = ()
+INTERNAL_FILES = ("report.pdf", "report.md", "_internal/report.json")   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
+JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})(?:/(submit|files|cancel|result))?\Z")
+CUSTOMER_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error,report_prefix"
+DISPLAY_STATUS = {"uploading": "waiting_upload", "queued": "queued", "running": "analyzing", "ok": "done",
+                  "partial": "done_partial", "failed": "failed", "retry_later": "failed"}   # 계약 r3.4 §2-1
 INTERNAL_JOB_RE = re.compile(r"^/internal/v1/(sandbox/)?jobs/([A-Za-z0-9_-]{1,64})(/submit|/files|/cancel)?\Z")
 INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error"
 INTERNAL_FILE_FIELDS = "id,status,report_prefix,lane,owner_principal"   # 결과 폴더가 lane·팀원에 따라 다르다
@@ -418,6 +428,68 @@ def job_files(user, job_id):
     return _files(_owned_job(user["id"], job_id), job_id, CUSTOMER_FILES)
 
 
+def _load_internal(job):
+    """결과 폴더의 _internal/report.json·job_result.json(워커가 올린 원본) — 변환 입력으로만 쓰고 고객에게 그대로 주지 않는다."""
+    bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
+    return tuple(json.loads(s3().get_object(Bucket=bucket, Key=f"{prefix}_internal/{n}")["Body"].read())
+                 for n in ("report.json", "job_result.json"))
+
+
+def job_status(user, job_id):
+    """계약 r3.4 §2-1 작업 객체. error 원문·경로·비용은 내보내지 않는다."""
+    job = _job_by_owner({"user_id": f"eq.{user['id']}"}, job_id, CUSTOMER_JOB_FIELDS)
+    if not job:
+        return _err(404, "JOB_NOT_FOUND", "작업 없음")
+    st = job["status"]
+    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태 — 추정해 보이지 않는다(PM 결정 전)
+        raise RuntimeError(f"계약 밖 작업 상태: {st}")
+    error, model, display = customer_result.job_error(st, job.get("error")), None, DISPLAY_STATUS[st]
+    if st in ("ok", "partial"):
+        _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
+        try:   # 원본을 못 읽거나 변환 못 해도 상태는 보여 준다(결과는 /result 가 500)
+            report, jr = _load_internal(job)
+            model = customer_result.risk_model(report)
+            out = customer_result.build(job, report, jr)
+            error = out["error"]
+            if out["status"] == "partial":   # 워커 ok 인데 고객 결과 partial 이면 완료로 보이지 않는다
+                display = "done_partial"
+        except Exception as e:
+            print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")
+        if st == "partial" and error is None:   # R2: 워커 partial ↔ 계약 §3-4 ok(C축만 미완료 등). 미완료를 완료로 보이지 않는다
+            print(f"R2 상태 불일치: {job_id} 작업 partial, 고객 결과 ok")
+            error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
+    return _resp(200, {"job_id": job["id"], "status": st, "display_status": display,
+                       "input_name": job.get("input_name"), "source_id": None,
+                       "include_copyright": job["include_copyright"],
+                       **{k: job.get(k) for k in ("created_at", "submitted_at", "started_at", "finished_at")},
+                       "risk_model": model, "error": error})
+
+
+def job_result(user, job_id):
+    """계약 r3.4 §3 lavcca.result/v1 — 요청 시점 변환(PM A1·R5). 계약 밖 입력은 결과를 만들지 않는다(500, 로그에 사유)."""
+    job = _job_by_owner({"user_id": f"eq.{user['id']}"}, job_id, CUSTOMER_JOB_FIELDS)
+    if not job:
+        return _err(404, "JOB_NOT_FOUND", "작업 없음")
+    st = job["status"]
+    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태(M3) — 상태 조회와 같이 500. 409 RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
+        raise RuntimeError(f"계약 밖 작업 상태: {st}")
+    if st == "failed":
+        return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
+    if st not in ("ok", "partial"):
+        return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={st})")
+    report, jr = _load_internal(job)
+    try:
+        out = customer_result.build(job, report, jr)
+    except customer_result.LegacyResult:
+        return _err(409, "LEGACY_RESULT", "이전 분석 기준으로 만든 결과라 볼 수 없습니다. 다시 분석해 주세요.")
+    except customer_result.ConversionError as e:
+        print(f"결과 변환 실패: {job_id} {e}")
+        return _err(500, "INTERNAL", "서버 오류")
+    if out["status"] != st:
+        print(f"R2 상태 불일치: {job_id} 작업 {st}, 고객 결과 {out['status']}")
+    return _resp(200, out)
+
+
 def _files(job, job_id, names):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
@@ -597,6 +669,10 @@ def _route(event):
         return _err(503, "AUTH_UNAVAILABLE", "로그인 확인을 잠시 할 수 없습니다.")
     if not user:
         return _err(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+    # 초대·베타 승인 사용자만(P0-02). app_metadata 는 service_role 만 쓰는 칸 — 사용자가 고치는 user_metadata 는 보지 않는다.
+    # /auth/v1/user 가 요청마다 DB 의 현재 값을 주므로 회수는 다음 호출부터 바로 적용된다. 문구는 PD-04 승인 대상
+    if (user.get("app_metadata") or {}).get("lavcca_beta") is not True:
+        return _err(403, "BETA_NOT_ALLOWED", "베타 이용 승인이 필요합니다.")
 
     if method == "POST" and path == "/jobs":
         body = _json_body(event)
@@ -604,6 +680,10 @@ def _route(event):
     m = JOB_PATH_RE.match(path)
     if m and method == "POST" and m.group(2) == "submit":
         return submit_job(user, m.group(1), _json_body(event))
+    if m and method == "GET" and m.group(2) is None:
+        return job_status(user, m.group(1))
+    if m and method == "GET" and m.group(2) == "result":
+        return job_result(user, m.group(1))
     if m and method == "GET" and m.group(2) == "files":
         return job_files(user, m.group(1))
     if m and method == "POST" and m.group(2) == "cancel":

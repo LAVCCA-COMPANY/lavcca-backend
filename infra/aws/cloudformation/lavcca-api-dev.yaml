@@ -77,10 +77,18 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: PM switch for POST /internal/v1/sandbox/jobs/{id}/submit (after P3-5). Independent of the public switches.
+  CorsAllowOrigins:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^(http://(localhost|127\.0\.0\.1)(:[0-9]{2,5})?|https://[a-z0-9.-]+(:[0-9]{2,5})?)(,(http://(localhost|127\.0\.0\.1)(:[0-9]{2,5})?|https://[a-z0-9.-]+(:[0-9]{2,5})?))*$'
+    Description: >-
+      Web origins allowed to call the customer API from a browser, comma separated, exact (no wildcard, no path). http:// only for localhost / 127.0.0.1 (local dev); any other host must be https://.
+      Empty = no CORS (default). Dev web http://localhost:5173 only after PM approval (P0-04); production domain is a separate approval.
 
 Conditions:
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
   HasSandbox: !Not [!Equals [!Ref SandboxQueueArn, ""]]
+  HasCors: !Not [!Equals [!Ref CorsAllowOrigins, ""]]
 
 Resources:
   # Supabase keys for the Lambdas. Created empty; the PM sets the JSON value in the console
@@ -502,6 +510,15 @@ Resources:
     Properties:
       Name: lavcca-dev-api
       ProtocolType: HTTP
+      # P0-04: 브라우저 고객 경로용. 쿠키 없음(Bearer 토큰) → 자격 증명 허용 안 함. 내부 /internal/* 은 SigV4(CLI) 라 무관
+      CorsConfiguration: !If
+        - HasCors
+        - AllowOrigins: !Split [",", !Ref CorsAllowOrigins]
+          AllowMethods: [GET, POST]
+          AllowHeaders: [authorization, content-type]
+          MaxAge: 600
+          AllowCredentials: false
+        - !Ref AWS::NoValue
 
   ApiIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -521,6 +538,12 @@ Resources:
   RouteJobFiles:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/files", Target: !Sub "integrations/${ApiIntegration}" }
+  RouteGetJob:      # 고객 계약 r3.4 §2-1 작업 객체(P0-03). 목록(GET /jobs)은 만들지 않는다
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}", Target: !Sub "integrations/${ApiIntegration}" }
+  RouteJobResult:   # lavcca.result/v1(P0-01·03) — _internal/ 원본을 요청 시점 변환. 읽기 권한은 SignReportDownloads(ai-output/*) 그대로
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/result", Target: !Sub "integrations/${ApiIntegration}" }
   # 내부 팀원 API: AWS SSO 임시 자격증명 SigV4 만(고객 Supabase 토큰 경로와 분리). 호출 권한은 Permission Set 의 execute-api:Invoke
   RouteInternalMe:
     Type: AWS::ApiGatewayV2::Route

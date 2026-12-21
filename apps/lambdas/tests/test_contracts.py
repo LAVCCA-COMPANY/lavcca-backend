@@ -24,9 +24,9 @@ SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
 ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG"},
-               401: {"UNAUTHENTICATED"}, 403: {"SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 403 은 내부 API(§1-1)만
+               401: {"UNAUTHENTICATED"}, 403: {"BETA_NOT_ALLOWED", "SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 고객 403 은 베타 미승인(P0-02)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
-               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "NOT_CANCELABLE", "STATE_CHANGED"}, 429: {"DAILY_LIMIT"},
+               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "LEGACY_RESULT", "NOT_CANCELABLE", "STATE_CHANGED"}, 429: {"DAILY_LIMIT"},
                500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE", "HALTED", "BUDGET_UNAVAILABLE"},
                402: {"BUDGET_EXCEEDED"}, 423: {"BUDGET_HOLD"}}   # 402·423·503 예산 코드는 제출(0011)
 
@@ -58,7 +58,7 @@ class Boom:
         self.exc = exc
 
     def get_user(self, token):
-        return {"id": "u-1"}
+        return {"id": "u-1", "app_metadata": {"lavcca_beta": True}}
 
     def __getattr__(self, name):
         def fail(*a, **k):
@@ -407,9 +407,13 @@ def test_api_stack_handlers_exist_and_no_cors():
     for handler in re.findall(r"Handler:\s*(\S+)", t):
         mod, fn = handler.split(".")
         assert callable(getattr({"api": api, "dispatcher": dispatcher}[mod], fn)), handler
-    assert "Cors" not in t                                               # 웹 도메인 확정 전 CORS 없음
+    cors = t[t.index("CorsConfiguration:"):t.index("\n  ApiIntegration:")]   # P0-04: 파라미터가 비면(기본) CORS 없음
+    assert "!If\n        - HasCors" in cors and "- !Ref AWS::NoValue" in cors and t.count("CorsConfiguration") == 1
+    assert "AllowCredentials: false" in cors and "*" not in cors and "AllowMethods: [GET, POST]" in cors
+    assert "AllowHeaders: [authorization, content-type]" in cors
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
+                      "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2). GET /jobs 목록 없음
                       "GET /internal/v1/me", "ANY /internal/v1/{proxy+}"}             # 내부 팀원(AWS_IAM, test_internal_auth·jobs)
     assert "ThrottlingRateLimit" in t
 
@@ -437,3 +441,24 @@ def test_api_stack_has_no_plaintext_supabase_keys():
     t = API_TPL.read_text(encoding="utf-8")
     assert not re.search(r"SUPABASE_(URL|SERVICE_ROLE_KEY|ANON_KEY)\s*:", t)
     assert t.count("SUPABASE_SECRET_ARN: !Ref LambdaSecret") == 5   # api·dispatcher·task-stopped·reconciler·redrive
+
+
+def test_cors_origin_pattern_and_s3_cors_file():
+    """P0-04: 정확한 origin 만(와일드카드·경로·자격 증명 없음). S3 는 presigned POST 업로드만."""
+    tpl = API_TPL.read_text(encoding="utf-8")
+    import yaml   # requirements-dev. 실제 YAML 로 읽는다 — 큰따옴표 안 \. 같은 잘못된 이스케이프는 여기서 실패(2차 검수 B1)
+
+    class _Cfn(yaml.SafeLoader):
+        pass
+    _Cfn.add_multi_constructor("!", lambda loader, suffix, node: None)   # !Ref·!Sub 등 태그는 값 검사 대상 아님
+    pat = yaml.load(tpl, Loader=_Cfn)["Parameters"]["CorsAllowOrigins"]["AllowedPattern"]
+    ok = ["", "http://localhost:5173", "http://127.0.0.1:5173", "http://localhost", "https://app.lavcca.com", "https://localhost:8443",
+          "http://localhost:5173,https://app.lavcca.com"]
+    bad = ["*", "https://*.lavcca.com", "http://localhost:5173/", "https://a.com/path", "null", "http://localhost:5173, https://b.com",
+           # M5: 외부 도메인은 https 만 — localhost 를 흉내 낸 호스트도 거부
+           "http://app.lavcca.com", "http://evil.com:5173", "http://localhost.evil.com", "http://127.0.0.1.evil.com",
+           "http://10.0.0.5:5173", "http://localhost:5173,http://app.lavcca.com", "ftp://localhost"]
+    assert all(re.match(pat, o) for o in ok) and not any(re.match(pat, o) for o in bad)
+    rules = json.loads((ROOT / "infra/aws/s3/customer-uploads-cors.json").read_text(encoding="utf-8"))["CORSRules"]
+    assert len(rules) == 1 and rules[0]["AllowedMethods"] == ["POST"] and rules[0]["AllowedOrigins"] == ["http://localhost:5173"]
+    assert all("*" not in v for r in rules for k in ("AllowedOrigins", "AllowedHeaders") for v in r[k])

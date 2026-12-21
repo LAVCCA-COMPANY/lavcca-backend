@@ -236,7 +236,7 @@ Supabase MCP 는 `read_only=true` 로 둔다. 다음 마이그레이션도 새 �
 2. IAM 역할(`infra/aws/iam/`, 신뢰 정책 `lambda-trust-policy.json`):
    - `LavccaApiLambdaRole` ← `api-lambda-policy.json`
    - `LavccaDispatcherLambdaRole` ← `dispatcher-lambda-policy.json` (워커 역할 2개 PassRole, `lavcca-worker` RunTask)
-3. Lambda 3개 (Python 3.12, 같은 zip: `cd apps/lambdas && zip ../lambdas.zip supa.py jobmsg.py internal_auth.py jobtoken.py api.py dispatcher.py ip_ranges_updater.py` (P3-3 부터 dispatcher 가 jobtoken 을 import — 빠지면 공용 dispatcher 도 시작 실패)):
+3. Lambda 3개 (Python 3.12, 같은 zip: `cd apps/lambdas && zip ../lambdas.zip supa.py jobmsg.py internal_auth.py jobtoken.py customer_result.py api.py dispatcher.py ip_ranges_updater.py` (P3-3 부터 dispatcher 가 jobtoken 을 import — 빠지면 공용 dispatcher 도 시작 실패)):
    - `lavcca-dev-dispatcher` 핸들러 `dispatcher.dispatch` — **예약 동시성 1**, SQS 트리거 배치 크기 1, `ReportBatchItemFailures` 켬
    - `lavcca-dev-task-stopped` 핸들러 `dispatcher.task_stopped` — EventBridge 규칙: source `aws.ecs`, detail-type `ECS Task State Change`, `lastStatus=STOPPED`, `clusterArn=lavcca-dev`
    - `lavcca-dev-api` 핸들러 `api.handler` — Function URL(인증 NONE, 인증은 Supabase 토큰으로 코드에서) + CORS(웹 도메인만)
@@ -248,8 +248,16 @@ Supabase MCP 는 `read_only=true` 로 둔다. 다음 마이그레이션도 새 �
 ## T6. 웹 연결 (Manus)
 
 웹이 할 일: Supabase 로그인 → `POST /jobs` → 받은 `upload.url`/`upload.fields` 로 multipart POST 업로드
-→ `POST /jobs/{id}/submit` → Supabase `jobs` 구독/폴링 → `GET /jobs/{id}/files`.
-업로드 버킷 CORS 에 웹 도메인의 `POST` 허용 필요.
+→ `POST /jobs/{id}/submit` → `GET /jobs/{id}` 폴링 → `GET /jobs/{id}/result`(P0-03, 2026-12-20). 고객 파일 다운로드(`/files`)는 비어 있다(PM A2).
+고객 경로는 `app_metadata.lavcca_beta=true` 사용자만(P0-02, 부여·회수는 PM — service_role).
+
+CORS(P0-04, **파일만 — 적용은 별도 PM 승인**):
+- API: 스택 파라미터 `CorsAllowOrigins`(기본 빈 값 = CORS 없음). dev 웹은 `http://localhost:5173` 한 개. 와일드카드·자격 증명 허용 금지, `http://` 는 `localhost`·`127.0.0.1` 만(그 밖은 `https://`)
+  (템플릿 `AllowedPattern`·테스트가 막는다). 적용은 change set(파라미터만 바뀜) 검토 후.
+- 업로드 버킷: `infra/aws/s3/customer-uploads-cors.json`(origin `http://localhost:5173`, `POST` 만).
+  적용(승인 후): `aws s3api put-bucket-cors --bucket lavcca-dev-customer-uploads --cors-configuration file://infra/aws/s3/customer-uploads-cors.json`.
+  먼저 `aws s3api get-bucket-cors` 로 현재 값을 백업(없으면 NoSuchCORSConfiguration). 되돌리기: 백업 값으로 put 또는 `delete-bucket-cors`.
+- 운영 도메인은 확정 후 두 곳 모두에 추가(별도 승인).
 
 ## Gemini 장애 대응 순서 (워커)
 

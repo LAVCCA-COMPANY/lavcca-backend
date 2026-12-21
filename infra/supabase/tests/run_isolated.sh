@@ -249,8 +249,13 @@ check "복원: 새 컨테이너에 적용" bash -c "
   docker exec -i $B psql -U supabase_admin -h localhost -d postgres -X -q -v ON_ERROR_STOP=1 -1 < '$WORK/users.sql' &&
   docker exec -i $B psql -U supabase_admin -h localhost -d postgres -X -q -v ON_ERROR_STOP=1 -1 < '$WORK/public.sql'"
 check "복원 직후: 대상 기본 권한이 붙어 검증 실패(재현)" expect_fail all_ok "$B" tests/0001_jobs_verify.sql
-check "복원: post_restore.sql 적용" mig "$B" rollback/post_restore.sql
-check "복원: post_restore.sql 재실행(멱등)" mig "$B" rollback/post_restore.sql
+# 0017 전 백업(표식 없음): 확인 없이 돌리면 고객 jobs·copyright_matches 조회를 막는다(I4 fail closed) → PM 확인 줄을 붙여 0001 상태로
+pr_confirmed() { { echo "select set_config('lavcca.restore_without_0017', 'confirmed', true);"; cat "$SB/rollback/post_restore.sql"; } | sql "$B" postgres -1; }
+check "복원: post_restore(확인 없음) 적용" mig "$B" rollback/post_restore.sql
+check "복원: 0017 표식 없음 → 고객 jobs·copyright_matches 조회 막음(fail closed)" same "$(sql "$B" postgres -c "select has_table_privilege('authenticated', 'public.jobs', 'SELECT') or has_table_privilege('authenticated', 'public.copyright_matches', 'SELECT')")" f
+check "복원: fail closed 상태는 0001_jobs_verify 실패(서비스 재개 금지)" expect_fail all_ok "$B" tests/0001_jobs_verify.sql
+check "복원: post_restore + PM 확인(0017 전 백업)" pr_confirmed
+check "복원: post_restore + PM 확인 재실행(멱등)" pr_confirmed
 check "복원: 기존 데이터 checksum 동일" same "$(checksum "$B")" "$C1"
 check "복원: 새 테이블 행 수 동일" same "$(sql "$B" postgres -c 'select count(*) from public.dataset_versions')" 1
 # 기본 권한(ALTER DEFAULT PRIVILEGES)은 프로젝트 설정이라 대상 것을 따른다 — 그 줄만 빼고 비교
