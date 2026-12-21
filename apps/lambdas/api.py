@@ -11,7 +11,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
                             고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
   GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model·error(§5 주 오류, 원문 아님)
   GET  /jobs/{id}/result    lavcca.result/v1(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
-                            ok·partial·failed 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.6 미만 409 LEGACY_RESULT,
+                            ok·partial·failed·retry_later(고객에겐 최종 실패) 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.9 미만 409 LEGACY_RESULT,
                             계약 규칙이 없는 엔진 출력(미검증 버전·화면 히트·손상된 형식 등)은 500 INTERNAL(로그에 사유)
   GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
@@ -236,14 +236,14 @@ def create_job(user, body):
     args = {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key, "p_input_name": name,
             "p_include_copyright": copyright_flag, "p_daily_limit": limit}
     fn = "lavcca_create_job"
-    # S-6(PM 2026-12-21): 시스템 귀책으로 끝난 작업은 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
+    # S-6(PM 2026-12-21): 서버 기록으로 확인되는 시스템 귀책 실패만 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
     exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
     if exempt and not (len(exempt) <= 2 and exempt.isascii() and exempt.isdigit() and 1 <= int(exempt) <= 10):
         print(f"DAILY_FAULT_EXEMPT_MAX 는 1~10: {exempt[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
         exempt = ""
     if exempt:
         fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
-                                                p_customer_fault=list(customer_result.CUSTOMER_FAULT_PREFIXES))
+                                                p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES))
     created = supabase().rpc(fn, args)
     if created is False:
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
@@ -513,6 +513,8 @@ def job_status(user, job_id):
     if st not in DISPLAY_STATUS:   # 계약 밖 상태 — 추정해 보이지 않는다
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
     error, model, display = customer_result.job_error(st, job.get("error")), None, DISPLAY_STATUS[st]
+    if st == "retry_later":   # M2(PM 2026-12-21 4차): 고객 작업은 다시 돌지 않는다 — 최종 실패. /result 와 같은 뜻(DB 는 그대로)
+        st = "failed"
     if st in ("ok", "partial"):
         _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
         try:
@@ -547,7 +549,7 @@ def job_result(user, job_id):
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
     if st == "canceled":
         return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
-    if st == "failed":
+    if st in ("failed", "retry_later"):   # M2: retry_later 고객 작업 = 최종 실패(상태 조회와 같음)
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):
         return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={st})")
@@ -556,7 +558,7 @@ def job_result(user, job_id):
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:
         return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
-                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다. 작업 기록과 결과는 보존되어 있습니다.")   # 유료 재분석을 권하지 않는다(N-1)
+                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다. 작업 기록과 결과는 보존되어 있습니다.")   # 유료 재분석을 권하지 않는다(N-1). 보존 안내는 바로 위에서 작업 행과 결과 원본을 실제로 읽은 뒤에만 나간다(PM 4차)
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")

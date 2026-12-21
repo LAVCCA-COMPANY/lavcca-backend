@@ -46,7 +46,8 @@ def _call(status, case="ok_copyright_care", route="", error="RuntimeError: secre
 def test_job_object_shape_and_display_status(status, display):
     code, body = _call(status, "partial_b_failed" if status == "partial" else "ok_copyright_care")
     assert code == 200 and set(body) == JOB_KEYS
-    assert (body["status"], body["display_status"], body["source_id"]) == (status, display, None)
+    # M2(PM 2026-12-21 4차): 다시 돌지 않는 retry_later 고객 작업은 최종 실패로 보인다
+    assert (body["status"], body["display_status"], body["source_id"]) == ("failed" if status == "retry_later" else status, display, None)
     assert body["risk_model"] == ("risk-labels/v2.3.9" if status in ("ok", "partial") else None)
     if status == "canceled":
         code, body = _call(status, error=None)
@@ -99,7 +100,7 @@ def test_job_object_unverified_engine_version_is_not_done():
         r["risk_scoring"]["version"] = "risk-labels/v2.3.1"
     assert _call("ok", mutate=newer)[1]["display_status"] == "failed" and _call("ok", route="/result", mutate=newer)[0] == 500
     assert (_call("ok", mutate=older)[1]["display_status"], _call("ok", mutate=older)[1]["error"]) == ("done", None)
-    for v in ("risk-labels/v2.3.5", "risk-labels/v2.3.2"):   # N-1: v2.3.6 미만은 이전 결과 형식 — 완료 유지, 결과는 409(재분석을 권하지 않는다)
+    for v in ("risk-labels/v2.3.8", "risk-labels/v2.3.5", "risk-labels/v2.3.2"):   # v2.3.9 미만은 이전 결과 형식 — 완료 유지, 결과는 409(재분석을 권하지 않는다)
         def old(r, j, v=v):
             r["risk_scoring"]["version"] = v
         assert _call("ok", mutate=old)[1]["display_status"] == "done"
@@ -152,7 +153,16 @@ def test_result_failed_job():
     assert code == 200 and body["status"] == "failed" and body["error"]["code"] == "VIDEO_UNREADABLE" and body["items"] == []
 
 
-@pytest.mark.parametrize("status", ["uploading", "queued", "running", "retry_later"])
+def test_retry_later_is_a_final_failure_in_both_status_and_result():
+    """M2(PM 2026-12-21 4차): 상태 조회와 결과 조회가 같은 뜻 — 실패, 재요청 권장 없음. DB 상태는 바꾸지 않는다."""
+    for err, want in (("Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT"), ("태스크 중지 요청(SIGTERM)", "INTERRUPTED")):
+        (c1, job), (c2, res) = _call("retry_later", error=err), _call("retry_later", route="/result", error=err)
+        assert (c1, c2) == (200, 200) and job["status"] == res["status"] == "failed" and job["display_status"] == "failed"
+        assert job["error"] == res["error"] and (job["error"]["code"], job["error"]["retryable"]) == (want, False)
+        assert res["items"] == [] and res["axes"] is None
+
+
+@pytest.mark.parametrize("status", ["uploading", "queued", "running"])
 def test_result_not_ready(status):
     code, body = _call(status, route="/result")
     assert code == 409 and body["code"] == "RESULT_NOT_READY"

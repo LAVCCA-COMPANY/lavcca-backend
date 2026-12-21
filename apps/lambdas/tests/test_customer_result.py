@@ -182,7 +182,7 @@ def test_example_6_6_copyright_failed_and_undetermined():
 def test_copyright_failure_only_is_primary():
     rep, jr = _engine(cr_ok=False)
     out = cr.build(_job("j1", "partial"), rep, jr)
-    assert out["error"]["code"] == "COPYRIGHT_FAILED" and out["error"]["retryable"] is True and out["error_details"] == []
+    assert out["error"]["code"] == "COPYRIGHT_FAILED" and out["error"]["retryable"] is False and out["error_details"] == []   # PM 4차: 유료 재요청을 권하지 않는다
 
 
 # ── §4 편집 제안 ───────────────────────────────────────────────────────────
@@ -482,8 +482,20 @@ def test_s11_limit_code_does_not_cover_an_independent_failure(error, code):
     assert (out["code"], out["retryable"]) == (code, False)
 
 
-def test_customer_fault_prefixes_for_the_daily_limit_come_from_the_error_table():
-    assert set(cr.CUSTOMER_FAULT_PREFIXES) == {"NoSpeechError", "NoAudioError", "VIDEO_TOO_LONG", "VIDEO_UNREADABLE"}
+def test_only_server_recorded_system_faults_are_exempt_from_the_daily_limit():
+    """S-6(PM 2026-12-21 4차): 면제 목록 = 서버가 적는 서버 쪽 원인뿐. 고객 귀책·원인 불명·실행 중 한도 도달·응답 불명확은 없다."""
+    for p in cr.SYSTEM_FAULT_PREFIXES:
+        assert p and cr.job_error("failed", p + ": x")["fault"] == "system"
+        assert cr.job_error("failed", p + ": x")["code"] not in ("ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED") or p == "BUDGET_"
+    not_exempt = ("NoSpeechError: x", "NoAudioError: x", "VIDEO_TOO_LONG: x", "VIDEO_UNREADABLE: x", "LLM_BUDGET_EXCEEDED: x",
+                  "LLM_RESULT_UNKNOWN: x", "RuntimeError: x", "KeyError: 'a'", "TransientAPIError: Gemini 429", "")
+    assert not [e for e in not_exempt if e.startswith(cr.SYSTEM_FAULT_PREFIXES)]
+    # 워커·dispatcher 가 실제로 적는 문구
+    for e in ("리포트 3종 중 누락 있음(위 로그 참조)", "S3 업로드 실패: ClientError: x", "판정 누락: A축", "BUDGET_HOLD: 예산 확인에서 실행 거부",
+              "HALTED: 예산 확인에서 실행 거부", "워커 시작 실패: ClientError", "대기열에서 처리되지 않음(시간 초과)", "대기열 지연 한도 초과",
+              "실행 시간 초과(태스크 없음)", "디스패치 중단 2회(태스크 없음)", "제한 시간 900초 초과", "태스크 중지 요청(SIGTERM)",
+              "Gemini 일시 장애로 판정 누락: B"):
+        assert e.startswith(cr.SYSTEM_FAULT_PREFIXES)
 
 
 def test_r1_limit_reached_items_have_no_grade():
@@ -492,7 +504,29 @@ def test_r1_limit_reached_items_have_no_grade():
     assert all((i["check_status"], i["check_reason"], i["level"]) == ("failed", "limit_reached", None) for i in lost)
     assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
     assert out["axes"]["B"]["level"] is None and out["axes"]["B"]["check_status"] == "incomplete"
-    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == ("CARE", "complete")   # 검사한 축은 그대로
+    # PM 4차: 소진 단계 기록이 없으면 영향 범위를 모른다 — 다른 축도 완전·SAFE 로 두지 않는다(확인된 위험 등급은 남긴다)
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == ("CARE", "incomplete")
+
+
+@pytest.mark.parametrize("prefix,key,reason", [("LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "budget_exceeded"),
+                                               ("LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed")])
+@pytest.mark.parametrize("stages,a_safe", [(["risk"], True), (["risk", "risk"], True), ([], False), (["risk", "genre"], False),
+                                           (["stage1"], False), (["transcribe", "risk"], False), (["other"], False),
+                                           (["refine"], False), (["risk", "refine"], False), ([None], False), ([["risk"]], False)])
+def test_safe_on_another_axis_needs_proof_that_the_unfinished_stage_cannot_reach_it(prefix, key, reason, stages, a_safe):
+    """PM 2026-12-21(4차): 미완료 단계가 축 평가에 영향을 줄 수 있으면 SAFE 를 내지 않는다. 항목 판정(risk) 단계에서만 멈췄고
+    그 사유가 항목에 붙어 있을 때만 다른 축의 SAFE 를 유지한다. 탐지된 위험 등급은 어느 경우에도 남는다."""
+    rep, jr = _engine(items={"B01": _item("NOT_CHECKED", reason, None), "B02": _item(level="ALERT")},
+                      hits=[_hit("B02L01", "B02", 60.0, "ALERT", 1.0, 2.0)])
+    rep["meta"][key] = [{"stage": s} for s in stages]
+    out = cr.build(dict(_job("j1", "partial"), error=prefix + ": x"), rep, jr)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == (("SAFE", "complete") if a_safe else (None, "incomplete"))
+    assert (out["axes"]["B"]["level"], out["axes"]["B"]["check_status"]) == ("ALERT", "incomplete")   # 위험 등급 보존
+    rep["meta"]["refine_failed_budget"] = 3   # 교정 기록이 있어도: 응답 불명확에는 교정·Tier2 의 영향 범위 기록이 없다
+    rep["meta"][key] = [{"stage": "risk"}, {"stage": "refine"}]
+    out = cr.build(dict(_job("j1", "partial"), error=prefix + ": x"), rep, jr)
+    assert (out["axes"]["A"]["level"] == "SAFE") is (prefix == "LLM_BUDGET_EXCEEDED")
 
 
 def test_r4_transcript_gaps_make_everything_but_copyright_undetermined():
@@ -599,11 +633,15 @@ def test_out_of_contract_input_is_conversion_error(mutate):
 
 
 @pytest.mark.parametrize("version", ["risk-labels/v2.3.1", "risk-labels/v2.2.9", "risk-labels/v2.3.2", "risk-labels/v2.3.5",
+                                     "risk-labels/v2.3.6", "risk-labels/v2.3.7", "risk-labels/v2.3.8",
                                      "risk-labels/v1.0.0", "risk-labels/v0.0.0"])
 def test_d6_legacy(version):
-    """PM 2026-12-21(N-1): 지원 범위 v2.3.6~v2.3.9. 그 미만은 이전 결과 형식 — reason(내부 판정 근거)이 고객에게 나가지 않는다."""
+    """PM 2026-12-21(4차): 지원 범위 v2.3.9 뿐. 그 미만은 이전 결과 형식 — reason(내부 판정 근거)이 고객에게 나가지 않는다."""
     rep, jr = _engine(version=version, hits=[_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)])
     rep["risk_scoring"]["hits"][0]["reason"] = "A01L01 정의 충족. S=0.8 P=0.6 CM2 적용"
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), rep, jr)
+    rep["risk_scoring"]["hits"] = []   # 히트가 없어도 하한 미만은 변환하지 않는다
     with pytest.raises(cr.LegacyResult):
         cr.build(_job("j1"), rep, jr)
 
@@ -620,7 +658,7 @@ def test_damaged_version_is_a_conversion_failure_not_a_legacy_result(version):
         cr.build(_job("j1"), rep, jr)
 
 
-@pytest.mark.parametrize("version", ["risk-labels/v2.3.6", "risk-labels/v2.3.7", "risk-labels/v2.3.8", "risk-labels/v2.3.9"])
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.9"])
 def test_supported_engine_range(version):
     rep, jr = _engine(version=version)
     assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == version
@@ -656,8 +694,7 @@ def test_pre_risk_label_report_is_legacy():
 
 
 def test_d6_numeric_compare_and_missing_scoring():
-    rep, jr = _engine(version="risk-labels/v2.3.8")
-    assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == "risk-labels/v2.3.8"
+    assert cr.MIN_VERSION == cr.MAX_VERSION == (2, 3, 9)
     for newer in ("risk-labels/v2.3.10", "risk-labels/v2.4.0", "risk-labels/v9.0.0"):   # 문자열 비교면 "2.3.10" < "2.3.8"
         rep, jr = _engine(version=newer)
         with pytest.raises(cr.ConversionError):   # 검증 안 된 새 엔진은 새 신호를 놓칠 수 있다(리뷰 I1)
@@ -685,9 +722,9 @@ def test_only_finished_jobs_convert():
     # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다
     ("failed", "워커 시작 실패", "ANALYSIS_FAILED", False, "system"),
     ("failed", None, "ANALYSIS_FAILED", False, "system"),
-    ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", True, "system"),
-    ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", True, "system"),
-    ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", True, "system"),
+    ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", False, "system"),
+    ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", False, "system"),
+    ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", False, "system"),
     # R3(PM 2026-12-21): 원인별 코드. 모두 재요청을 권하지 않는다
     ("failed", "NoSpeechError: 발화 없음", "NO_SPEECH", False, "customer"),
     ("failed", "NoAudioError: 오디오 트랙 없음", "NO_AUDIO", False, "customer"),
@@ -714,7 +751,7 @@ def test_error_tables_cover_contract_codes():
                 "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED",
                 "NO_AUDIO", "NO_SPEECH", "ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED", "REFERENCE_INCOMPLETE"}   # r3.4 12 + r3.5 후보 5
     assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # 계약 §5 밖 코드를 고객에게 내지 않는다
-    retryable = {"REPORT_MISSING", "UPLOAD_FAILED", "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "COPYRIGHT_FAILED"}
+    retryable = {"REPORT_MISSING", "UPLOAD_FAILED", "QUEUE_TIMEOUT", "INTERNAL"}   # PM 4차: retry_later 두 코드·COPYRIGHT_FAILED 는 권하지 않는다
     assert {c for c in contract if cr.ERROR_POLICY[c][0]} == retryable
     banned = ("예산", "Gemini", "LLM", "Proxy", "BUDGET", "$", "토큰")   # PD-04: 내부 코드·비용·공급자 미노출
     assert not [m for m in cr.MESSAGES.values() if any(b in m for b in banned)]
@@ -732,5 +769,6 @@ def test_retry_later_wording_matches_no_auto_requeue():
     """M2(PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다리라는 문구는 끝나지 않는 대기가 된다."""
     for err in ("대기열 지연 한도 초과", "TransientAPIError: Gemini 429", "태스크 중지(SIGTERM)", None):
         e = cr.job_error("retry_later", err)
-        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (True, "system")
-        assert "다시 요청해" in e["message"] and "상태를 다시 확인" not in e["message"]
+        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (False, "system")
+        # PM 4차: 최종 실패 — 기다리라고도, 다시 요청하라고도 하지 않는다
+        assert "다시 요청" not in e["message"] and "잠시 후" not in e["message"] and "상태를 다시 확인" not in e["message"]

@@ -49,9 +49,9 @@ def test_v239_converts_like_v238_and_leaks_no_score_note(name):
     marked = copy.deepcopy(V238)   # v2.3.8 회귀 비교용: 같은 입력에 score_note 칸만 더한 것(원본은 아래 시험대로 변환하지 않는다)
     for h in marked["cases"][name]["report"]["risk_scoring"]["hits"]:
         h["score_note"] = None
+    marked["cases"][name]["report"]["risk_scoring"]["version"] = "risk-labels/v2.3.9"   # 하한 v2.3.9 — 번호도 올려야 변환된다
     new, old = _build(V239, name), _build(marked, name)
     assert new["engine"]["risk_model"] == "risk-labels/v2.3.9"
-    new["engine"]["risk_model"] = old["engine"]["risk_model"]
     assert new == old   # 상태·오류·축·항목·히트가 v2.3.8 과 같다
     text = json.dumps(new, ensure_ascii=False)
     assert "score_note" not in text and "내부 판정 근거" not in text
@@ -59,9 +59,6 @@ def test_v239_converts_like_v238_and_leaks_no_score_note(name):
 
 @pytest.mark.parametrize("name", sorted(V238["cases"]))
 def test_real_v238_output_with_hits_is_a_legacy_result(name):
-    """엔진 main v2.3.8(ae0711e)의 hits[].reason 은 내부 판정 근거다 — 히트가 있는 결과는 고객에게 변환하지 않는다. 히트가 없으면 변환."""
-    if V238["cases"][name]["report"]["risk_scoring"]["hits"]:
-        with pytest.raises(cr.LegacyResult):
-            _build(V238, name)
-    else:
-        assert _build(V238, name)["engine"]["risk_model"] == "risk-labels/v2.3.8"
+    """PM 2026-12-21(4차): 지원 하한 v2.3.9 — v2.3.8 결과는 히트가 있든 없든 이전 결과 형식이다."""
+    with pytest.raises(cr.LegacyResult):
+        _build(V238, name)

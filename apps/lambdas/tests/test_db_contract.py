@@ -37,14 +37,14 @@ def test_create_job_counts_and_inserts_in_one_db_call(env, monkeypatch):
 
 
 def test_fault_exempt_switch_calls_the_new_function(env, monkeypatch):
-    """S-6(PM 2026-12-21): 스위치가 있을 때만 0019 함수를 부른다. 고객 귀책 목록은 서버가 만든다(요청으로 못 바꾼다)."""
+    """S-6(PM 2026-12-21): 스위치가 있을 때만 0019 함수를 부른다. 서버 귀책 목록은 서버가 만든다(요청으로 못 바꾼다)."""
     monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
     calls, sb = [], FakeSupa()
     monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or True)
     assert _create(sb)["statusCode"] == 201
     fn, args = calls[0]
     assert fn == "lavcca_create_job_v2" and args["p_exempt_max"] == 3 and args["p_daily_limit"] == 5
-    assert set(args["p_customer_fault"]) == {"NoSpeechError", "NoAudioError", "VIDEO_TOO_LONG", "VIDEO_UNREADABLE"}
+    assert args["p_system_fault"] == list(api.customer_result.SYSTEM_FAULT_PREFIXES) and "p_customer_fault" not in args
 
 
 @pytest.mark.parametrize("bad", ["abc", "3.0", " ", "true", "-1", "0", "11", "9" * 20, "٣", "0011", "00199999", "010"])

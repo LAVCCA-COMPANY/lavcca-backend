@@ -16,9 +16,9 @@ from decimal import ROUND_HALF_UP, Decimal
 
 SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
-MIN_VERSION = (2, 3, 6)   # PM 2026-12-21(N-1). 번호만으로는 부족하다 — 아래 REASON_SPLIT_VERSION
+MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 상한 = v2.3.9
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
-# 내부 판정 근거(S·P·계수)다. 버전 번호와 무관하게 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
+# 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
 MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
@@ -62,8 +62,9 @@ _TEXT_INDEX = {"DANGER": 0, "ALERT": 1, "CARE": 2}
 ERROR_POLICY = {
     "VIDEO_TOO_LONG": (False, "customer"), "VIDEO_UNREADABLE": (False, "customer"), "TIMEOUT": (False, "system"),
     "ANALYSIS_FAILED": (False, "system"), "REPORT_MISSING": (True, "system"), "UPLOAD_FAILED": (True, "system"),
-    "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (True, "system"),
-    "INTERRUPTED": (True, "system"), "ANALYSIS_INCOMPLETE": (False, "system"), "COPYRIGHT_FAILED": (True, "system"),
+    "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (False, "system"),
+    "INTERRUPTED": (False, "system"), "ANALYSIS_INCOMPLETE": (False, "system"),
+    "COPYRIGHT_FAILED": (False, "system"),   # PM 2026-12-21(4차): 부분 분석은 한도를 쓴다 — 유료 재요청을 권하지 않는다
     # r3.5 후보(PM 2026-12-21 R2·R3). 모두 재요청을 권하지 않는다
     "NO_AUDIO": (False, "customer"), "NO_SPEECH": (False, "customer"), "ANALYSIS_LIMIT_REACHED": (False, "system"),
     "RESULT_UNCONFIRMED": (False, "system"), "REFERENCE_INCOMPLETE": (False, "system"),
@@ -78,9 +79,9 @@ MESSAGES = {   # r3.5 후보본 §D 문구 안(PM 승인 전 — WORDING_APPROVE
     "UPLOAD_FAILED": "결과를 저장하지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다. 잠시 후 다시 요청해 주세요.",
     "INTERNAL": "분석 중 오류가 발생했습니다. 잠시 후 다시 요청해 주세요.",
-    # retry_later(M2, PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다려도 다시 돌지 않으므로 재요청을 안내한다
-    "UPSTREAM_TRANSIENT": "일시적인 문제로 분석하지 못했습니다. 잠시 후 다시 요청해 주세요.",
-    "INTERRUPTED": "분석이 중단되었습니다. 잠시 후 다시 요청해 주세요.",
+    # retry_later(M2, PM 2026-12-21 4차): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 최종 실패로 안내하고 재요청을 권하지 않는다
+    "UPSTREAM_TRANSIENT": "일시적인 문제로 분석을 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",
+    "INTERRUPTED": "분석이 중단되어 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",
     "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
     "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
     "NO_AUDIO": "영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
@@ -102,8 +103,12 @@ GRADES_KEPT_MSG = "일부 분석 과정이 완료되지 않았습니다. 확인�
 # S-11(PM 2026-12-21): 한도 도달과 별개인 영구 실패(워커 quality_issues 문구)가 함께 적힌 failed 는 한도 도달로 덮어쓰지 않는다
 INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 
-# S-6(PM 2026-12-21): 일일 한도 면제에서 빼는 고객 귀책 실패의 jobs.error 앞머리 — 위 표에서만 만든다
-CUSTOMER_FAULT_PREFIXES = tuple(p for p, c in FAILURE_CODE if ERROR_POLICY[c][1] == "customer")
+# S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
+# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)은
+# 서버 귀책을 가르는 기록이 없어 넣지 않는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
+SYSTEM_FAULT_PREFIXES = ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
+                         "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
+                         "태스크 중지 요청", "Gemini 일시 장애")
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -335,22 +340,25 @@ def _genre(scoring):
     return {"code": g["code"], "name": g["name"]}
 
 
-def _budget_stages_harmless(report) -> bool:
-    """예산 소진 기록(meta.llm_budget_exceeded)이 있고, 모든 단계가 교정(refine)·Tier2 이며, 단계마다 그 단계의 자체 기록
-    (meta.refine_failed_budget > 0 / two_tier 의 hold_reason=budget_exceeded)이 있을 때만 True. 하나라도 어긋나면 False."""
+def _proven_stages(report, key, risk_marked, own_records=True):
+    """미완료 단계 기록(meta[key] = [{stage, …}])의 단계 집합. 영향 범위를 아는 단계(교정 refine·Tier2·항목 판정 risk)뿐이고
+    단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded,
+    risk: 그 사유가 붙은 항목(risk_marked). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름)."""
     meta = report.get("meta")
-    events = meta.get("llm_budget_exceeded") if isinstance(meta, dict) else None
+    events = meta.get(key) if isinstance(meta, dict) else None
     if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
-        return False
-    stages = {e.get("stage") for e in events}
-    if not stages <= {"refine", "tier2"}:
-        return False
+        return None
+    stages = [e.get("stage") for e in events]
+    if not all(isinstance(x, str) for x in stages) or not set(stages) <= {"refine", "tier2", "risk"}:
+        return None
+    stages = set(stages)
     n = meta.get("refine_failed_budget")
     two_tier = report.get("two_tier")
     held = (two_tier.get("adjudicated") if isinstance(two_tier, dict) else None) or []
-    proof = {"refine": type(n) is int and n > 0,
-             "tier2": isinstance(held, list) and any(isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" for a in held)}
-    return all(proof[s] for s in stages)
+    proof = {"refine": own_records and type(n) is int and n > 0, "risk": risk_marked,
+             "tier2": own_records and isinstance(held, list)
+             and any(isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" for a in held)}
+    return stages if all(proof[s] for s in stages) else None
 
 
 def build(job: dict, report: dict, job_result: dict) -> dict:
@@ -408,10 +416,15 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
     # PM 2026-12-21: 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다 → 등급·항목 보존, 상태는 partial.
     # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
-    budget_only = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why
-                   and scoring["evaluation_status"] == "ok" and _budget_stages_harmless(report))
-    hidden = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why and not budget_only) \
-        or (err.startswith("LLM_RESULT_UNKNOWN") and "evaluation_failed" not in why)
+    # PM 2026-12-21(4차): 미완료 단계가 축 평가에 영향을 줄 수 있으면 SAFE 를 내지 않는다. 영향 범위는 명시 기록으로만 정한다 —
+    # 항목 판정(risk) 단계는 사유가 붙은 항목까지만, 그 밖의 단계(전사·장르·stage1·other)나 기록 없음은 전 축에 영향(hidden)
+    budget, unknown = err.startswith("LLM_BUDGET_EXCEEDED"), err.startswith("LLM_RESULT_UNKNOWN")
+    stages = (_proven_stages(report, "llm_budget_exceeded", "limit_reached" in why) if budget else
+              _proven_stages(report, "llm_result_unknown", "evaluation_failed" in why, own_records=False) if unknown else None)
+    marked = ("limit_reached" if budget else "evaluation_failed") in why
+    scoped = stages is not None and ("risk" in stages) == marked   # 단계 기록과 항목 사유가 서로 맞음
+    budget_only = budget and scoped and not marked and scoring["evaluation_status"] == "ok"
+    hidden = (budget or unknown) and not budget_only and not (scoped and marked)
     unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only))
 
     reasons = {}
