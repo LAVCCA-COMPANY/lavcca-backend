@@ -454,11 +454,20 @@ def test_jobmsg_genre_optional_and_checked():
             jobmsg.parse(body, "uploads/")
 
 
-def test_submit_job_with_genre(env):
+def test_submit_job_with_genre(env, monkeypatch):
+    monkeypatch.setenv("PUBLIC_GENRE_ENABLED", "true")
     sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
     api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
     assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "G08"}))["statusCode"] == 202
     assert sqs.sent[0][0]["genre"] == "G08" and sb.jobs["j1"]["risk_genre"] == "G08"   # 재투입용으로 행에도
+
+
+def test_submit_public_genre_off_by_default(env):
+    """공용 장르 스위치 꺼짐(기본): 고른 장르는 버리고 엔진 기본값으로 — 행·메시지에 장르 없음(옛 공용 워커 호환)."""
+    sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
+    api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
+    assert api.handler(_ev("POST", "/jobs/j1/submit", {"genre": "G08"}))["statusCode"] == 202
+    assert "genre" not in sqs.sent[0][0] and sb.jobs["j1"]["risk_genre"] is None
 
 
 def test_submit_job_rejects_bad_genre(env):
@@ -478,7 +487,8 @@ def test_dispatch_passes_genre_to_worker(env):
     assert "--genre" not in dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x")
 
 
-def test_submit_job_with_ai_genre_choice(env):
+def test_submit_job_with_ai_genre_choice(env, monkeypatch):
+    monkeypatch.setenv("PUBLIC_GENRE_ENABLED", "true")
     """사용자가 'AI 자동 선택'을 고르면 auto 가 그대로 워커까지 — env 기본값이 바뀌어도 AI 분류로 돈다."""
     sb, sqs = FakeSupa(jobs={"j1": _job()}), FakeSQS()
     api._clients = {"supa": sb, "s3": FakeS3({"uploads/j1/a.mp4": 123}), "sqs": sqs}
@@ -492,7 +502,8 @@ def _genre_writes(sb):
     return [f for _, _, f in sb.updates if "risk_genre" in f]
 
 
-def test_concurrent_submits_with_different_genres_row_equals_message(env):
+def test_concurrent_submits_with_different_genres_row_equals_message(env, monkeypatch):
+    monkeypatch.setenv("PUBLIC_GENRE_ENABLED", "true")
     """A·B 가 같은 작업을 다른 장르로 동시에 제출: 둘 다 uploading 을 본 뒤 A 가 예약에서 이긴다.
     행의 장르 = 보낸 메시지의 장르 = 이긴 A 의 값, 진 B 는 행을 바꾸지 않는다.
     (예약 전에 장르를 쓰던 처음 패치는 여기서 행 G02 · 메시지 G01 로 갈라졌다.)"""

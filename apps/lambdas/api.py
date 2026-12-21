@@ -259,6 +259,11 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
     genre = body.get("genre")
     if genre is not None and not (isinstance(genre, str) and jobmsg.GENRE_RE.match(genre)):
         return _err(400, "INVALID_GENRE", "genre 는 auto 또는 G01~G20")
+    # 환경별 장르 스위치: 공용 워커가 --genre 를 알기 전엔 공용(QUEUE_URL)은 PUBLIC_GENRE_ENABLED="true" 일 때만 장르를 쓴다.
+    # 꺼져 있으면 값만 버린다(엔진 기본값으로 분석, 행·메시지에 장르 없음). Sandbox 는 늘 켬
+    if genre is not None and queue_env == "QUEUE_URL" and os.getenv("PUBLIC_GENRE_ENABLED") != "true":
+        print(f"공용 장르 꺼짐 — 무시: {job_id}")
+        genre = None
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
