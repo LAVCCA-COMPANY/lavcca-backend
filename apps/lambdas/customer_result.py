@@ -18,7 +18,7 @@ SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 2)   # D6
 MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
-VERSION_RE = re.compile(r"risk-labels/v(\d+)\.(\d+)\.(\d+)\Z")
+VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
 
 ITEMS = {   # 계약 §3-2 항목 15개(코드 → 축·이름). 순서 = 출력 순서
@@ -216,19 +216,25 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
     return "checked", None
 
 
-_SHEET_REF = r"\[(\d+)\]\s*(?:번\s*)?(?:칸(?:에서는|에서|에는|에|의|은|는)?)?"
-SHEET_REF_RE = re.compile(rf"\s*{_SHEET_REF}(?:\s*[~\-–]\s*{_SHEET_REF})?[\s:：,]*")
+SHEET_REF_RE = re.compile(r"\[([0-9]+)\](?:\s*[~\-–]\s*\[([0-9]+)\])?(?:\s*(?:번\s*)?칸(?:에서는|에서|에는|에|의)?)?[:：]?(?:\s+|\Z)")
+_NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
+_PARTICLES = ("번", "는", "은", "이", "가", "을", "를", "의", "에", "에서", "와", "과", "도", "로", "으로", "라고", "이라고")
 
 
-def screen_quote(text: str, first: int, last: int) -> tuple:
+def screen_quote(text, first, last) -> tuple:
     """구버전 호환용(PM 2026-12-21: 우선안은 엔진이 번호를 근거 문장에 쓰지 않고 frame_idx 로만 넘기는 것). 변환기에 연결하지 않는다.
-    화면 히트 근거의 **맨 앞**에 붙은 번호 표기가 그 히트 자신의 프레임 범위(first~last)와 맞을 때만 그 표기를 뗀다 → (문장, 검토 필요).
-    문장 안의 번호는 화면에 실제로 있는 글자일 수 있어 지우지 않는다 — 번호가 하나라도 남으면 문장을 그대로 두고 검토 필요(True)."""
-    text = (text or "").strip()
+    → (문장, 검토 필요). 문장 **맨 앞**의 번호 표기 하나가 그 히트 자신의 프레임 범위(first~last)와 맞고, 떼고 난 문장에
+    번호 표기가 없고 뜻이 달라질 여지가 없을 때만 뗀다. 그 밖에는 원문을 한 글자도 바꾸지 않고 검토 필요(True) —
+    문장 안의 번호는 화면에 실제로 있는 글자일 수 있다."""
+    text = text.strip() if isinstance(text, str) else ""
+    if not _NUM_MARK_RE.search(text):
+        return text, not text          # 번호 없음: 그대로. 빈 근거는 검토 필요
     m = SHEET_REF_RE.match(text)
     nums = [int(n) for n in m.groups() if n is not None] if m else []
-    out = text[m.end():].strip() if nums and all(first <= n <= last for n in nums) else text
-    return out, bool(re.search(r"\[\d+\]", out))
+    rest = text[m.end():] if m else ""
+    ok = (type(first) is int and type(last) is int and nums and all(first <= n <= last for n in nums)
+          and rest and not _NUM_MARK_RE.search(rest) and rest.split()[0] not in _PARTICLES and rest[0] not in "~-–")
+    return (rest, False) if ok else (text, True)
 
 
 def _hits(job_id, scoring) -> list:
@@ -331,7 +337,7 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     gaps = scoring.get("transcript_gaps", [])   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다
     flags = [a.get("transcript_gaps") for a in (scoring.get("axes") or {}).values() if isinstance(a, dict)]
     # 목록·축 표시의 형식이 다르거나 서로 어긋나면 추정하지 않는다
-    if not isinstance(gaps, list) or any(f not in (None, True, False) for f in flags) or any(f is True for f in flags) != bool(gaps):
+    if not isinstance(gaps, list) or any(f is not None and type(f) is not bool for f in flags) or any(f is True for f in flags) != bool(gaps):
         raise ConversionError("transcript_gaps 형식")
     eng = scoring.get("items")
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):

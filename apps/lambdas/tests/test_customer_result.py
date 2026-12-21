@@ -382,21 +382,51 @@ def test_transcript_gap_signal_must_be_well_formed(bad):
         cr.build(job, rep, jr)
 
 
-@pytest.mark.parametrize("text,first,last,want,left", [
-    ("[52] 화면 중앙에 흉기를 든 인물", 52, 52, "화면 중앙에 흉기를 든 인물", False),
-    ("[52]~[53] 칸에 자막 '죽여버린다'가 크게 표시됨", 52, 53, "자막 '죽여버린다'가 크게 표시됨", False),
-    ("[52]번 칸: 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출", False),
-    ("간판에 [52]라고 적힌 가게 앞에서 다툼", 7, 8, "간판에 [52]라고 적힌 가게 앞에서 다툼", True),      # 화면 글자 — 지우지 않는다
-    ("간판에 [52]라고 적힌 가게 앞에서 다툼", 52, 52, "간판에 [52]라고 적힌 가게 앞에서 다툼", True),    # 범위와 같아도 문장 안이면 그대로
-    ("[52] 간판에 [52]라고 적힌 가게", 52, 52, "간판에 [52]라고 적힌 가게", True),
-    ("[7] 칸의 인물이 [3] 칸과 같은 옷을 입고 위협", 7, 8, "인물이 [3] 칸과 같은 옷을 입고 위협", True),
-    ("[3] 화면 글자로 시작하는 문장", 7, 8, "[3] 화면 글자로 시작하는 문장", True),                       # 범위 밖 — 그대로, 검토 필요
-    ("흉기를 든 인물이 [8] 칸에서 카메라를 향함", 7, 8, "흉기를 든 인물이 [8] 칸에서 카메라를 향함", True),
-    ("번호 없는 근거 문장", 1, 2, "번호 없는 근거 문장", False),
+@pytest.mark.parametrize("text,first,last,want", [
+    ("[52] 화면 중앙에 흉기를 든 인물", 52, 52, "화면 중앙에 흉기를 든 인물"),
+    ("[52]~[53] 칸에 자막 '죽여버린다'가 크게 표시됨", 52, 53, "자막 '죽여버린다'가 크게 표시됨"),
+    ("[52]번 칸: 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출"),
+    ("[52] 칸막이 뒤에 사람", 50, 55, "칸막이 뒤에 사람"),
+    ("[52] 번호판이 보임", 50, 55, "번호판이 보임"),
+    ("번호 없는 근거 문장", 1, 2, "번호 없는 근거 문장"),
 ])
-def test_screen_quote_removes_only_internal_sheet_numbers(text, first, last, want, left):
-    """PM 3차: v2.4.0 화면 근거의 내부 시트 칸 번호만 처리 — 인용 내용과 뜻은 그대로."""
-    assert cr.screen_quote(text, first, last) == (want, left)
+def test_screen_quote_strips_only_a_leading_own_frame_number(text, first, last, want):
+    assert cr.screen_quote(text, first, last) == (want, False)
+
+
+@pytest.mark.parametrize("text,first,last", [
+    ("간판에 [52]라고 적힌 가게 앞에서 다툼", 7, 8), ("간판에 [52]라고 적힌 가게 앞에서 다툼", 52, 52),   # 문장 안 번호 = 화면 글자일 수 있다
+    ("[52] 간판에 [52]라고 적힌 가게", 52, 52), ("[52] 간판에 [53] 이라고 적힘", 50, 55), ("[52] [53] 흉기", 50, 55),
+    ("[52]~[53]~[54] 흉기", 50, 55), ("[7] 칸의 인물이 [3] 칸과 같은 옷을 입고 위협", 7, 8),
+    ("[3] 화면 글자로 시작하는 문장", 7, 8), ("[50]~[60] 범위 일부가 밖", 50, 55),
+    ("흉기를 든 인물이 [8] 칸에서 카메라를 향함", 7, 8),
+    ("[52] 번 버스가 지나감", 50, 55), ("[52]번 버스가 지나감", 50, 55), ("[52] 는 화면의 숫자", 50, 55), ("[52]라고 적힌 간판", 50, 55),
+    ("[52]", 50, 55), ("[52] 칸", 50, 55), ("［52］ 칸에 흉기", 50, 55), ("【52】 흉기", 50, 55), ("[５２] 흉기", 50, 55),
+    ("[52] 흉기", None, None), ("[52] 흉기", "50", "55"), ("[52] 흉기", True, 55),
+])
+def test_screen_quote_leaves_ambiguous_sentences_untouched_and_flags_them(text, first, last):
+    """PM 2026-12-21: 실제 화면의 번호와 내부 시트 번호를 임의로 같다고 보지 않는다 — 불명확하면 원문 그대로 + 검토 필요."""
+    assert cr.screen_quote(text, first, last) == (text, True)
+
+
+def test_screen_quote_empty_evidence_needs_review():
+    assert cr.screen_quote(None, 1, 2) == ("", True) and cr.screen_quote("  ", 1, 2) == ("", True)
+
+
+@pytest.mark.parametrize("flag", [1, 1.0, 0, "true", []])
+def test_transcript_gap_axis_flag_must_be_bool(flag):
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["axes"]["A"]["transcript_gaps"] = flag
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.٩", "risk-labels/v2.3.09", "risk-labels/v02.3.9", "risk-labels/v2.3.９"])
+def test_version_string_must_be_plain_ascii_numbers(version):
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["version"] = version
+    with pytest.raises(cr.LegacyResult):   # 형식이 다르면 D6 대로 미만 취급 — 그 문자열이 고객 결과로 나가지 않는다
+        cr.build(job, rep, jr)
 
 
 def test_frame_hits_are_still_rejected_until_the_contract_covers_them():
