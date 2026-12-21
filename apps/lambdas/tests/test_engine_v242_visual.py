@@ -1,0 +1,259 @@
+"""
+엔진 v2.4.2(ai PR #37 후보 49b56a9, 미병합) 화면 분석 합성 fixture 16종 — tests/fixtures/gen_engine_v242_visual_synthetic.py.
+(a) 지금 동작: 상한 v2.3.9 라 전부 ConversionError(고객 결과 없음).
+(b) PM 6차 E-1~E-5 수용 시험: strict xfail — 변환기 구현(엔진 #37 확정 SHA 뒤)이 들어오면 XPASS 로 깨져 정식 시험으로 돌린다.
+    E-6(화면 근거 = 화면 묘사임을 계약에 명시)은 계약 문서 항목이라 build 시험이 없다.
+"""
+import copy
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import customer_result as cr   # noqa: E402
+
+FX = Path(__file__).parent / "fixtures"
+V242 = json.loads((FX / "engine_v242_visual_synthetic.json").read_text(encoding="utf-8"))
+V239 = json.loads((FX / "engine_v239_synthetic.json").read_text(encoding="utf-8"))
+CASES = V242["cases"]
+PENDING = pytest.mark.xfail(strict=True, reason="엔진 #37 확정 SHA 뒤 변환기 구현 — PM 6차")
+# c11(화면 히트 score_note=None)은 변환 규칙 미정 — 공통 수용 시험에서 뺀다
+COMMON = sorted(k for k in CASES if not k.startswith("c11_"))
+VISUAL_FAILED = ("c04_", "c05_", "c06_", "c07_", "c08_no_frames")
+INTERNAL = {"score_note", "scan_scope", "evidence_id", "public_title", "visual_unchecked", "merged_from", "checked_labels",
+            "visual", "frame_idx", "frame_end_idx"}
+_QUOTED = re.compile(r"""'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』""")   # risk_labels._QUOTED 와 같다
+_NUM = re.compile(r"\[\s*\d+\s*\]")
+
+
+def _build(c, version=None):
+    c = copy.deepcopy(c)
+    if version:
+        c["report"]["risk_scoring"]["version"] = version
+    job = {"id": "e" * 32, "status": c["job"]["status"], "include_copyright": c["job_result"]["copyright_requested"],
+           "input_name": "a.mp4", "finished_at": "2026-12-21T10:00:00+09:00", "error": c["job"]["error"]}
+    return cr.build(job, c["report"], c["job_result"])
+
+
+def _keys(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield k
+            yield from _keys(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _keys(v)
+
+
+def _strings(o):
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for v in o.values():
+            yield from _strings(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _strings(v)
+
+
+def _affected(c):   # 화면 라벨이 판정 실패·프레임 준비 실패로 미검사가 된 항목
+    return sorted(i for i, v in c["report"]["risk_scoring"]["items"].items() if v.get("visual_unchecked"))
+
+
+def _frame_hits(out):
+    return [h for h in out["hits"] if any(o["location"] == "frame" for o in h["occurrences"])]
+
+
+# ── fixture 자체 ────────────────────────────────────────────────
+def test_fixture_is_from_pr37_and_covers_16_groups():
+    assert V242["version"] == "risk-labels/v2.4.2"
+    assert V242["engine_ref"] == "49b56a942ab077e9c3b362ccbc6bd49405a013f4"
+    assert sorted({c["group"] for c in CASES.values()}) == list(range(1, 17))
+    assert {k[4:] for k in CASES if k.startswith("c01_")} == set(V239["cases"])
+    vis = {k: (c["report"]["risk_scoring"].get("visual") or {}).get("status") for k, c in CASES.items()}
+    assert vis["c04_visual_failed_no_meta"] == vis["c07_visual_result_unknown"] == "failed"
+    assert vis["c05_visual_budget_exceeded"] == vis["c06_visual_and_b_budget_exceeded"] == "budget_exceeded"
+    assert (vis["c08_no_frames"], vis["c08_no_labels"], vis["c08_visual_off"]) == ("no_frames", "no_labels", None)
+    reasons = {k: {v["reason"] for v in (c["report"]["risk_scoring"]["items"][i]["visual_unchecked"] for i in _affected(c))}
+               for k, c in CASES.items()}
+    assert reasons["c04_visual_failed_no_meta"] == reasons["c07_visual_result_unknown"] == {"evaluation_failed"}
+    assert reasons["c05_visual_budget_exceeded"] == reasons["c06_visual_and_b_budget_exceeded"] == {"budget_exceeded"}
+    assert reasons["c08_no_frames"] == {"no_frames"}   # 23c735b
+    assert all(not reasons[k] for k in CASES if not k.startswith(VISUAL_FAILED))
+    assert CASES["c05_visual_budget_exceeded"]["job"]["status"] == "partial"
+    assert CASES["c07_visual_result_unknown"]["job"] == {"status": "ok", "error": None}
+
+
+def test_fixture_engine_already_strips_frame_refs_and_identity_guess():
+    hits = {k: [h for h in c["report"]["risk_scoring"]["hits"] if h.get("location") == "frame"] for k, c in CASES.items()}
+    (h10,) = hits["c10_frame_refs_stripped"]
+    assert "'[3] 번 출구'" in h10["evidence"] and not _NUM.search(_QUOTED.sub("", h10["evidence"] + h10["reason"]))
+    (h9,) = hits["c09_identity_guess"]
+    assert "identity_guess" in h9["flags"] and h9["manual_review"] and "홍길동" not in h9["evidence"] + h9["reason"]
+    assert hits["c11_visual_score_note_none"][0]["score_note"] is None
+    assert not [h for h in hits["c12_visual_hold_safe_uncounted"] if h["counted"] and h["level"] in cr.RISKY]
+
+
+# ── (a) 지금 동작 ──────────────────────────────────────────────
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_current_converter_refuses_v242(name):
+    assert cr.MAX_VERSION == (2, 3, 9)
+    with pytest.raises(cr.ConversionError):
+        _build(CASES[name])
+
+
+# ── E-1 지원 버전 = v2.3.9·v2.4.2 두 개만(연속 범위 아님) ─────────────────
+@pytest.mark.parametrize("version", ["risk-labels/v2.4.0", "risk-labels/v2.4.1", "risk-labels/v2.4.3", "risk-labels/v2.5.0"])
+@pytest.mark.parametrize("name", ["c02_visual_hits_with_subtitle", "c03_visual_ok_no_hit", "c01_ok_copyright_care"])
+def test_e1_other_versions_are_refused(name, version):
+    with pytest.raises(cr.ConversionError):
+        _build(CASES[name], version)
+
+
+@PENDING
+@pytest.mark.parametrize("name", sorted(k for k in CASES if k.startswith("c01_")))
+def test_e1_v242_regen_of_v239_cases_keeps_grades_and_hits(name):
+    """같은 입력 → 상태·오류·등급·히트가 v2.3.9 와 같다. check_status 는 v2.4.x 썸네일 미검사(일부 검사)로 달라질 수 있어 비교하지 않는다."""
+    new = _build(CASES[name])
+    old_c = V239["cases"][name[4:]]
+    old = _build({**old_c, "job": CASES[name]["job"]})
+    assert new["engine"]["risk_model"] == "risk-labels/v2.4.2"
+    for k in ("status", "hits", "copyright", "genre"):
+        assert new[k] == old[k], k
+    assert (new["error"] or {}).get("code") == (old["error"] or {}).get("code")
+    assert {a: v["level"] for a, v in new["axes"].items()} == {a: v["level"] for a, v in old["axes"].items()}
+    assert [i["level"] for i in new["items"]] == [i["level"] for i in old["items"]]
+
+
+# ── 공통: 내부 필드 없음, items 15개 ──────────────────────────────────
+@PENDING
+@pytest.mark.parametrize("name", COMMON)
+def test_common_converts_without_internal_fields(name):
+    out = _build(CASES[name])
+    assert out["status"] in ("ok", "partial") and len(out["items"]) == 15
+    keys = set(_keys(out))
+    assert not keys & INTERNAL
+    text = json.dumps(out, ensure_ascii=False)
+    assert "내부 판정 근거" not in text and "sheet" not in text.lower() and "시트" not in text
+
+
+# ── E-2 화면 히트 = location frame + 시간. 칸·시트 번호 없음 ─────────────────
+@PENDING
+@pytest.mark.parametrize("name", ["c02_visual_hits_with_subtitle", "c09_identity_guess", "c10_frame_refs_stripped",
+                                  "c16_no_meta_visual_ok"])
+def test_e2_frame_hits_are_location_frame_with_seconds(name):
+    out = _build(CASES[name])
+    eng = [h for h in CASES[name]["report"]["risk_scoring"]["hits"]
+           if h.get("location") == "frame" and h["counted"] and h["level"] in cr.RISKY]
+    occ = [o for h in _frame_hits(out) for o in h["occurrences"] if o["location"] == "frame"]
+    assert sorted((o["start_sec"], o["end_sec"]) for o in occ) == sorted((h["start_sec"], h["end_sec"]) for h in eng)
+    assert all(isinstance(o["start_sec"], (int, float)) and o["end_sec"] >= o["start_sec"] for o in occ)
+    for s in _strings(out):   # 인용부호 안은 화면 글자(예: '[3] 번 출구')라 남는다
+        assert not _NUM.search(_QUOTED.sub("", s)), s
+
+
+@PENDING
+def test_e2_frame_and_subtitle_hits_of_one_item():
+    out = _build(CASES["c02_visual_hits_with_subtitle"])
+    (fh,) = _frame_hits(out)
+    assert fh["item_code"] == "A06" and len(fh["occurrences"]) == 2   # 단일 프레임 + 프레임 범위
+    assert [o["start_sec"] == o["end_sec"] for o in fh["occurrences"]] == [True, False]
+    assert any(h["item_code"] == "A06" and h not in (fh,) for h in out["hits"])   # 같은 항목의 자막 히트
+    assert next(i for i in out["items"] if i["code"] == "A06")["hit_count"] == 2
+
+
+@PENDING
+def test_e2_quoted_screen_text_survives():
+    (fh,) = _frame_hits(_build(CASES["c10_frame_refs_stripped"]))
+    assert "'[3] 번 출구'" in fh["evidence"]["quote"]
+
+
+# ── E-3 화면 판정 실패 ≠ 미지원 매체 ─────────────────────────────────────
+@PENDING
+@pytest.mark.parametrize("name", sorted(k for k in CASES if k.startswith(VISUAL_FAILED)))
+def test_e3_visual_failure_is_not_media_not_supported(name):
+    out = _build(CASES[name])
+    items = {i["code"]: i for i in out["items"]}
+    affected = _affected(CASES[name])
+    assert affected
+    for code in affected:   # 새 사유 값 이름은 엔진 출력 대조 뒤 정한다 — 값은 단정하지 않는다
+        assert items[code]["check_reason"] != "media_not_supported", code
+
+
+# ── E-4 영향 항목 SAFE 금지, 영향 범위 모르면 보수 정책 ───────────────────────
+@PENDING
+@pytest.mark.parametrize("name", sorted(k for k in CASES if k.startswith(VISUAL_FAILED)))
+def test_e4_affected_items_are_not_safe(name):
+    out = _build(CASES[name])
+    items = {i["code"]: i for i in out["items"]}
+    assert all(items[c]["level"] != "SAFE" for c in _affected(CASES[name]))
+
+
+@PENDING
+@pytest.mark.parametrize("name", sorted(k for k in CASES if k.startswith(VISUAL_FAILED)))
+def test_e4_unknown_scope_shows_no_safe(name):
+    """화면 판정이 실패했다는 기록(visual.status)은 있는데 어느 항목이 영향받았는지(visual_unchecked)가 없으면 SAFE 를 내지 않는다.
+    B03 은 저작권 탐지기 결과라 그대로(기존 보수 정책과 같다)."""
+    c = copy.deepcopy(CASES[name])
+    for v in c["report"]["risk_scoring"]["items"].values():
+        v.pop("visual_unchecked", None)
+    out = _build(c)
+    assert out["status"] == "partial"
+    assert all(i["level"] != "SAFE" for i in out["items"] if i["code"] != "B03")
+    assert all(a["level"] != "SAFE" for a in out["axes"].values())
+
+
+# ── E-5 화면 히트 제안 문구 ────────────────────────────────────────
+@PENDING
+@pytest.mark.parametrize("name", ["c02_visual_hits_with_subtitle", "c09_identity_guess", "c10_frame_refs_stripped",
+                                  "c16_no_meta_visual_ok"])
+def test_e5_frame_hit_suggestion_does_not_say_speech(name):
+    fhs = _frame_hits(_build(CASES[name]))
+    assert fhs
+    assert all("발언" not in h["suggestion"]["text"] for h in fhs)
+
+
+# ── 사례별 기대 성질 ───────────────────────────────────────────────
+@PENDING
+def test_identity_guess_needs_review():
+    (fh,) = _frame_hits(_build(CASES["c09_identity_guess"]))
+    assert fh["needs_review"] is True and fh["suggestion"]["text"].startswith("사람 확인 후 ")
+
+
+@PENDING
+def test_hold_safe_uncounted_frame_hits_are_not_customer_hits():
+    assert not _frame_hits(_build(CASES["c12_visual_hold_safe_uncounted"]))
+
+
+@PENDING
+def test_visual_ok_no_hit_and_visual_off_have_no_frame_hits():
+    for name in ("c03_visual_ok_no_hit", "c08_no_labels", "c08_visual_off"):
+        out = _build(CASES[name])
+        assert not _frame_hits(out) and out["status"] == "ok", name
+
+
+@PENDING
+def test_merged_subtitle_hit_keeps_both_occurrences_hidden_merge():
+    """merged_from 은 내보내지 않는다(공통 시험). 합친 구간은 엔진이 start~end 로 넓혀 둔 한 장면(occurrence 1개)."""
+    out = _build(CASES["c14_merged_subtitle_hit"])
+    (h,) = out["hits"]
+    assert h["occurrences"] == [{"start_sec": 40.0, "end_sec": 54.0, "location": None}]
+
+
+@PENDING
+def test_fallback_transcript_gaps_are_partial_without_safe():
+    out = _build(CASES["c15_fallback_transcript_gaps"])
+    assert out["status"] == "partial"
+    assert all(i["level"] != "SAFE" for i in out["items"] if i["code"] != "B03")
+
+
+@PENDING
+def test_thumbnail_title_hit_item_is_partially_checked():
+    out = _build(CASES["c13_thumbnail_title_hit"])
+    a01 = next(i for i in out["items"] if i["code"] == "A01")
+    assert a01["check_status"] == "partially_checked" and a01["hit_count"] == 1
+    assert next(h for h in out["hits"] if h["item_code"] == "A01")["occurrences"][0]["location"] == "title"
