@@ -105,7 +105,7 @@ def test_job_object_unverified_engine_version_is_not_done():
             r["risk_scoring"]["version"] = v
         assert _call("ok", mutate=old)[1]["display_status"] == "done"
         code, body = _call("ok", route="/result", mutate=old)
-        assert (code, body["code"]) == (409, "LEGACY_RESULT") and "다시 분석" not in body["error"] and "보존" in body["error"]
+        assert (code, body["code"]) == (409, "LEGACY_RESULT") and "다시 분석" not in body["error"] and "보존" not in body["error"]   # L-6(PM 6차)
     for v in ("risk-labels/v2.3", None, "risk-labels/v2.3.8-rc1"):   # N-3: 손상된 결과는 구버전 완료가 아니라 변환 실패
         def bad(r, j, v=v):
             r["risk_scoring"]["version"] = v
@@ -165,7 +165,7 @@ def test_retry_later_is_a_final_failure_in_both_status_and_result():
 @pytest.mark.parametrize("status", ["uploading", "queued", "running"])
 def test_result_not_ready(status):
     code, body = _call(status, route="/result")
-    assert code == 409 and body["code"] == "RESULT_NOT_READY"
+    assert code == 409 and body["code"] == "RESULT_NOT_READY" and status not in body["error"] and "status" not in body["error"]   # PD-04 22번
 
 
 def test_result_legacy():
@@ -217,3 +217,11 @@ def test_job_object_reads_only_customer_columns():
     assert api.CUSTOMER_FILES == () and "_internal/report.json" in api.INTERNAL_FILES
     assert set(api.DISPLAY_STATUS) == {"uploading", "queued", "running", "ok", "partial", "failed", "retry_later", "canceled"}
     assert cr.SCHEMA == "lavcca.result/v1"
+
+
+@pytest.mark.parametrize("status, msg", [("running", "아직 결과가 준비되지 않았습니다."), ("failed", "결과 파일이 없습니다."),
+                                         ("retry_later", "결과 파일이 없습니다.")])
+def test_files_not_ready_wording_hides_internal_state(status, msg):
+    """PD-04 22번(PM 6차): 고객 문구에 내부 작업 상태값(retry_later 등)을 넣지 않는다. 실패한 작업에 "아직"이라고 하지 않는다."""
+    code, body = _call(status, route="/files")
+    assert (code, body) == (409, {"code": "RESULT_NOT_READY", "error": msg})

@@ -227,7 +227,8 @@ def _upload_created(job_id, key, name):
 def _unconvertible_recent(user_id) -> list:
     """S-6(PM 2026-12-21 5차): 끝났지만 고객 결과로 변환할 수 없는 작업(고객에겐 실패로 보인다)의 id — 한도 면제 후보.
     DB 상태를 바꾸지 않으려고 만들 때마다 다시 판정한다. 본인·오늘·ok/partial 인지는 0019 함수가 다시 거른다.
-    이전 결과 형식(LEGACY)은 끝난 분석이라 넣지 않는다. 결과 원본을 못 읽은 것(일시 장애일 수 있음)도 넣지 않는다."""
+    이전 결과 형식(LEGACY)은 끝난 분석이라 넣지 않는다.
+    L-5(PM 6차): 결과 원본이 영구히 없거나(S3 NoSuchKey) 깨진 것은 넣는다. 일시 조회 실패(권한·시간 초과·5xx)는 넣지 않는다."""
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")   # KST 오늘은 길어야 24시간 전부터
     rows = supabase().select("jobs", {"user_id": f"eq.{user_id}", "status": "in.(ok,partial)", "created_at": f"gte.{since}",
                                       "select": CUSTOMER_JOB_FIELDS, "order": "created_at.desc", "limit": "10"})
@@ -235,8 +236,14 @@ def _unconvertible_recent(user_id) -> list:
     for job in rows:
         try:
             report, jr = _load_internal(job)
+        except ValueError:   # json 깨짐(JSONDecodeError 포함) — 다시 읽어도 같다
+            out.append(job["id"])
+            continue
         except Exception as e:
-            print(f"면제 판정: 결과 원본을 읽지 못함 {job.get('id')} {type(e).__name__}")
+            if getattr(e, "response", {}).get("Error", {}).get("Code") in ("NoSuchKey", "404"):   # 끝난 작업의 원본이 없다 = 영구 누락
+                out.append(job["id"])
+            else:
+                print(f"면제 판정: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job.get('id')} {type(e).__name__}")
             continue
         try:
             customer_result.build(job, report, jr)
@@ -260,12 +267,11 @@ def create_job(user, body):
             "p_include_copyright": copyright_flag, "p_daily_limit": limit}
     fn = "lavcca_create_job"
     # S-6(PM 2026-12-21): 서버 기록으로 확인되는 시스템 귀책 실패만 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
-    exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
-    if exempt and not (len(exempt) <= 2 and exempt.isascii() and exempt.isdigit() and 1 <= int(exempt) <= 3):
-        print(f"DAILY_FAULT_EXEMPT_MAX 는 1~3(PM: 하루 최대 3건): {exempt[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
-        exempt = ""
+    exempt = customer_result.fault_exempt_max()   # 고객 문구(L-4)와 같은 값
+    if os.getenv("DAILY_FAULT_EXEMPT_MAX", "") and not exempt:
+        print(f"DAILY_FAULT_EXEMPT_MAX 는 1~3(PM: 하루 최대 3건): {os.getenv('DAILY_FAULT_EXEMPT_MAX', '')[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
     if exempt:
-        fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=int(exempt),
+        fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=exempt,
                                                 p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES), p_unconvertible=[])
     created = supabase().rpc(fn, args)
     if created is False and exempt:   # 한도에 걸렸을 때만 변환 불가 작업을 찾는다(S3 읽기) — 평소 생성을 느리게 하지 않는다
@@ -517,6 +523,7 @@ def _result_prefix(job) -> str:
     raise RuntimeError("report_prefix 가 이 작업의 결과 폴더가 아님")
 
 
+NOT_READY_MSG = "아직 결과가 준비되지 않았습니다."   # PD-04 22번(PM 6차): 내부 작업 상태값을 문구에 넣지 않는다
 JOB_CANCELED_MSG = "취소한 작업이라 결과가 없습니다."   # M3: RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
 
 
@@ -584,13 +591,13 @@ def job_result(user, job_id):
     if st in ("failed", "retry_later"):   # M2: retry_later 고객 작업 = 최종 실패(상태 조회와 같음)
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):
-        return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={st})")
+        return _err(409, "RESULT_NOT_READY", NOT_READY_MSG)
     report, jr = _load_internal(job)
     try:
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:
         return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
-                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다. 작업 기록과 결과는 보존되어 있습니다.")   # 유료 재분석을 권하지 않는다(N-1). 보존 안내는 바로 위에서 작업 행과 결과 원본을 실제로 읽은 뒤에만 나간다(PM 4차)
+                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다.")   # 유료 재분석을 권하지 않는다(N-1). L-6(PM 6차): 보존 기간 확정 전 보존 보장 문구 삭제
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")
@@ -603,7 +610,7 @@ def _files(job, job_id, names):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] not in ("ok", "partial"):
-        return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={job['status']})")
+        return _err(409, "RESULT_NOT_READY", "결과 파일이 없습니다." if job["status"] == "failed" else NOT_READY_MSG)
     bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
     # 고객은 폴더 바로 아래만 본다(Delimiter). 내부는 _internal/report.json 도 정확한 이름으로만 고른다
     extra = {} if any("/" in n for n in names) else {"Delimiter": "/"}

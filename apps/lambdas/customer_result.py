@@ -10,6 +10,7 @@ API 가 요청 시점에 부른다(PM A1·R5, 2026-12-20: 계약 §10 순서 2�
 원칙: 허용 목록(D10) 밖 값은 내보내지 않는다. 계약 규칙에 없는 입력은 ConversionError — SAFE·완전 분석으로 추정하지 않는다.
 예외 메시지에는 항목 코드·키 이름만 넣는다(영상 내용·원문 없음 — 로그에 남겨도 된다).
 """
+import os
 import re
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -108,7 +109,8 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 # 서버 귀책을 가르는 기록이 없어 넣지 않는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
 SYSTEM_FAULT_PREFIXES = ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
                          "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
-                         "태스크 중지 요청", "Gemini 일시 장애")
+                         "태스크 중지 요청", "Gemini 일시 장애",
+                         "JOB_NOT_FOUND: 예산 확인")   # L-1(PM 6차): 실행 전 거부의 나머지 코드(dispatcher "<코드>: 예산 확인에서 실행 거부")
 # retry_later 는 문구와 무관하게 면제한다(0019): 워커·dispatcher 가 일시 장애·중지·대기 한도에만 쓰는 상태라 상태 자체가 서버 기록이다 —
 # 같은 장애가 예외 경로("TransientAPIError: …")로 적혀도 다르게 차감되지 않는다(PM 5차)
 
@@ -161,6 +163,20 @@ def error_obj(code: str) -> dict:
     return {"code": code, "message": MESSAGES[code], "retryable": retryable, "fault": fault}
 
 
+def fault_exempt_max() -> int:
+    """DAILY_FAULT_EXEMPT_MAX(0019 적용 뒤에만 설정): 1~3 이면 그 값, 비었거나 잘못된 값이면 0(면제 없음)."""
+    v = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
+    return int(v) if len(v) <= 2 and v.isascii() and v.isdigit() and 1 <= int(v) <= 3 else 0
+
+
+def _limit_note(exempt_eligible: bool) -> str:
+    """L-4(PM 6차): 재요청을 권하는 문구에 실제 차감 조건을 붙인다 — 상한을 넘어도 면제되는 것처럼 안내하지 않는다."""
+    n = fault_exempt_max()
+    if exempt_eligible and n:
+        return f" 서버 문제로 실패한 분석은 하루 {n}건까지 일일 분석 한도에서 빠지며, 그보다 많으면 한도에 포함됩니다."
+    return " 이번 분석은 일일 분석 한도에 포함됩니다."
+
+
 def job_error(status: str, error: str | None) -> dict | None:
     """failed·retry_later 의 주 오류(§5). 원본 jobs.error 문장은 내보내지 않는다 — 앞머리로 코드만 고른다."""
     e = error or ""
@@ -181,7 +197,10 @@ def job_error(status: str, error: str | None) -> dict | None:
             code = "TIMEOUT"
         else:   # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다(INTERNAL 은 retryable=true)
             code = "ANALYSIS_FAILED"
-    return error_obj(code)
+    out = error_obj(code)
+    if out["retryable"]:
+        out["message"] += _limit_note(e.startswith(SYSTEM_FAULT_PREFIXES))
+    return out
 
 
 def _now() -> str:

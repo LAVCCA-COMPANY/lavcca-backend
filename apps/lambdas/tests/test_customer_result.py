@@ -742,7 +742,43 @@ def test_only_finished_jobs_convert():
 ])
 def test_job_error_mapping(status, error, code, retryable, fault):
     e = cr.job_error(status, error)
-    assert e == {"code": code, "message": cr.MESSAGES[code], "retryable": retryable, "fault": fault}
+    assert dict(e, message=None) == {"code": code, "message": None, "retryable": retryable, "fault": fault}
+    assert e["message"] == cr.MESSAGES[code] + (" 이번 분석은 일일 분석 한도에 포함됩니다." if retryable else "")   # 면제 스위치 꺼짐
+
+
+@pytest.mark.parametrize("error, code, exempt", [
+    ("리포트 3종 중 누락 있음(위 로그 참조)", "REPORT_MISSING", True),
+    ("S3 업로드 실패: ClientError: x", "UPLOAD_FAILED", True),
+    ("대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", True),
+    ("워커가 대기열 메시지를 놓침", "QUEUE_TIMEOUT", False),   # 대기열 문구지만 면제 앞머리가 아니다 — 차감
+])
+@pytest.mark.parametrize("setting, n", [("3", 3), ("1", 1), ("", 0), ("4", 0)])
+def test_retry_wording_states_the_real_charge_rule(monkeypatch, error, code, exempt, setting, n):
+    """L-4·PD-04 9~11번(PM 6차): 재요청을 권할 때 면제 조건을 그대로 적는다 — 상한을 넘어도 면제되는 것처럼 말하지 않는다."""
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", setting)
+    e = cr.job_error("failed", error)
+    assert e["code"] == code and e["retryable"] is True and e["message"].startswith(cr.MESSAGES[code])
+    if exempt and n:
+        assert e["message"].endswith(f"하루 {n}건까지 일일 분석 한도에서 빠지며, 그보다 많으면 한도에 포함됩니다.")
+    else:
+        assert e["message"].endswith("이번 분석은 일일 분석 한도에 포함됩니다.") and "빠지" not in e["message"]
+
+
+def test_non_retry_wording_has_no_charge_note(monkeypatch):
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
+    for err in ("HALTED", "제한 시간 3600초 초과", None, "NoAudioError: x"):
+        e = cr.job_error("failed", err)
+        assert e["message"] == cr.MESSAGES[e["code"]]
+    assert cr.job_error("retry_later", "Gemini 429")["message"] == cr.MESSAGES["UPSTREAM_TRANSIENT"]
+
+
+def test_pre_run_rejections_are_all_server_fault():
+    """L-1(PM 6차): dispatcher 가 실행 전에 거부한 작업(분석 안 함)은 코드가 무엇이든 면제 기록이다.
+    가능한 코드 = lavcca_budget_prepare_run·reserve_locked 의 거부 코드(0011·0015) + dispatcher 기본값."""
+    for code in ("BUDGET_EXCEEDED", "BUDGET_HOLD", "BUDGET_UNAVAILABLE", "HALTED", "JOB_NOT_FOUND"):
+        assert f"{code}: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES), code
+    for charged in ("태스크 중지(exit=137): x", "LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x"):   # L-2·L-3: 현행 차감
+        assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
 
 
 @pytest.mark.parametrize("status", ["ok", "partial", "queued", "running", "uploading"])

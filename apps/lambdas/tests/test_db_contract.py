@@ -66,9 +66,22 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
     calls, seen, sb = [], [], FakeSupa()
     monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or bool(args["p_unconvertible"]))   # 목록 없이는 한도
     monkeypatch.setattr(sb, "select", lambda table, params: seen.append(params) or rows)
-    api._clients = {"supa": sb, "s3": FakeS3(files)}
+    from botocore.exceptions import ClientError
+    files["ai-output/corrupt/_internal/report.json"] = b"{not json"
+    files["ai-output/corrupt/_internal/job_result.json"] = b"{}"
+    rows += [dict(rows[0], id=j) for j in ("gone", "denied", "corrupt")]
+    s3 = FakeS3(files)
+    real_get = s3.get_object
+    def get_object(Bucket, Key):   # L-5(PM 6차): 영구 누락(NoSuchKey)·깨진 원본은 면제, 일시 조회 실패는 아니다
+        if "/gone/" in Key:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        if "/denied/" in Key:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        return real_get(Bucket, Key)
+    s3.get_object = get_object
+    api._clients = {"supa": sb, "s3": s3}
     r = api.handler(_ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}))
-    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken"]]   # 한도에 걸린 뒤에만 찾는다
+    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken", "gone", "corrupt"]]   # 한도에 걸린 뒤에만 찾는다
     assert seen[0]["user_id"] == "eq.u-1" and seen[0]["status"] == "in.(ok,partial)" and seen[0]["limit"] == "10"
     assert sb.updates == []
     calls.clear(); seen.clear(); rows.clear()   # 변환 불가 작업이 없으면 다시 부르지 않고 429
@@ -90,7 +103,7 @@ def test_daily_limit_comes_from_env(env, monkeypatch):
     monkeypatch.setenv("DAILY_JOB_LIMIT", "2")
     assert _create(FakeSupa(used=1))["statusCode"] == 201
     r = _create(FakeSupa(used=2))
-    assert r["statusCode"] == 429 and json.loads(r["body"])["code"] == "DAILY_LIMIT"
+    assert r["statusCode"] == 429 and json.loads(r["body"]) == {"code": "DAILY_LIMIT", "error": "오늘 분석 한도(2건)를 다 썼습니다."}   # PD-04 20번: 실제 적용 값
 
 
 @pytest.mark.parametrize("reply", [None, [], {"x": 1}, "true", 1])
