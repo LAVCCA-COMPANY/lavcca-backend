@@ -66,10 +66,10 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
     calls, seen, sb = [], [], FakeSupa()
     monkeypatch.setattr(sb, "rpc", lambda fn, args: calls.append((fn, args)) or bool(args["p_unconvertible"]))   # 목록 없이는 한도
     monkeypatch.setattr(sb, "select", lambda table, params: seen.append(params) or rows)
-    from botocore.exceptions import ClientError
+    from botocore.exceptions import ClientError, ReadTimeoutError, UnknownEndpointError
     files["ai-output/corrupt/_internal/report.json"] = b"{not json"
     files["ai-output/corrupt/_internal/job_result.json"] = b"{}"
-    rows += [dict(rows[0], id=j) for j in ("gone", "denied", "corrupt")]
+    rows += [dict(rows[0], id=j) for j in ("gone", "denied", "slow", "badcfg", "corrupt")]
     s3 = FakeS3(files)
     real_get = s3.get_object
     def get_object(Bucket, Key):   # L-5(PM 6차): 영구 누락(NoSuchKey)·깨진 원본은 면제, 일시 조회 실패는 아니다
@@ -77,6 +77,10 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
             raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         if "/denied/" in Key:
             raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        if "/slow/" in Key:   # response=None 인 시간 초과 — 500 이 아니라 일시 장애로
+            raise ReadTimeoutError(endpoint_url="x")
+        if "/badcfg/" in Key:   # botocore 설정 오류(ValueError 하위) — 깨진 원본이 아니다
+            raise UnknownEndpointError(service_name="s3", region_name="x")
         return real_get(Bucket, Key)
     s3.get_object = get_object
     api._clients = {"supa": sb, "s3": s3}

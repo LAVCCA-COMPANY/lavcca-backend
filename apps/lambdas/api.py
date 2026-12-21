@@ -236,11 +236,12 @@ def _unconvertible_recent(user_id) -> list:
     for job in rows:
         try:
             report, jr = _load_internal(job)
-        except ValueError:   # json 깨짐(JSONDecodeError 포함) — 다시 읽어도 같다
+        except (json.JSONDecodeError, UnicodeDecodeError):   # 원본이 깨짐 — 다시 읽어도 같다(설정 오류 같은 다른 ValueError 는 아래 일시 장애로)
             out.append(job["id"])
             continue
         except Exception as e:
-            if getattr(e, "response", {}).get("Error", {}).get("Code") in ("NoSuchKey", "404"):   # 끝난 작업의 원본이 없다 = 영구 누락
+            # 시간 초과 예외는 response=None 을 가진다 — 그 경우도 일시 장애로(독립 검수 M-1)
+            if (((getattr(e, "response", None) or {}).get("Error") or {}).get("Code")) in ("NoSuchKey", "404"):   # 끝난 작업의 원본이 없다 = 영구 누락
                 out.append(job["id"])
             else:
                 print(f"면제 판정: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job.get('id')} {type(e).__name__}")
@@ -610,7 +611,7 @@ def _files(job, job_id, names):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] not in ("ok", "partial"):
-        return _err(409, "RESULT_NOT_READY", "결과 파일이 없습니다." if job["status"] == "failed" else NOT_READY_MSG)
+        return _err(409, "RESULT_NOT_READY", "결과 파일이 없습니다." if job["status"] in ("failed", "canceled") else NOT_READY_MSG)
     bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
     # 고객은 폴더 바로 아래만 본다(Delimiter). 내부는 _internal/report.json 도 정확한 이름으로만 고른다
     extra = {} if any("/" in n for n in names) else {"Delimiter": "/"}

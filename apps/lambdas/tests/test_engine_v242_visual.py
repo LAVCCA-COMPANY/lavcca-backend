@@ -20,7 +20,16 @@ FX = Path(__file__).parent / "fixtures"
 V242 = json.loads((FX / "engine_v242_visual_synthetic.json").read_text(encoding="utf-8"))
 V239 = json.loads((FX / "engine_v239_synthetic.json").read_text(encoding="utf-8"))
 CASES = V242["cases"]
-PENDING = pytest.mark.xfail(strict=True, reason="엔진 #37 확정 SHA 뒤 변환기 구현 — PM 6차")
+def _v242_supported() -> bool:
+    try:
+        cr._check_version({"risk_scoring": {"version": "risk-labels/v2.4.2", "hits": []}})
+    except cr.ConversionError:
+        return False
+    return True
+
+
+# 변환기가 v2.4.2 를 받기 전에만 xfail — 받는 순간 아래 수용 시험 전부가 필수가 된다(버전만 올린 구현을 막는다, 독립 검수 M-2)
+PENDING = pytest.mark.xfail(not _v242_supported(), strict=True, reason="엔진 #37 확정 SHA 뒤 변환기 구현 — PM 6차")
 # c11(화면 히트 score_note=None)은 변환 규칙 미정 — 공통 수용 시험에서 뺀다
 COMMON = sorted(k for k in CASES if not k.startswith("c11_"))
 VISUAL_FAILED = ("c04_", "c05_", "c06_", "c07_", "c08_no_frames")
