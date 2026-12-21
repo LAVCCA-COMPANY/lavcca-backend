@@ -386,8 +386,7 @@ def test_transcript_gap_signal_must_be_well_formed(bad):
 @pytest.mark.parametrize("text,first,last,want", [
     ("[52] 칸에 흉기를 든 인물", 52, 52, "흉기를 든 인물"),
     ("[52]~[53] 칸에 자막 '죽여버린다'가 크게 표시됨", 52, 53, "자막 '죽여버린다'가 크게 표시됨"),
-    ("[52]번 칸: 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출"),
-    ("[52]: 화면 중앙에 흉기", 50, 55, "화면 중앙에 흉기"),
+    ("[52]번 칸에서 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출"),
     ("[52] 칸에는 흉기", 50, 55, "흉기"),
     ("번호 없는 근거 문장", 1, 2, "번호 없는 근거 문장"),
 ])
@@ -408,6 +407,9 @@ def test_screen_quote_strips_only_an_explicit_leading_cell_reference(text, first
     ("[52] 호 열차 표지", 52, 52), ("[52] 만 원 지폐", 52, 52), ("[52] 명이 모여 있음", 52, 52), ("[52] % 할인 광고", 52, 52),
     ("[52] 에는 흉기", 52, 52), ("[52] 부터 계속 흉기", 52, 52), ("[52] 까지 흉기 노출", 52, 52),
     ("[52]", 50, 55), ("[52] 칸", 50, 55), ("[52] 칸에", 50, 55), ("[52]:", 50, 55),
+    ("[52] 칸 수가 많은 표", 52, 52), ("[52]: 00 시계 표시", 52, 52), ("[52]:00 시계 표시", 52, 52), ("[52] : 점수 3", 52, 52),
+    ("[52]-[53]: 점수판에 표시된 스코어", 52, 53), ("[5]-[3] 칸에 스코어", 3, 5), ("[52]번 칸 이동 안내 문구", 52, 52),
+    ("[52] 칸 에 x", 52, 52), ("[52]번 칸: 로고", 52, 52), ("[7] 칸의 인물이 위협", 7, 8),
     ("［52］ 칸에 흉기", 50, 55), ("【52】 흉기", 50, 55), ("[５２] 칸에 흉기", 50, 55), ("[052] 칸에 흉기", 50, 55),
     ("[" + "9" * 5000 + "] 칸에 흉기", 50, 55),
     ("[52] 칸에 흉기", None, None), ("[52] 칸에 흉기", "50", "55"), ("[52] 칸에 흉기", True, 55),
@@ -636,8 +638,9 @@ def test_internal_reason_of_engines_before_v239_never_reaches_the_customer(versi
     rep, jr = _engine(version=version, hits=[_hit("B02L01", "B02", 60.0, "ALERT", 3.0, 4.0), old])
     with pytest.raises(cr.LegacyResult):
         cr.build(_job("j1"), rep, jr)
-    rep["risk_scoring"]["version"] = "risk-labels/v2.3.9"   # v2.3.9 는 엔진이 reason 을 고객 문장으로 쓴다(프롬프트 계약)
-    assert cr.build(_job("j1"), rep, jr)["hits"]
+    rep["risk_scoring"]["version"] = "risk-labels/v2.3.9"   # 버전 표기가 v2.3.9 여도 칸이 없는 히트가 있으면 내지 않는다
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), rep, jr)
 
 
 @pytest.mark.parametrize("report", [{}, {"meta": {}}, {"error": "boom"}, {"natam_risk": "x"}, {"risk_scoring": "str"}, {"risk_scoring": [1]}])

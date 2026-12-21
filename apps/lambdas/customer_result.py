@@ -18,8 +18,7 @@ SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 6)   # PM 2026-12-21(N-1). 번호만으로는 부족하다 — 아래 REASON_SPLIT_VERSION
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
-# 내부 판정 근거(S·P·계수)다. 그 미만 버전은 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
-REASON_SPLIT_VERSION = (2, 3, 9)
+# 내부 판정 근거(S·P·계수)다. 버전 번호와 무관하게 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
 MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
@@ -141,7 +140,7 @@ def _check_version(report) -> str:
     if num < MIN_VERSION:
         raise LegacyResult()
     hits = report["risk_scoring"].get("hits") if isinstance(report.get("risk_scoring"), dict) else None
-    if num < REASON_SPLIT_VERSION and isinstance(hits, list) and any(not isinstance(h, dict) or "score_note" not in h for h in hits):
+    if isinstance(hits, list) and any(not isinstance(h, dict) or "score_note" not in h for h in hits):
         raise LegacyResult()   # reason 이 내부 근거인 판 — 고객에게 내지 않는다
     if tuple(int(x) for x in m.groups()) > MAX_VERSION:
         raise ConversionError(f"검증 안 된 엔진 버전 {v}")
@@ -242,17 +241,18 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
     return "checked", None
 
 
-# "[52] 칸에 …", "[52]~[53] 칸에서 …", "[52]번 칸: …", "[52]: …" — 시트 칸을 가리킨다고 문장이 스스로 말하는 꼴만
+# "[52] 칸에 …", "[52]~[53] 칸에서 …", "[52]번 칸에는 …" — 번호 뒤에 "칸" + 위치 조사가 붙은 꼴만
 SHEET_REF_RE = re.compile(r"\[([1-9][0-9]{0,5}|0)\](?:\s*[~\-–]\s*\[([1-9][0-9]{0,5}|0)\])?"
-                          r"(?:\s*(?:번\s*)?칸(?:에서는|에서|에는|에|의)?[:：]?\s+|\s*[:：]\s*)(?=\S)")
+                          r"\s*(?:번\s*)?칸(?:에서는|에서|에는|에)\s+(?=\S)")
 _NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
 
 
 def screen_quote(text, first, last) -> tuple:
     """구버전 호환용(PM 2026-12-21: 우선안은 엔진이 번호를 근거 문장에 쓰지 않고 frame_idx 로만 넘기는 것). 변환기에 연결하지 않는다.
-    → (문장, 검토 필요). 문장 **맨 앞**의 번호 표기 하나가 "칸" 또는 쌍점으로 시트 칸임을 스스로 밝히고, 그 히트 자신의
+    → (문장, 검토 필요). 문장 **맨 앞**의 번호 표기 하나가 "칸에/칸에서/칸에는"으로 이어지고, 그 히트 자신의
     프레임 범위(first~last)와 맞고, 떼고 난 문장에 번호 표기가 없을 때만 뗀다. 그 밖에는 원문을 한 글자도 바꾸지 않고
-    검토 필요(True) — "[52] 번 버스", "[52] 라는 숫자"처럼 번호가 화면에 실제로 있는 글자일 수 있다."""
+    검토 필요(True) — "[52] 번 버스", "[52]:00 시계"처럼 번호가 화면에 실제로 있는 글자일 수 있다.
+    shortcut: "[3] 칸에 주차하라는 표지판"처럼 화면 글자가 같은 꼴이면 구분하지 못한다, 연결하려면 엔진의 구조적 분리(frame_idx)가 먼저다."""
     if not isinstance(text, str):
         return text, True
     text = text.strip()
@@ -261,7 +261,7 @@ def screen_quote(text, first, last) -> tuple:
     m = SHEET_REF_RE.match(text)
     nums = [int(n) for n in m.groups() if n is not None] if m else []
     rest = text[m.end():] if m else ""
-    ok = (type(first) is int and type(last) is int and nums and all(first <= n <= last for n in nums)
+    ok = (type(first) is int and type(last) is int and nums and nums == sorted(nums) and all(first <= n <= last for n in nums)
           and not _NUM_MARK_RE.search(rest))
     return (rest, False) if ok else (text, True)
 

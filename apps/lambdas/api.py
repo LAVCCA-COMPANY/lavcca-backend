@@ -238,7 +238,7 @@ def create_job(user, body):
     fn = "lavcca_create_job"
     # S-6(PM 2026-12-21): 시스템 귀책으로 끝난 작업은 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
     exempt = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
-    if exempt and not (exempt.isascii() and exempt.isdigit() and 1 <= int(exempt[:3]) <= 10):
+    if exempt and not (len(exempt) <= 2 and exempt.isascii() and exempt.isdigit() and 1 <= int(exempt) <= 10):
         print(f"DAILY_FAULT_EXEMPT_MAX 는 1~10: {exempt[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
         exempt = ""
     if exempt:
