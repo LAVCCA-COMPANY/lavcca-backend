@@ -1,5 +1,5 @@
 """
-엔진 v2.3.9(ai ebbec4d) 호환성 시험 — 합성 fixture(같은 생성기, 같은 입력). 상한(MAX_VERSION)은 이 시험만으로 올리지 않는다.
+엔진 v2.3.9(ai ebbec4d) 호환성 시험 — 합성 fixture(같은 생성기, 같은 입력). 상한은 PM 승인(2026-12-21)으로 2.3.9.
 v2.3.9 의 구조 변화: hits[].score_note(내부 판정 근거) 추가, reason 은 고객 문장.
 """
 import copy
@@ -33,16 +33,19 @@ def test_fixture_is_from_the_v239_engine_and_has_the_new_field():
     assert notes and all(notes)
 
 
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.10", "risk-labels/v2.4.0", "risk-labels/v3.0.0"])
 @pytest.mark.parametrize("name", sorted(V239["cases"]))
-def test_v239_is_rejected_until_the_bound_is_raised(name):
-    assert cr.MAX_VERSION == (2, 3, 8)   # 올릴 때 이 줄과 아래 시험을 같이 본다(PM 승인 뒤)
+def test_engines_above_v239_are_not_supported(name, version):
+    """PM 2026-12-21: v2.3.10·v2.4.0 은 계약 변경·호환성 검증 전까지 지원 완료가 아니다."""
+    assert cr.MAX_VERSION == (2, 3, 9)
+    doc = copy.deepcopy(V239)
+    doc["cases"][name]["report"]["risk_scoring"]["version"] = version
     with pytest.raises(cr.ConversionError):
-        _build(V239, name)
+        _build(doc, name)
 
 
 @pytest.mark.parametrize("name", sorted(V239["cases"]))
-def test_v239_converts_like_v238_and_leaks_no_score_note(monkeypatch, name):
-    monkeypatch.setattr(cr, "MAX_VERSION", (2, 3, 9))
+def test_v239_converts_like_v238_and_leaks_no_score_note(name):
     new, old = _build(V239, name), _build(V238, name)
     assert new["engine"]["risk_model"] == "risk-labels/v2.3.9"
     new["engine"]["risk_model"] = old["engine"]["risk_model"]

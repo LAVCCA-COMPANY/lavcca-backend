@@ -17,7 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal
 SCHEMA = "lavcca.result/v1"
 SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 2)   # D6
-MAX_VERSION = (2, 3, 8)   # 검증한 최신 엔진(ai ae0711e). 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
+MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
 VERSION_RE = re.compile(r"risk-labels/v(\d+)\.(\d+)\.(\d+)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
 
@@ -217,18 +217,17 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
 
 
 _SHEET_REF = r"\[(\d+)\]\s*(?:번\s*)?(?:칸(?:에서는|에서|에는|에|의|은|는)?)?"
-SHEET_REF_RE = re.compile(rf"{_SHEET_REF}(?:\s*[~\-–]\s*{_SHEET_REF})?[\s:：,]*")
+SHEET_REF_RE = re.compile(rf"\s*{_SHEET_REF}(?:\s*[~\-–]\s*{_SHEET_REF})?[\s:：,]*")
 
 
 def screen_quote(text: str, first: int, last: int) -> tuple:
-    """화면 히트(엔진 v2.4.0, location "frame") 근거에서 내부 시트 칸 번호([52], [52]~[53] 칸에 …)만 지운다 → (문장, 남은 번호 있음).
-    그 히트의 프레임 범위(first~last) 번호만 지운다 — 화면에 실제로 적힌 "[3]" 같은 글자나 다른 장면을 가리키는 번호는 건드리지 않고
-    '남음'으로 알린다(호출부가 검토 표시·거부를 정한다). 나머지 글자는 그대로다.
-    v2.4.0 계약(히트 위치 frame)이 정해질 때까지 _hits 에 연결하지 않는다 — 지금 변환기는 화면 히트를 거부한다(D9)."""
-    def drop(m):
-        nums = [int(n) for n in m.groups() if n is not None]
-        return "" if all(first <= n <= last for n in nums) else m.group(0)
-    out = re.sub(r"\s{2,}", " ", SHEET_REF_RE.sub(drop, text or "")).strip(" :：,")
+    """구버전 호환용(PM 2026-12-21: 우선안은 엔진이 번호를 근거 문장에 쓰지 않고 frame_idx 로만 넘기는 것). 변환기에 연결하지 않는다.
+    화면 히트 근거의 **맨 앞**에 붙은 번호 표기가 그 히트 자신의 프레임 범위(first~last)와 맞을 때만 그 표기를 뗀다 → (문장, 검토 필요).
+    문장 안의 번호는 화면에 실제로 있는 글자일 수 있어 지우지 않는다 — 번호가 하나라도 남으면 문장을 그대로 두고 검토 필요(True)."""
+    text = (text or "").strip()
+    m = SHEET_REF_RE.match(text)
+    nums = [int(n) for n in m.groups() if n is not None] if m else []
+    out = text[m.end():].strip() if nums and all(first <= n <= last for n in nums) else text
     return out, bool(re.search(r"\[\d+\]", out))
 
 
@@ -301,6 +300,24 @@ def _genre(scoring):
     return {"code": g["code"], "name": g["name"]}
 
 
+def _budget_stages_harmless(report) -> bool:
+    """예산 소진 기록(meta.llm_budget_exceeded)이 있고, 모든 단계가 교정(refine)·Tier2 이며, 단계마다 그 단계의 자체 기록
+    (meta.refine_failed_budget > 0 / two_tier 의 hold_reason=budget_exceeded)이 있을 때만 True. 하나라도 어긋나면 False."""
+    meta = report.get("meta")
+    events = meta.get("llm_budget_exceeded") if isinstance(meta, dict) else None
+    if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
+        return False
+    stages = {e.get("stage") for e in events}
+    if not stages <= {"refine", "tier2"}:
+        return False
+    n = meta.get("refine_failed_budget")
+    two_tier = report.get("two_tier")
+    held = (two_tier.get("adjudicated") if isinstance(two_tier, dict) else None) or []
+    proof = {"refine": type(n) is int and n > 0,
+             "tier2": isinstance(held, list) and any(isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" for a in held)}
+    return all(proof[s] for s in stages)
+
+
 def build(job: dict, report: dict, job_result: dict) -> dict:
     """ok·partial 작업 → lavcca.result/v1. LegacyResult(D6)·ConversionError 를 낸다."""
     if job.get("status") not in ("ok", "partial"):
@@ -354,9 +371,10 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     why = {i["check_reason"] for i in items}
     reference_only = bool(reference) and not incomplete and not gaps and err.startswith("PARTIAL_RECORD_ONLY")
     # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
-    # 엔진 검토(이지후, PM 3차 2026-12-21): 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다(전사 원문·시간 유지,
-    # transcript_gaps 없음, 작업만 partial). 엔진이 판정을 ok 로 끝냈으면 그 경우다 — 축 등급을 지우지 않는다(상태는 partial 유지)
-    budget_only = err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why and scoring["evaluation_status"] == "ok"
+    # PM 2026-12-21: 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다 → 등급·항목 보존, 상태는 partial.
+    # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
+    budget_only = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why
+                   and scoring["evaluation_status"] == "ok" and _budget_stages_harmless(report))
     hidden = (err.startswith("LLM_BUDGET_EXCEEDED") and "limit_reached" not in why and not budget_only) \
         or (err.startswith("LLM_RESULT_UNKNOWN") and "evaluation_failed" not in why)
     unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only))

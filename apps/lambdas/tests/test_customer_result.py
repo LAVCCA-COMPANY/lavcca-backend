@@ -288,7 +288,8 @@ def test_refine_or_tier2_budget_exhaustion_keeps_grades_but_stays_partial():
     """엔진 검토(이지후, PM 3차): 교정·Tier2 예산 소진은 위험 항목 판정에 영향이 없다 — 전사 누락 표시도 없다.
     작업은 partial 로 남고(완료로 보이지 않음) 축 등급은 그대로다. 재요청을 권하지 않는다."""
     job, rep, jr = _fx("no_copyright_clean", "partial", requested=False)
-    rep["meta"]["refine_failed_budget"] = 4
+    rep["meta"].update(refine_failed_budget=4, llm_budget_exceeded=[{"stage": "refine"}, {"stage": "tier2"}])
+    rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified", "hold_reason": "budget_exceeded"}]}
     assert rep["risk_scoring"]["evaluation_status"] == "ok" and not rep["risk_scoring"]["transcript_gaps"]
     out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine)"), rep, jr)
     assert (out["status"], out["coverage"]["status"]) == ("partial", "partial")
@@ -297,10 +298,38 @@ def test_refine_or_tier2_budget_exhaustion_keeps_grades_but_stays_partial():
     assert all(i["check_reason"] != "transcript_incomplete" for i in out["items"])
 
 
-def test_budget_partial_with_engine_partial_is_still_treated_as_unexplained():
+def test_budget_exhaustion_with_risky_grades_keeps_them():
     job, rep, jr = _fx("ok_copyright_care", "partial")
-    rep["risk_scoring"]["evaluation_status"] = "partial"
+    before = cr.build(dict(job, status="ok"), copy.deepcopy(rep), jr)
+    rep["meta"].update(refine_failed_budget=1, llm_budget_exceeded=[{"stage": "refine"}])
     out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert (out["axes"], out["items"], out["hits"]) == (before["axes"], before["items"], before["hits"]) and out["status"] == "partial"
+
+
+@pytest.mark.parametrize("meta,two_tier,engine", [
+    ({}, None, "ok"),                                                                          # 기록 없음 — 단계를 추론하지 않는다
+    ({"refine_failed_budget": 4}, None, "ok"),                                                 # 단계 목록 없음
+    ({"llm_budget_exceeded": []}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}]}, None, "ok"),                              # 교정이라는데 교정 기록 없음
+    ({"llm_budget_exceeded": [{"stage": "refine"}], "refine_failed_budget": 0}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}], "refine_failed_budget": True}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "tier2"}], "refine_failed_budget": 4}, None, "ok"),    # Tier2 라는데 보류 기록 없음
+    ({"llm_budget_exceeded": [{"stage": "tier2"}]}, {"adjudicated": [{"hold_reason": None}]}, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}, {"stage": "risk"}], "refine_failed_budget": 4}, None, "ok"),   # 판정 단계 포함
+    ({"llm_budget_exceeded": [{"stage": "refine"}, {}], "refine_failed_budget": 4}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "other"}], "refine_failed_budget": 4}, None, "ok"),
+    ({"llm_budget_exceeded": "refine", "refine_failed_budget": 4}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}], "refine_failed_budget": 4}, None, "partial"),   # 엔진 판정이 partial
+])
+def test_budget_partial_without_explicit_stage_evidence_stays_incomplete(meta, two_tier, engine):
+    """PM 2026-12-21: 소진 단계·영향 범위를 명시 기록으로 확인하지 못하면 불완전 분석 — 두 축 미완료, SAFE 없음."""
+    job, rep, jr = _fx("no_copyright_clean", "partial", requested=False)
+    rep["meta"].update(meta)
+    rep["risk_scoring"]["evaluation_status"] = engine
+    if two_tier is not None:
+        rep["two_tier"] = two_tier
+    out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
     assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
 
 
@@ -358,8 +387,11 @@ def test_transcript_gap_signal_must_be_well_formed(bad):
     ("[52]~[53] 칸에 자막 '죽여버린다'가 크게 표시됨", 52, 53, "자막 '죽여버린다'가 크게 표시됨", False),
     ("[52]번 칸: 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출", False),
     ("간판에 [52]라고 적힌 가게 앞에서 다툼", 7, 8, "간판에 [52]라고 적힌 가게 앞에서 다툼", True),      # 화면 글자 — 지우지 않는다
-    ("[7] 칸의 인물이 [3] 칸과 같은 옷을 입고 위협", 7, 8, "인물이 [3] 칸과 같은 옷을 입고 위협", True),   # 다른 장면 번호는 남기고 알린다
-    ("흉기를 든 인물이 [8] 칸에서 카메라를 향함", 7, 8, "흉기를 든 인물이 카메라를 향함", False),
+    ("간판에 [52]라고 적힌 가게 앞에서 다툼", 52, 52, "간판에 [52]라고 적힌 가게 앞에서 다툼", True),    # 범위와 같아도 문장 안이면 그대로
+    ("[52] 간판에 [52]라고 적힌 가게", 52, 52, "간판에 [52]라고 적힌 가게", True),
+    ("[7] 칸의 인물이 [3] 칸과 같은 옷을 입고 위협", 7, 8, "인물이 [3] 칸과 같은 옷을 입고 위협", True),
+    ("[3] 화면 글자로 시작하는 문장", 7, 8, "[3] 화면 글자로 시작하는 문장", True),                       # 범위 밖 — 그대로, 검토 필요
+    ("흉기를 든 인물이 [8] 칸에서 카메라를 향함", 7, 8, "흉기를 든 인물이 [8] 칸에서 카메라를 향함", True),
     ("번호 없는 근거 문장", 1, 2, "번호 없는 근거 문장", False),
 ])
 def test_screen_quote_removes_only_internal_sheet_numbers(text, first, last, want, left):
