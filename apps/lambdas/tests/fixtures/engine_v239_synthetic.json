@@ -1,0 +1,2910 @@
+{
+ "_note": "합성 엔진 출력 — ai ebbec4d(risk-labels v2.3.9) risk_labels.evaluate·apply_copyright 로 생성. 가상 문구만, 실제 영상·고객 데이터 없음. 생성: tests/fixtures/gen_engine_v238_synthetic.py <ai 저장소(ebbec4d)> tests/fixtures",
+ "engine_ref": "ebbec4d2bbdc1617394ea4746422f927f0a4ba55",
+ "version": "risk-labels/v2.3.9",
+ "cases": {
+  "ok_copyright_care": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "ok",
+     "transient": false,
+     "genre": {
+      "code": "G02",
+      "name": "게임",
+      "source": "auto",
+      "reason": "(내부 이유)"
+     },
+     "failed_axes": [],
+     "transcript_gaps": [],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "CARE",
+       "by_items": [
+        "A01",
+        "A05"
+       ],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "ALERT",
+       "by_items": [
+        "B01"
+       ],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "CARE",
+       "by_items": [
+        "C01"
+       ],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "CARE",
+       "score": 61.0,
+       "max_score": 100.0,
+       "label_scores": {
+        "A01L09": 61.0
+       },
+       "hit_count": 1,
+       "hold_count": 0,
+       "manual_review": true,
+       "unchecked_labels": [
+        "A01L08"
+       ],
+       "grade_rule": "하향: 일반 ALERT 1, 나머지 SAFE 7개",
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "CARE",
+       "score": 50.0,
+       "max_score": 100.0,
+       "label_scores": {
+        "A05L01": 50.0
+       },
+       "hit_count": 1,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07"
+       ],
+       "grade_rule": "하향: 일반 ALERT 1, 나머지 SAFE 6개",
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A07L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "ALERT",
+       "score": 71.0,
+       "max_score": 100.0,
+       "label_scores": {
+        "G02L03": 71.0
+       },
+       "hit_count": 2,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": "기본: ALERT (가중 ALERT 2, rA 1.0)",
+       "major_hits": [
+        "G02L03"
+       ]
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": "copyright_detector",
+       "level": "CARE",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "CARE",
+       "score": 39.0,
+       "max_score": 100.0,
+       "label_scores": {
+        "C01L01": 39.0
+       },
+       "hit_count": 1,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": "기본: CARE (가중 CARE 1, 하향 없음)",
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "CARE",
+       "by_items": [
+        "A01",
+        "A05"
+       ]
+      },
+      "B": {
+       "level": "ALERT",
+       "by_items": [
+        "B01"
+       ]
+      },
+      "note": null
+     },
+     "hits": [
+      {
+       "label": "G02L03",
+       "item": "B01",
+       "label_name": "유저 일반화 비하",
+       "media": [
+        "M01",
+        "M02"
+       ],
+       "status": "hit",
+       "segment_idx": 4,
+       "segment_end_idx": 4,
+       "location": null,
+       "start_sec": 40.0,
+       "end_sec": 44.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.8,
+       "p": 0.8,
+       "count": 1,
+       "evidence": "(가상 자막 4)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": false,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.6,
+       "m": 0.6,
+       "h_index": 71.0,
+       "score": 71.0,
+       "level": "ALERT"
+      },
+      {
+       "label": "G02L03",
+       "item": "B01",
+       "label_name": "유저 일반화 비하",
+       "media": [
+        "M01",
+        "M02"
+       ],
+       "status": "hit",
+       "segment_idx": 13,
+       "segment_end_idx": 13,
+       "location": null,
+       "start_sec": 130.0,
+       "end_sec": 134.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.8,
+       "p": 0.8,
+       "count": 1,
+       "evidence": "(가상 자막 13)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": false,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.6,
+       "m": 0.6,
+       "h_index": 71.0,
+       "score": 71.0,
+       "level": "ALERT"
+      },
+      {
+       "label": "A05L01",
+       "item": "A05",
+       "label_name": "대립 구도 형성 표현",
+       "media": [
+        "M01",
+        "M02"
+       ],
+       "status": "hit",
+       "segment_idx": 20,
+       "segment_end_idx": 20,
+       "location": null,
+       "start_sec": 200.0,
+       "end_sec": 204.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.6,
+       "p": 0.6,
+       "count": 1,
+       "evidence": "(가상 자막 20)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": false,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.2,
+       "m": 0.6,
+       "h_index": 50.0,
+       "score": 50.0,
+       "level": "ALERT"
+      },
+      {
+       "label": "C01L01",
+       "item": "C01",
+       "label_name": "단독 소비 가능 위험 발언",
+       "media": [
+        "M01",
+        "M02"
+       ],
+       "status": "hit",
+       "segment_idx": 30,
+       "segment_end_idx": 30,
+       "location": null,
+       "start_sec": 300.0,
+       "end_sec": 304.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.4,
+       "p": 0.4,
+       "count": 1,
+       "evidence": "(가상 자막 30)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": false,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.2,
+       "m": 0.6,
+       "h_index": 39.0,
+       "score": 39.0,
+       "level": "CARE"
+      },
+      {
+       "label": "A01L09",
+       "item": "A01",
+       "label_name": "정치 프레이밍 표기",
+       "media": [
+        "M05"
+       ],
+       "status": "hit",
+       "segment_idx": null,
+       "segment_end_idx": null,
+       "location": "title",
+       "start_sec": null,
+       "end_sec": null,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.8,
+       "p": 0.8,
+       "count": 1,
+       "evidence": "(가상 제목)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": true,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.2,
+       "m": 0.6,
+       "h_index": 61.0,
+       "score": 61.0,
+       "level": "ALERT"
+      }
+     ],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    },
+    "copyright": {
+     "summary": {
+      "overall_risk_level": "LOW",
+      "overall_risk_score": 7
+     }
+    }
+   },
+   "job_result": {
+    "copyright_requested": true,
+    "copyright_ok": true,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "ok"
+  },
+  "partial_b_failed": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "partial",
+     "transient": false,
+     "genre": {
+      "code": "G02",
+      "name": "게임",
+      "source": "auto",
+      "reason": "(내부 이유)"
+     },
+     "failed_axes": [
+      "B"
+     ],
+     "transcript_gaps": [],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "ALERT",
+       "by_items": [
+        "A07"
+       ],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [
+        "A03",
+        "A07"
+       ],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [
+        "B01",
+        "B02",
+        "B04",
+        "B05"
+       ],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A01L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "UNKNOWN",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 1,
+       "manual_review": true,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "UNCERTAIN",
+       "status_reason": "(판정 불가 이유)",
+       "level": "ALERT",
+       "score": 61.0,
+       "max_score": 100.0,
+       "label_scores": {
+        "A07L02": 61.0
+       },
+       "hit_count": 1,
+       "hold_count": 0,
+       "manual_review": true,
+       "unchecked_labels": [
+        "A07L07"
+       ],
+       "grade_rule": "기본: ALERT (일반 ALERT 1, SAFE 0개 < 4 — 하향 반려)",
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "evaluation_failed",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "evaluation_failed",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": "copyright_detector",
+       "level": "SAFE",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "evaluation_failed",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "evaluation_failed",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "ALERT",
+       "by_items": [
+        "A07"
+       ]
+      },
+      "B": {
+       "level": "UNKNOWN",
+       "by_items": []
+      },
+      "note": "일부 미검사(A03·A07·B01·B02·B04·B05) — 검사한 범위 기준"
+     },
+     "hits": [
+      {
+       "label": "A07L02",
+       "item": "A07",
+       "label_name": "고성·격한 어조",
+       "media": [
+        "M01"
+       ],
+       "status": "hit",
+       "segment_idx": 8,
+       "segment_end_idx": 8,
+       "location": null,
+       "start_sec": 80.0,
+       "end_sec": 84.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.8,
+       "p": 0.8,
+       "count": 1,
+       "evidence": "(가상 자막 8)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": false,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.2,
+       "m": 0.6,
+       "h_index": 61.0,
+       "score": 61.0,
+       "level": "ALERT"
+      },
+      {
+       "label": "A03L01",
+       "item": "A03",
+       "label_name": "개인정보 직접 노출",
+       "media": [
+        "M01",
+        "M02"
+       ],
+       "status": "hold",
+       "segment_idx": 9,
+       "segment_end_idx": 9,
+       "location": null,
+       "start_sec": 90.0,
+       "end_sec": 94.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.8,
+       "p": 0.8,
+       "count": 1,
+       "evidence": "(가상 자막 9)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": true,
+       "flags": [
+        "hold"
+       ],
+       "cm_applied": null,
+       "counted": false,
+       "f": null,
+       "m": null,
+       "h_index": null,
+       "score": null,
+       "level": null
+      }
+     ],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    },
+    "copyright": {
+     "summary": {
+      "overall_risk_level": "SAFE",
+      "overall_risk_score": 7
+     }
+    }
+   },
+   "job_result": {
+    "copyright_requested": true,
+    "copyright_ok": true,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "partial"
+  },
+  "budget_exceeded": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "partial",
+     "transient": false,
+     "genre": {
+      "code": "G02",
+      "name": "게임",
+      "source": "auto",
+      "reason": "(내부 이유)"
+     },
+     "failed_axes": [
+      "B"
+     ],
+     "transcript_gaps": [],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "CARE",
+       "by_items": [
+        "A05"
+       ],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [
+        "B01",
+        "B02",
+        "B04",
+        "B05"
+       ],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A01L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "CARE",
+       "score": 61.0,
+       "max_score": 100.0,
+       "label_scores": {
+        "A05L01": 61.0
+       },
+       "hit_count": 1,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07"
+       ],
+       "grade_rule": "하향: 일반 ALERT 1, 나머지 SAFE 6개",
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A07L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "budget_exceeded",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "budget_exceeded",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": "copyright_detector",
+       "level": "SAFE",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "budget_exceeded",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "budget_exceeded",
+       "level": "UNKNOWN",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "CARE",
+       "by_items": [
+        "A05"
+       ]
+      },
+      "B": {
+       "level": "UNKNOWN",
+       "by_items": []
+      },
+      "note": "일부 미검사(B01·B02·B04·B05) — 검사한 범위 기준"
+     },
+     "hits": [
+      {
+       "label": "A05L01",
+       "item": "A05",
+       "label_name": "대립 구도 형성 표현",
+       "media": [
+        "M01",
+        "M02"
+       ],
+       "status": "hit",
+       "segment_idx": 3,
+       "segment_end_idx": 3,
+       "location": null,
+       "start_sec": 30.0,
+       "end_sec": 34.0,
+       "hit_grade": "direct",
+       "support_signal": null,
+       "cm_llm": "CM2",
+       "m_factors": [],
+       "cm_evidence": null,
+       "quoted_speaker": null,
+       "s": 0.8,
+       "p": 0.8,
+       "count": 1,
+       "evidence": "(가상 자막 3)",
+       "reason": "(판정 이유)",
+       "score_note": "(내부 판정 근거: S·P·CM 을 고른 이유)",
+       "manual_review": false,
+       "flags": [],
+       "cm_applied": "CM2",
+       "counted": true,
+       "f": 0.2,
+       "m": 0.6,
+       "h_index": 61.0,
+       "score": 61.0,
+       "level": "ALERT"
+      }
+     ],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    },
+    "copyright": {
+     "summary": {
+      "overall_risk_level": "SAFE",
+      "overall_risk_score": 7
+     }
+    }
+   },
+   "job_result": {
+    "copyright_requested": true,
+    "copyright_ok": true,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "partial"
+  },
+  "transcript_gaps": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "partial",
+     "transient": false,
+     "genre": {
+      "code": "G02",
+      "name": "게임",
+      "source": "auto",
+      "reason": "(내부 이유)"
+     },
+     "failed_axes": [],
+     "transcript_gaps": [
+      {
+       "start": 14,
+       "end": 30,
+       "reason": "truncated"
+      }
+     ],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [],
+       "transcript_gaps": true,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [],
+       "transcript_gaps": true,
+       "excluded_items": []
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [],
+       "transcript_gaps": true,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A01L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A07L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": "copyright_detector",
+       "level": "SAFE",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "UNKNOWN",
+       "by_items": []
+      },
+      "B": {
+       "level": "UNKNOWN",
+       "by_items": []
+      },
+      "note": "영상 일부 구간 미검사(00:14~00:30 — 자막을 받지 못함) — 검사한 범위 기준"
+     },
+     "hits": [],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    },
+    "copyright": {
+     "summary": {
+      "overall_risk_level": "SAFE",
+      "overall_risk_score": 7
+     }
+    }
+   },
+   "job_result": {
+    "copyright_requested": true,
+    "copyright_ok": true,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "partial"
+  },
+  "no_copyright_clean": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "ok",
+     "transient": false,
+     "genre": null,
+     "failed_axes": [],
+     "transcript_gaps": [],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": [
+        "B03"
+       ]
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A01L08",
+        "A01L09"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A02L08",
+        "A02L09"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L07",
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07",
+        "A05L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A07L07",
+        "A07L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06",
+        "A08L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B01L06",
+        "B01L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B02L07",
+        "B02L08",
+        "B02L09"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "copyright_not_requested",
+       "level": null,
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B03L01",
+        "B03L02",
+        "B03L03",
+        "B03L04",
+        "B03L05",
+        "B03L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07",
+        "B04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L02",
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "C01L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "SAFE",
+       "by_items": []
+      },
+      "B": {
+       "level": "SAFE",
+       "by_items": []
+      },
+      "note": "검사하지 않은 항목: B03 저작권 리스크(미요청) — 검사한 범위 기준"
+     },
+     "hits": [],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    }
+   },
+   "job_result": {
+    "copyright_requested": false,
+    "copyright_ok": null,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "ok"
+  },
+  "copyright_failed_c_uncertain": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "partial",
+     "transient": false,
+     "genre": {
+      "code": "G02",
+      "name": "게임",
+      "source": "auto",
+      "reason": "(내부 이유)"
+     },
+     "failed_axes": [],
+     "transcript_gaps": [],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [
+        "B03"
+       ],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [
+        "C02"
+       ],
+       "transcript_gaps": false,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A01L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A07L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "NOT_CHECKED",
+       "status_reason": "copyright_failed",
+       "level": null,
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "UNCERTAIN",
+       "status_reason": "(판정 불가)",
+       "level": "UNKNOWN",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": true,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "SAFE",
+       "by_items": []
+      },
+      "B": {
+       "level": "UNKNOWN",
+       "by_items": []
+      },
+      "note": "일부 미검사(B03·C02) — 검사한 범위 기준"
+     },
+     "hits": [],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    },
+    "copyright": null
+   },
+   "job_result": {
+    "copyright_requested": true,
+    "copyright_ok": false,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "partial"
+  },
+  "c_only_uncertain": {
+   "report": {
+    "meta": {
+     "duration_sec": 287.0,
+     "llm_cost_usd": 0.12,
+     "natam_failed_axes": []
+    },
+    "risk_scoring": {
+     "version": "risk-labels/v2.3.9",
+     "evaluation_status": "partial",
+     "transient": false,
+     "genre": {
+      "code": "G02",
+      "name": "게임",
+      "source": "auto",
+      "reason": "(내부 이유)"
+     },
+     "failed_axes": [],
+     "transcript_gaps": [],
+     "axes": {
+      "A": {
+       "name": "커뮤니티 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "B": {
+       "name": "플랫폼 리스크",
+       "level": "SAFE",
+       "by_items": [],
+       "record_only": false,
+       "score": null,
+       "max_score": null,
+       "incomplete": false,
+       "incomplete_items": [],
+       "transcript_gaps": false,
+       "excluded_items": []
+      },
+      "C": {
+       "name": "잠재적 리스크",
+       "level": "UNKNOWN",
+       "by_items": [],
+       "record_only": true,
+       "score": null,
+       "max_score": null,
+       "incomplete": true,
+       "incomplete_items": [
+        "C02"
+       ],
+       "transcript_gaps": false,
+       "excluded_items": []
+      }
+     },
+     "items": {
+      "A01": {
+       "name": "정치 이념 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A01L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A02": {
+       "name": "특정 인물·집단 낙인 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A03": {
+       "name": "사생활 윤리 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A03L07",
+        "A03L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A04": {
+       "name": "이미지 역반전 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A04L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A05": {
+       "name": "갈등 증폭 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A05L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A06": {
+       "name": "밈화·조롱 소비 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A06L02",
+        "A06L05",
+        "A06L06",
+        "A06L07",
+        "A06L08"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A07": {
+       "name": "감정 선동 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A07L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "A08": {
+       "name": "기존 논란 결합 리스크",
+       "axis": "A",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "A08L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B01": {
+       "name": "괴롭힘·혐오 차별 표현 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B02": {
+       "name": "폭력·위협·불법행위 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B03": {
+       "name": "저작권 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": "copyright_detector",
+       "level": "SAFE",
+       "score": null,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "G02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B04": {
+       "name": "성적 표현 및 성적 대상화 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B04L06",
+        "B04L07"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "B05": {
+       "name": "광고친화성 정책 리스크",
+       "axis": "B",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [
+        "B05L05"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C01": {
+       "name": "맥락 절단·클립화 리스크",
+       "axis": "C",
+       "status": "CHECKED",
+       "status_reason": null,
+       "level": "SAFE",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": false,
+       "unchecked_labels": [],
+       "grade_rule": null,
+       "major_hits": []
+      },
+      "C02": {
+       "name": "광고주 비친화성 리스크",
+       "axis": "C",
+       "status": "UNCERTAIN",
+       "status_reason": "(판정 불가)",
+       "level": "UNKNOWN",
+       "score": 0.0,
+       "max_score": 100.0,
+       "label_scores": {},
+       "hit_count": 0,
+       "hold_count": 0,
+       "manual_review": true,
+       "unchecked_labels": [
+        "C02L03",
+        "C02L06"
+       ],
+       "grade_rule": null,
+       "major_hits": []
+      }
+     },
+     "final": {
+      "A": {
+       "level": "SAFE",
+       "by_items": []
+      },
+      "B": {
+       "level": "SAFE",
+       "by_items": []
+      },
+      "note": "일부 미검사(C02) — 검사한 범위 기준"
+     },
+     "hits": [],
+     "rejected_hits": []
+    },
+    "natam_risk": {
+     "overall_b": "x"
+    },
+    "copyright": {
+     "summary": {
+      "overall_risk_level": "SAFE",
+      "overall_risk_score": 7
+     }
+    }
+   },
+   "job_result": {
+    "copyright_requested": true,
+    "copyright_ok": true,
+    "duration_sec": 287.2,
+    "llm_cost_usd": 0.31,
+    "input": "s3://lavcca-dev-customer-uploads/uploads/x/a.mp4"
+   },
+   "engine_status": "partial"
+  }
+ }
+}
