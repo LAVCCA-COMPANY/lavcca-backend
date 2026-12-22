@@ -74,7 +74,7 @@ PG16+ 에서 비 superuser 가 적을 수 없는 NOSUPERUSER·NOREPLICATION·NOB
 그 밖의 모르는 역할은 FAIL. 이어 public 정책 전체가 기대 집합(0001 4개 + 0007 이 있으면 데이터팀 4개)과 정확히 같은지, 0007 이 있으면 `0007_test` 를 본다.
 WSL 에 Docker 통합이 없어 Docker Desktop 의 `docker.exe` 를 쓰면 `-e PGPASSWORD` 가 값을 받도록 `WSLENV=PGPASSWORD` 가 필요하고, docker 호출은 `</dev/null` 로(표준입력을 먹지 않게) 실행한다.
 
-기대: `PASS 7 / FAIL 0` — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
+기대: **FAIL 0**(통과 수는 백업에 든 마이그레이션에 따라 다르다 — 2026-11-30 백업 7, 0017·0019 뒤 2026-12-22 dev 백업 21) — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
 `0001_jobs_rls_test` PASS, 이벤트 트리거 있음·anon/authenticated 실행 불가, 행 수 출력.
 실행 기록(2026-11-30): 실제 dev 백업 **7/7 PASS**. 이미지의 `auth.users` 는 GoTrue 스키마가 아닌 자리표시자라, 덤프에 데이터 행이 없으면
 행 수(0)만 판정하고 열 호환은 미검증으로 표시한다. 행이 있으면 복원을 시도해 실패 시 FAIL(합성 백업 2행: 복원 PASS).
