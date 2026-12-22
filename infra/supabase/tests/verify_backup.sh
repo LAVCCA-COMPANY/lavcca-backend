@@ -129,6 +129,10 @@ no_customer_jobs_read() { [ "$(sql postgres -c "select not has_table_privilege('
   and not has_table_privilege('authenticated', 'public.copyright_matches', 'SELECT')")" = t ]; }
 test0017_pass() { sql postgres < "$SB/tests/0017_test.sql" | tail -1 | grep -qx '0017_test ok'; }
 check "post_restore.sql 적용" post_restore
+# 함수 실행 권한: 개수가 아니라 함수(인자 타입)·역할별 허용 목록과 정확히 같아야 한다. 다시 실행해도 같아야 한다(멱등)
+check "함수 실행 권한 = 허용 목록(PUBLIC·anon·authenticated 0, service_role·Proxy 는 목록만)" all_ok tests/fn_acl_verify.sql
+check "post_restore.sql 재실행(멱등)" post_restore
+check "재실행 뒤에도 함수 실행 권한 = 허용 목록" all_ok tests/fn_acl_verify.sql
 if has_m0017; then
   echo "      0017 표식 있음 → 고객 jobs 는 허용 열만"
   check "0017_verify 전부 ok(복원본)" all_ok tests/0017_verify.sql
