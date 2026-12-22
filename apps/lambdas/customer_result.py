@@ -529,7 +529,7 @@ def _public(out: dict) -> dict:
     pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS}
     pub.update(
         genre=None if out["genre"] is None else {"name": out["genre"]["name"]},
-        coverage={"status": cov["status"], **{k: refs(cov[k]) for k in COVERAGE_KEYS - {"status"}}},
+        coverage={"status": cov["status"], **{k: refs(cov[k]) for k in ("incomplete_items", "reference_incomplete_items", "excluded_items")}},   # 순서 고정(집합 순회 금지)
         axes=None if out["axes"] is None else {
             a: dict(v, **{k: ids(v[k]) for k in ("incomplete_items", "excluded_items", "driving_items")}) for a, v in out["axes"].items()},
         reference_c=None if out["reference_c"] is None else dict(out["reference_c"], items=ids(out["reference_c"]["items"])),

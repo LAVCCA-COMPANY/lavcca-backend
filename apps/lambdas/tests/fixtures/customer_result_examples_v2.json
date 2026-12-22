@@ -18,8 +18,8 @@
    "coverage": {
     "status": "complete",
     "incomplete_items": [],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -328,13 +328,13 @@
    "coverage": {
     "status": "complete",
     "incomplete_items": [],
+    "reference_incomplete_items": [],
     "excluded_items": [
      {
       "item_id": "item-11",
       "check_status": "not_requested"
      }
-    ],
-    "reference_incomplete_items": []
+    ]
    },
    "axes": {
     "A": {
@@ -566,8 +566,8 @@
       "check_status": "failed"
      }
     ],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -816,13 +816,13 @@
       "check_status": "failed"
      }
     ],
-    "excluded_items": [],
     "reference_incomplete_items": [
      {
       "item_id": "item-15",
       "check_status": "undetermined"
      }
-    ]
+    ],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -1041,13 +1041,13 @@
    "coverage": {
     "status": "partial",
     "incomplete_items": [],
-    "excluded_items": [],
     "reference_incomplete_items": [
      {
       "item_id": "item-15",
       "check_status": "undetermined"
      }
-    ]
+    ],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -1306,7 +1306,6 @@
       "check_status": "undetermined"
      }
     ],
-    "excluded_items": [],
     "reference_incomplete_items": [
      {
       "item_id": "item-14",
@@ -1316,7 +1315,8 @@
       "item_id": "item-15",
       "check_status": "undetermined"
      }
-    ]
+    ],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -1565,8 +1565,8 @@
       "check_status": "failed"
      }
     ],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -1805,12 +1805,6 @@
    "coverage": {
     "status": "partial",
     "incomplete_items": [],
-    "excluded_items": [
-     {
-      "item_id": "item-11",
-      "check_status": "not_requested"
-     }
-    ],
     "reference_incomplete_items": [
      {
       "item_id": "item-14",
@@ -1819,6 +1813,12 @@
      {
       "item_id": "item-15",
       "check_status": "failed"
+     }
+    ],
+    "excluded_items": [
+     {
+      "item_id": "item-11",
+      "check_status": "not_requested"
      }
     ]
    },
@@ -2038,13 +2038,13 @@
    "coverage": {
     "status": "partial",
     "incomplete_items": [],
+    "reference_incomplete_items": [],
     "excluded_items": [
      {
       "item_id": "item-11",
       "check_status": "not_requested"
      }
-    ],
-    "reference_incomplete_items": []
+    ]
    },
    "axes": {
     "A": {
@@ -2305,7 +2305,6 @@
       "check_status": "undetermined"
      }
     ],
-    "excluded_items": [],
     "reference_incomplete_items": [
      {
       "item_id": "item-14",
@@ -2315,7 +2314,8 @@
       "item_id": "item-15",
       "check_status": "undetermined"
      }
-    ]
+    ],
+    "excluded_items": []
    },
    "axes": {
     "A": {
@@ -2651,8 +2651,8 @@
    "coverage": {
     "status": "none",
     "incomplete_items": [],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": null,
    "reference_c": null,
@@ -2686,8 +2686,8 @@
    "coverage": {
     "status": "none",
     "incomplete_items": [],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": null,
    "reference_c": null,
@@ -2721,8 +2721,8 @@
    "coverage": {
     "status": "none",
     "incomplete_items": [],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": null,
    "reference_c": null,
@@ -2756,8 +2756,8 @@
    "coverage": {
     "status": "none",
     "incomplete_items": [],
-    "excluded_items": [],
-    "reference_incomplete_items": []
+    "reference_incomplete_items": [],
+    "excluded_items": []
    },
    "axes": null,
    "reference_c": null,
