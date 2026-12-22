@@ -547,7 +547,11 @@ Resources:
   RouteJobFiles:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}/files", Target: !Sub "integrations/${ApiIntegration}" }
-  RouteGetJob:      # 고객 계약 r3.4 §2-1 작업 객체(P0-03). 목록(GET /jobs)은 만들지 않는다
+  RouteListJobs:    # 고객 작업 목록(S-8, PM 2026-12-21 승인 · 9차 경로 추가). 본인 작업만(api.list_jobs 가 user_id 로 거름)
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: GET /jobs, Target: !Sub "integrations/${ApiIntegration}" }
+  # 고객 취소(POST /jobs/{id}/cancel)는 경로를 열지 않는다 — S-12, 0016 적용·별도 승인 전(PM 9차)
+  RouteGetJob:      # 고객 계약 r3.4 §2-1 작업 객체(P0-03)
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: "GET /jobs/{id}", Target: !Sub "integrations/${ApiIntegration}" }
   RouteJobResult:   # lavcca.result/v1(P0-01·03) — _internal/ 원본을 요청 시점 변환. 읽기 권한은 SignReportDownloads(ai-output/*) 그대로

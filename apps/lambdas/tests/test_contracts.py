@@ -425,9 +425,11 @@ def test_api_stack_handlers_exist_and_no_cors():
     assert "AllowHeaders: [authorization, content-type]" in cors
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
-                      "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2). GET /jobs 목록 없음
+                      "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2)
+                      "GET /jobs",                                                        # 고객 목록(S-8 승인, PM 9차 경로 추가)
                       "GET /internal/v1/me", "ANY /internal/v1/{proxy+}"}             # 내부 팀원(AWS_IAM, test_internal_auth·jobs)
     assert "ThrottlingRateLimit" in t
+    assert not any("cancel" in r for r in routes)   # S-12: 고객 취소 경로는 0016 적용·별도 승인 전 열지 않는다(코드만 있음)
 
 
 def test_api_stack_roles_least_privilege():

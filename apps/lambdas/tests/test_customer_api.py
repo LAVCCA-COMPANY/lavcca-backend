@@ -204,10 +204,23 @@ def test_other_users_job_is_404(route):
 @pytest.mark.parametrize("method,path", [("POST", "/jobs/j1"), ("POST", "/jobs/j1/result"), ("DELETE", "/jobs"),
                                          ("GET", "/jobs/j1/result/x"), ("GET", "/jobs/j1/"), ("DELETE", "/jobs/j1")])
 def test_undefined_routes_404(method, path):
-    """GET /jobs 목록은 만들지 않는다(금지 사항)."""
+    """정의하지 않은 경로는 404. 목록 GET /jobs 는 S-8 승인으로 있다(test_customer_job_list) — 여기에는 없다."""
     api._clients = {"supa": FakeSupa()}
     r = api.handler(_ev(method, path))
     assert r["statusCode"] == 404 and json.loads(r["body"])["code"] == "ROUTE_NOT_FOUND"
+
+
+def test_every_customer_route_in_template_is_handled():
+    """PM 9차: API 템플릿의 고객 경로(내부 제외)는 전부 api.handler 가 처리한다 — 템플릿만 있고 코드가 404 인 경로 없음."""
+    import re as _re
+    tpl = (Path(__file__).resolve().parents[3] / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    routes = [r for r in _re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', tpl) if "/internal/" not in r]
+    assert "GET /jobs" in routes
+    for route in routes:
+        method, path = route.split(" ", 1)
+        api._clients = {"supa": FakeSupa()}
+        r = api.handler(_ev(method, path.replace("{id}", "j1"), body={} if method == "POST" else None))
+        assert json.loads(r["body"]).get("code") != "ROUTE_NOT_FOUND", route
 
 
 def test_job_object_reads_only_customer_columns():
