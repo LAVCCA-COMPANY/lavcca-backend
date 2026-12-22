@@ -291,3 +291,45 @@ def test_thumbnail_title_hit_item_is_partially_checked():
     a01 = next(i for i in out["items"] if i["code"] == "A01")
     assert a01["check_status"] == "partially_checked" and a01["hit_count"] == 1
     assert next(h for h in out["hits"] if h["item_code"] == "A01")["occurrences"][0]["location"] == "title"
+
+
+# ── 7차 독립 검수 반영 ─────────────────────────────────────────────
+@pytest.mark.parametrize("name", ["c04_visual_failed_no_meta", "c08_no_frames"])
+def test_screen_only_item_with_failed_screen_is_not_media_not_supported(name):
+    """M-1: 화면 라벨만 있는 항목(예: G19 A06·B02)은 화면 검사가 실패하면 엔진이 NOT_CHECKED/no_checkable_media 로 적고
+    visual_unchecked 를 붙인다 — 미지원 매체가 아니라 visual_incomplete."""
+    c = copy.deepcopy(CASES[name])
+    c["report"]["risk_scoring"]["items"]["A06"].update(status="NOT_CHECKED", status_reason="no_checkable_media", level="UNKNOWN")
+    a06 = next(i for i in _build(c)["items"] if i["code"] == "A06")
+    assert (a06["check_status"], a06["check_reason"], a06["level"]) == ("undetermined", "visual_incomplete", None)
+
+
+def test_screen_model_uncertain_item_is_not_safe():
+    """M-2: visual.status=ok 라도 화면 모델이 판정 불가로 적은 항목은 SAFE·검사 완료가 아니다."""
+    c = copy.deepcopy(CASES["c03_visual_ok_no_hit"])
+    c["report"]["risk_scoring"]["visual"]["uncertain"] = [{"item": "B02", "reason": "화면이 어두워 판단 불가"}]
+    out = _build(c)
+    b02 = next(i for i in out["items"] if i["code"] == "B02")
+    assert (b02["check_status"], b02["check_reason"], b02["level"]) == ("undetermined", "visual_incomplete", None)
+    assert out["status"] == "partial" and out["axes"]["B"]["level"] != "SAFE"
+    assert "화면이 어두워" not in json.dumps(out, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("unsure", [[{"item": "G02", "reason": "x"}], [{"item": ["A01"]}], [{"item": "A01"}] * 20])
+def test_screen_model_uncertain_unknown_item_is_unscoped(unsure):
+    """15개 밖 코드·형식이 다른 코드·엔진이 20개에서 자른 목록 = 어느 항목인지 모름 → 보수 판정."""
+    c = copy.deepcopy(CASES["c03_visual_ok_no_hit"])
+    c["report"]["risk_scoring"]["visual"]["uncertain"] = unsure
+    out = _build(c)
+    assert out["status"] == "partial"
+    assert all(i["level"] != "SAFE" for i in out["items"] if i["code"] != "B03")
+    assert all(a["level"] != "SAFE" for a in out["axes"].values())
+
+
+@pytest.mark.parametrize("text", ["3번 칸에서 손가락 욕 장면", "프레임 12 의 손짓", "2번째 시트에 보이는 장면"])
+def test_bare_frame_numbers_are_refused(text):
+    """m-1: 괄호 없는 칸·프레임·시트 번호도 내보내지 않는다(인용부호 안 화면 글자는 그대로 — c10)."""
+    c = copy.deepcopy(CASES["c02_visual_hits_with_subtitle"])
+    next(h for h in c["report"]["risk_scoring"]["hits"] if h.get("location") == "frame")["evidence"] = text
+    with pytest.raises(cr.ConversionError):
+        _build(c)

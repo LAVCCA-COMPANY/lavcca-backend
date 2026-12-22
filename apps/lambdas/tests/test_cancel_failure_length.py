@@ -103,6 +103,7 @@ def test_canceled_running_task_is_stopped_and_settled(world, monkeypatch):
     ("failed", "HALTED: 예산 확인에서 실행 거부", "BUDGET", False),
     ("failed", "워커 시작 실패: ClientError", "INFRA_TRANSIENT", True),
     ("failed", "태스크 중지(exit=137): Essential container exited", "INFRA_TRANSIENT", True),
+    ("failed", "태스크 기동 실패: CannotPullContainerError", "INFRA_TRANSIENT", True),
     ("failed", "대기열에서 처리되지 않음(시간 초과)", "INFRA_TRANSIENT", True),
     ("failed", "S3 업로드 실패: EndpointConnectionError: x", "INFRA_TRANSIENT", True),
     ("failed", "NoSpeechError: 말소리를 찾지 못함(전사 0구간) — 분석할 발화 없음", "NO_SPEECH", False),   # ai #27 → 워커 형식

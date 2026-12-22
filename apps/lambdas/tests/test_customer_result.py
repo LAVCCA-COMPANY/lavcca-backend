@@ -777,7 +777,8 @@ def test_pre_run_rejections_are_all_server_fault():
     가능한 코드 = lavcca_budget_prepare_run·reserve_locked 의 거부 코드(0011·0015) + dispatcher 기본값."""
     for code in ("BUDGET_EXCEEDED", "BUDGET_HOLD", "BUDGET_UNAVAILABLE", "HALTED", "JOB_NOT_FOUND"):
         assert f"{code}: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES), code
-    for charged in ("태스크 중지(exit=137): x", "LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x"):   # L-2·L-3: 현행 차감
+    assert "태스크 기동 실패: CannotPullContainerError".startswith(cr.SYSTEM_FAULT_PREFIXES)   # L-1(7차): 증명된 기동 실패
+    for charged in ("태스크 중지(exit=137): x", "태스크 중지(exit=None): x", "LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x"):   # L-2·L-3: 현행 차감
         assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
 
 

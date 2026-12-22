@@ -262,6 +262,8 @@ def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
     if st == "NOT_CHECKED":
         if why not in NOT_CHECKED_RULE:
             raise ConversionError(f"{code}: NOT_CHECKED 사유가 계약 규칙 밖")
+        if why == "no_checkable_media" and visual:   # 화면 라벨만 있는 항목: 화면 검사가 실패해 엔진이 '검사할 매체 없음'으로 적었다(E-3)
+            return "undetermined", "visual_incomplete"
         return NOT_CHECKED_RULE[why]
     if st == "UNCERTAIN":
         return "undetermined", "undetermined"
@@ -291,6 +293,8 @@ def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
 SHEET_REF_RE = re.compile(r"\[([1-9][0-9]{0,5}|0)\](?:\s*[~\-–]\s*\[([1-9][0-9]{0,5}|0)\])?"
                           r"\s*(?:번\s*)?칸(?:에서는|에서|에는|에)\s+(?=\S)")
 _NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
+# 괄호 없는 칸·프레임·시트 번호("3번 칸", "프레임 12") — 엔진 strip_frame_refs 는 [n] 만 지운다
+_FRAME_WORD_RE = re.compile(r"\d+\s*번?\s*째?\s*(?:칸|프레임|시트)|(?:칸|프레임|시트)\s*\d+")
 _QUOTED_RE = re.compile(r"""'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』""")   # 엔진 risk_labels._QUOTED 와 같다
 
 
@@ -332,7 +336,8 @@ def _hits(job_id, scoring, frames=False) -> list:
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
         # E-2: 칸·시트 번호는 엔진이 지운다(strip_frame_refs). 인용부호 밖에 번호 표기가 남았으면 내부 번호일 수 있다 — 내보내지 않는다
-        if loc == "frame" and _NUM_MARK_RE.search(_QUOTED_RE.sub("", h["evidence"] + "\n" + h["reason"])):
+        bare = _QUOTED_RE.sub("", h["evidence"] + "\n" + h["reason"]) if loc == "frame" else ""
+        if bare and (_NUM_MARK_RE.search(bare) or _FRAME_WORD_RE.search(bare)):
             raise ConversionError(f"{label}: 화면 히트 근거에 번호 표기")
         # v2.3.9 는 판정 근거를 score_note 에 먼저 쓰게 한다. 비어 있으면 모델이 옛 형식으로 답한 것 — reason 이 내부 근거일 수 있다
         if not (isinstance(h.get("score_note"), str) and h["score_note"].strip()):
@@ -363,7 +368,9 @@ def _hits(job_id, scoring, frames=False) -> list:
 
 
 def _visual(scoring, version) -> tuple:
-    """화면 분석 기록(v2.4.2) → (visual.status 또는 None, 화면 라벨을 못 본 항목 코드 집합). 기록끼리 어긋나면 추정하지 않는다."""
+    """화면 분석 기록(v2.4.2) → (visual.status 또는 None, 화면 라벨을 못 본 항목 코드 집합, 영향 범위 모름). 기록끼리 어긋나면 추정하지 않는다.
+    visual.status=ok 라도 화면 모델이 판정 불가로 적은 항목(visual.uncertain — 엔진은 항목 판정에 넣지 않는다)은 화면 라벨을 못 본 것이다.
+    항목 코드가 계약 15개 밖이면 어느 항목인지 모른다 → 영향 범위 모름(E-4 보수 판정)."""
     visual = scoring.get("visual")
     status = visual.get("status") if isinstance(visual, dict) else None
     if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
@@ -380,7 +387,18 @@ def _visual(scoring, version) -> tuple:
         items.add(code)
     if status != "ok" and any(isinstance(h, dict) and h.get("location") == "frame" for h in scoring.get("hits") or []):
         raise ConversionError("화면 분석이 끝나지 않았는데 화면 히트가 있음")
-    return status, items
+    unscoped = status in VISUAL_FAILED and not items
+    unsure = visual.get("uncertain") if status == "ok" else None
+    if unsure is not None and not (isinstance(unsure, list) and all(isinstance(u, dict) for u in unsure)):
+        raise ConversionError("visual.uncertain 형식")
+    if len(unsure or []) >= 20:   # 엔진이 앞 20개만 남긴다(mvp [:20]) — 잘렸을 수 있다
+        unscoped = True
+    for u in unsure or []:
+        if isinstance(u.get("item"), str) and u["item"] in ITEMS:
+            items.add(u["item"])
+        else:
+            unscoped = True
+    return status, items, unscoped
 
 
 def _axis(axis, items, unexplained=False) -> dict:
@@ -455,10 +473,9 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):
         raise ConversionError("항목 집합이 계약 15개와 다름")
     copyright_ = _copyright(job, report, job_result)
-    vis, vis_items = _visual(scoring, version)
+    # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
+    _, vis_items, visual_unscoped = _visual(scoring, version)
     hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
-    # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 기록이 없다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
-    visual_unscoped = vis in VISUAL_FAILED and not vis_items
 
     items = []
     for code, (axis, name) in ITEMS.items():
