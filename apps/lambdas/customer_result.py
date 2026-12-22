@@ -63,7 +63,7 @@ SUGGESTION = {
 }
 COPYRIGHT_SUGGESTION = ("mute_or_replace", ("해당 음원·영상을 삭제하거나 사용 권한이 있는 소재로 바꾸세요",
                                             "사용 권한을 확인하고, 없으면 교체를 권장합니다", "출처 표기와 사용 범위를 확인하세요"))
-# E-5(PM 6차): 화면 히트(location frame)의 제안 — "발언"을 쓰지 않는다. 문구는 PD-04 미승인(WORDING_APPROVED). 동작(action) 값은 같다
+# E-5(PM 6차): 화면 히트(location frame)의 제안 — "발언"을 쓰지 않는다. 문구는 PM 12차 승인. 동작(action) 값은 같다
 _DEFAULT_FRAME_SUGGESTION = ("rephrase", ("해당 장면을 삭제하거나 가림·편집 처리하세요", "해당 장면의 편집을 권장합니다",
                                           "장면이 오해를 부르지 않는지 검토하세요"))
 FRAME_SUGGESTION = {
@@ -75,7 +75,7 @@ FRAME_SUGGESTION = {
 }
 _TEXT_INDEX = {"DANGER": 0, "ALERT": 1, "CARE": 2}
 
-# §5 오류 코드 → (retryable, fault). 고객 문구는 PD-04 미승인(A6) — 아래 MESSAGES 는 전부 임시 문구다.
+# §5 오류 코드 → (retryable, fault). 고객 문구는 PD-04 승인(PM 6차 기본 방향·12차 최종).
 ERROR_POLICY = {
     "VIDEO_TOO_LONG": (False, "customer"), "VIDEO_UNREADABLE": (False, "customer"), "TIMEOUT": (False, "system"),
     "ANALYSIS_FAILED": (False, "system"), "REPORT_MISSING": (True, "system"), "UPLOAD_FAILED": (True, "system"),
@@ -86,8 +86,8 @@ ERROR_POLICY = {
     "NO_AUDIO": (False, "customer"), "NO_SPEECH": (False, "customer"), "ANALYSIS_LIMIT_REACHED": (False, "system"),
     "RESULT_UNCONFIRMED": (False, "system"), "REFERENCE_INCOMPLETE": (False, "system"),
 }
-WORDING_APPROVED = False   # PD-04 승인 전. 배포 전 PM 승인 문구로 바꾸고 True 로(infra/README 배포 절차 확인 항목)
-MESSAGES = {   # r3.5 후보본 §D 문구 안(PM 승인 전 — WORDING_APPROVED)
+WORDING_APPROVED = True    # PD-04: PM 12차(2026-12-22) 문구 6개·화면 편집 제안 최종 승인, 6차 기본 방향 승인 — 문구 값은 그대로
+MESSAGES = {   # r3.5 후보본 §D 문구(PM 승인 — WORDING_APPROVED)
     "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 길이를 줄여 다시 요청해 주세요.",
     "VIDEO_UNREADABLE": "영상을 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
     "TIMEOUT": "처리 시간이 초과되어 분석을 마치지 못했습니다.",

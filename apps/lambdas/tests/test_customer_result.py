@@ -797,7 +797,7 @@ def test_error_tables_cover_contract_codes():
     banned = ("예산", "Gemini", "LLM", "Proxy", "BUDGET", "$", "토큰")   # PD-04: 내부 코드·비용·공급자 미노출
     assert not [m for m in cr.MESSAGES.values() if any(b in m for b in banned)]
     assert all(cr.MESSAGES.values())
-    assert cr.WORDING_APPROVED is False   # PD-04 승인 전. 승인 문구로 바꿀 때 이 줄도 같이 바꾼다(A6)
+    assert cr.WORDING_APPROVED is True    # PD-04 PM 12차 최종 승인. 문구를 바꾸면 PM 재승인 후 이 줄과 함께
 
 
 def test_failed_result_never_invents_risk_model():
