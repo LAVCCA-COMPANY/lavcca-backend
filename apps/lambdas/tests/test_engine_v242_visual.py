@@ -1,7 +1,7 @@
 """
 엔진 v2.4.2(ai PR #37 후보 49b56a9, 미병합) 화면 분석 합성 fixture 16종 — tests/fixtures/gen_engine_v242_visual_synthetic.py.
-(a) 지금 동작: 상한 v2.3.9 라 전부 ConversionError(고객 결과 없음).
-(b) PM 6차 E-1~E-5 수용 시험: strict xfail — 변환기 구현(엔진 #37 확정 SHA 뒤)이 들어오면 XPASS 로 깨져 정식 시험으로 돌린다.
+(a) 근거가 부족하거나 기록이 어긋난 화면 결과는 변환 거부(PM 7차).
+(b) PM 6차 E-1~E-5 수용 시험: PM 7차 잠정 구현(#37 49b56a9)으로 정식 시험. #37 병합 뒤 확정 SHA 로 fixture 를 다시 만들고 다시 돌린다.
     E-6(화면 근거 = 화면 묘사임을 계약에 명시)은 계약 문서 항목이라 build 시험이 없다.
 """
 import copy
@@ -29,7 +29,7 @@ def _v242_supported() -> bool:
 
 
 # 변환기가 v2.4.2 를 받기 전에만 xfail — 받는 순간 아래 수용 시험 전부가 필수가 된다(버전만 올린 구현을 막는다, 독립 검수 M-2)
-PENDING = pytest.mark.xfail(not _v242_supported(), strict=True, reason="엔진 #37 확정 SHA 뒤 변환기 구현 — PM 6차")
+PENDING = pytest.mark.xfail(not _v242_supported(), strict=True, reason="변환기가 v2.4.2 를 받기 전 — PM 6차")
 # c11(화면 히트 score_note=None)은 변환 규칙 미정 — 공통 수용 시험에서 뺀다
 COMMON = sorted(k for k in CASES if not k.startswith("c11_"))
 VISUAL_FAILED = ("c04_", "c05_", "c06_", "c07_", "c08_no_frames")
@@ -107,12 +107,37 @@ def test_fixture_engine_already_strips_frame_refs_and_identity_guess():
     assert not [h for h in hits["c12_visual_hold_safe_uncounted"] if h["counted"] and h["level"] in cr.RISKY]
 
 
-# ── (a) 지금 동작 ──────────────────────────────────────────────
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_current_converter_refuses_v242(name):
-    assert cr.MAX_VERSION == (2, 3, 9)
+# ── (a) 근거가 부족한 화면 결과는 변환 거부(PM 7차) ──────────────────────────
+def test_visual_hit_without_score_note_is_refused():
+    """c11: 화면 히트의 score_note 가 비었다 — reason 을 고객 문장으로 볼 근거가 없어 기존 거부 정책 그대로."""
     with pytest.raises(cr.ConversionError):
-        _build(CASES[name])
+        _build(CASES["c11_visual_score_note_none"])
+
+
+@pytest.mark.parametrize("mutate", ["frame_on_v239", "frame_without_time", "frame_number_left", "unchecked_but_visual_ok",
+                                    "unchecked_reason_mismatch", "unknown_visual_status", "frame_hit_but_visual_failed"])
+def test_inconsistent_visual_records_are_refused(mutate):
+    c = copy.deepcopy(CASES["c02_visual_hits_with_subtitle"])
+    s = c["report"]["risk_scoring"]
+    fh = next(h for h in s["hits"] if h.get("location") == "frame")
+    if mutate == "frame_on_v239":
+        s.pop("visual")
+        s["version"] = "risk-labels/v2.3.9"
+    elif mutate == "frame_without_time":
+        fh["start_sec"] = None
+    elif mutate == "frame_number_left":
+        fh["evidence"] = "[3] 칸에 손가락 욕 장면"
+    elif mutate == "unchecked_but_visual_ok":
+        s["items"]["A01"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A01L08"]}
+    elif mutate == "unchecked_reason_mismatch":
+        c = copy.deepcopy(CASES["c04_visual_failed_no_meta"])
+        c["report"]["risk_scoring"]["items"]["A01"]["visual_unchecked"]["reason"] = "budget_exceeded"
+    elif mutate == "unknown_visual_status":
+        s["visual"]["status"] = "partial"
+    elif mutate == "frame_hit_but_visual_failed":
+        s["visual"]["status"] = "failed"
+    with pytest.raises(cr.ConversionError):
+        _build(c)
 
 
 # ── E-1 지원 버전 = v2.3.9·v2.4.2 두 개만(연속 범위 아님) ─────────────────

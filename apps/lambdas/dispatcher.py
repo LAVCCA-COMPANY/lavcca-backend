@@ -486,7 +486,11 @@ def task_stopped(event, context=None):
         out["ok"] = True
     else:
         # 이 태스크의 시도가 아직 현재 running 일 때만. 워커가 이미 끝냈거나 새 시도가 잡았으면 바뀌는 행이 없다
-        reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
+        # PM 7차: 컨테이너가 분석 전에 뜨지 못한 것이 ECS 기록으로 증명될 때만(기동 실패 코드 + 종료 코드 없음 + 실행 시작 기록 없음)
+        # 서버 귀책 앞머리로 적는다(L-1 면제). exit=None 하나만으로는 단정하지 않는다 — 그 밖은 아래 "태스크 중지"(L-2 차감)
+        started = exit_code is not None or d.get("startedAt") or d.get("stopCode") != "TaskFailedToStart"
+        reason = (f"태스크 중지(exit={exit_code}): " if started else "태스크 기동 실패: ") + str(d.get("stoppedReason", ""))
+        reason = reason[:500]
         out["marked_failed"] = _jobs(job_id, "eq.running", _failed(reason), attempt_id)
     out["settle"] = _settle(job_id, attempt_id, d, exit_code)
     return out

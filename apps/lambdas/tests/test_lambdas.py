@@ -311,6 +311,26 @@ def _stopped(exit_code, job_id="j1", attempt="0b7f2a3e-1111-4c1a-9d2e-0000000000
                        "containers": [{"name": "worker", "exitCode": exit_code}]}}
 
 
+@pytest.mark.parametrize("exit_code, extra, exempt", [
+    (None, {"stopCode": "TaskFailedToStart", "stoppedReason": "CannotPullContainerError: x"}, True),   # 증명됨
+    (None, {"stopCode": "TaskFailedToStart", "startedAt": "2026-12-22T01:00:00Z"}, False),   # 실행 시작 기록 있음
+    (None, {"stopCode": "EssentialContainerExited"}, False),   # exit=None 만으로는 단정하지 않는다
+    (None, {}, False),
+    (137, {"stopCode": "TaskFailedToStart"}, False),   # 종료 코드가 있다 = 컨테이너가 돌았다
+])
+def test_task_start_failure_is_server_fault_only_when_proven(env, exit_code, extra, exempt):
+    """PM 7차: 분석 전 서버 귀책 기동 실패가 ECS 기록으로 증명될 때만 L-1 면제 앞머리. 나머지는 태스크 중지(L-2 차감)."""
+    import customer_result
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
+    dispatcher._clients = {"supa": sb}
+    ev = _stopped(exit_code)
+    ev["detail"].update(extra)
+    dispatcher.task_stopped(ev)
+    err = sb.jobs["j1"]["error"]
+    assert sb.jobs["j1"]["status"] == "failed" and err.startswith(customer_result.SYSTEM_FAULT_PREFIXES) is exempt, err
+    assert err.startswith("태스크 기동 실패" if exempt else "태스크 중지(")
+
+
 def test_task_stopped_marks_failed(env):
     sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
     dispatcher._clients = {"supa": sb}

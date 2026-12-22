@@ -20,7 +20,12 @@ SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 상한 = v2.3.9
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
 # 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
-MAX_VERSION = (2, 3, 9)   # 검증한 최신 엔진(ai ebbec4d, PM 2026-12-21). v2.3.10·v2.4.0 은 계약·호환성 검증 전 — 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
+# E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
+# v2.4.2 = ai PR #37 잠정 기준 49b56a9(미병합, PM 7차) — 병합 확정 SHA 와 대조 전에는 호환 완료가 아니다
+SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2))
+VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
+VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)
+VISUAL_FAILED = ("no_frames", "failed", "budget_exceeded")   # 화면 라벨을 보지 못한 상태 — 영향 항목에 visual_unchecked 가 붙는다
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
 
@@ -57,6 +62,16 @@ SUGGESTION = {
 }
 COPYRIGHT_SUGGESTION = ("mute_or_replace", ("해당 음원·영상을 삭제하거나 사용 권한이 있는 소재로 바꾸세요",
                                             "사용 권한을 확인하고, 없으면 교체를 권장합니다", "출처 표기와 사용 범위를 확인하세요"))
+# E-5(PM 6차): 화면 히트(location frame)의 제안 — "발언"을 쓰지 않는다. 문구는 PD-04 미승인(WORDING_APPROVED). 동작(action) 값은 같다
+_DEFAULT_FRAME_SUGGESTION = ("rephrase", ("해당 장면을 삭제하거나 가림·편집 처리하세요", "해당 장면의 편집을 권장합니다",
+                                          "장면이 오해를 부르지 않는지 검토하세요"))
+FRAME_SUGGESTION = {
+    "B02": ("remove", ("해당 장면 구간 삭제를 강력히 권고합니다", "삭제 또는 재편집을 권장합니다", "맥락 설명 추가를 검토하세요")),
+    "B05": SUGGESTION["B05"],
+    "A03": ("rephrase", ("개인을 식별할 수 있는 화면 정보를 가리거나 삭제하세요", "식별 정보 가림 처리를 권장합니다", "당사자 동의 여부를 확인하세요")),
+    "B04": ("rephrase", ("해당 장면을 삭제하거나 가림 처리하세요", "해당 장면의 편집을 권장합니다", "노출 수위를 검토하세요")),
+    "C01": SUGGESTION["C01"],
+}
 _TEXT_INDEX = {"DANGER": 0, "ALERT": 1, "CARE": 2}
 
 # §5 오류 코드 → (retryable, fault). 고객 문구는 PD-04 미승인(A6) — 아래 MESSAGES 는 전부 임시 문구다.
@@ -110,7 +125,8 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 SYSTEM_FAULT_PREFIXES = ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
                          "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
                          "태스크 중지 요청", "Gemini 일시 장애",
-                         "JOB_NOT_FOUND: 예산 확인")   # L-1(PM 6차): 실행 전 거부의 나머지 코드(dispatcher "<코드>: 예산 확인에서 실행 거부")
+                         "JOB_NOT_FOUND: 예산 확인",   # L-1(PM 6차): 실행 전 거부의 나머지 코드(dispatcher "<코드>: 예산 확인에서 실행 거부")
+                         "태스크 기동 실패")   # L-1(PM 7차): dispatcher 가 ECS 기동 실패 증명(TaskFailedToStart·종료 코드 없음·시작 기록 없음)일 때만 쓴다
 # retry_later 는 문구와 무관하게 면제한다(0019): 워커·dispatcher 가 일시 장애·중지·대기 한도에만 쓰는 상태라 상태 자체가 서버 기록이다 —
 # 같은 장애가 예외 경로("TransientAPIError: …")로 적혀도 다르게 차감되지 않는다(PM 5차)
 
@@ -148,7 +164,7 @@ def _check_version(report) -> str:
     num = tuple(int(x) for x in m.groups())   # 문자열 비교 금지
     if num < MIN_VERSION:
         raise LegacyResult()
-    if num > MAX_VERSION:   # 미검증 새 엔진은 이전 결과 형식이 아니다 — 아래 형식 확인보다 먼저
+    if num not in SUPPORTED_VERSIONS:   # 미검증 새 엔진은 이전 결과 형식이 아니다 — 아래 형식 확인보다 먼저
         raise ConversionError(f"검증 안 된 엔진 버전 {v}")
     hits = report["risk_scoring"].get("hits")
     if hits is not None and (not isinstance(hits, list) or not all(isinstance(h, dict) for h in hits)):
@@ -240,8 +256,8 @@ def _suggest(rule, level, location, needs_review) -> dict:
     return {"action": action, "text": ("사람 확인 후 " + text) if needs_review else text}
 
 
-def _item_status(code, v, copyright_status, gaps=False) -> tuple:
-    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4)."""
+def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
+    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4). visual = 이 항목의 화면 라벨을 보지 못함(E-3·E-4)."""
     st, why = v.get("status"), v.get("status_reason")
     if st == "NOT_CHECKED":
         if why not in NOT_CHECKED_RULE:
@@ -264,6 +280,8 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
         return "checked", None
     if gaps:   # ⑦-2(R4): 자막 근거가 빠졌다 — 검사했다고도 SAFE 라고도 하지 않는다(CARE 이상 등급은 build 가 남긴다)
         return "undetermined", "transcript_incomplete"
+    if visual:   # E-3·E-4(PM 6차): 화면 판정 실패·한도·프레임 없음 — 미지원 매체(media_not_supported)가 아니다. SAFE 를 내지 않는다
+        return "undetermined", "visual_incomplete"
     if v.get("unchecked_labels"):
         return "partially_checked", "media_not_supported"
     return "checked", None
@@ -273,6 +291,7 @@ def _item_status(code, v, copyright_status, gaps=False) -> tuple:
 SHEET_REF_RE = re.compile(r"\[([1-9][0-9]{0,5}|0)\](?:\s*[~\-–]\s*\[([1-9][0-9]{0,5}|0)\])?"
                           r"\s*(?:번\s*)?칸(?:에서는|에서|에는|에)\s+(?=\S)")
 _NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
+_QUOTED_RE = re.compile(r"""'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』""")   # 엔진 risk_labels._QUOTED 와 같다
 
 
 def screen_quote(text, first, last) -> tuple:
@@ -294,8 +313,9 @@ def screen_quote(text, first, last) -> tuple:
     return (rest, False) if ok else (text, True)
 
 
-def _hits(job_id, scoring) -> list:
-    """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트."""
+def _hits(job_id, scoring, frames=False) -> list:
+    """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트.
+    frames = 화면 히트(location frame)를 받는 판(E-2)."""
     by_label = {}
     for h in scoring.get("hits") or []:
         if not isinstance(h, dict) or h.get("status") != "hit" or h.get("counted") is not True or h.get("level") not in RISKY:
@@ -304,11 +324,16 @@ def _hits(job_id, scoring) -> list:
         if not isinstance(label, str) or item not in ITEMS or not _num(h.get("score")) or not 0 <= h["score"] <= 100:
             raise ConversionError("히트 형식(label·item·score)")
         start, end, loc = h.get("start_sec"), h.get("end_sec"), h.get("location")
-        if (loc not in (None, "title", "description") or not all(x is None or _num(x) for x in (start, end))
-                or (loc is not None and (start is not None or end is not None))):   # D9: 제목·설명 히트는 시간 없음
+        if (loc not in (None, "title", "description") + (("frame",) if frames else ())
+                or not all(x is None or _num(x) for x in (start, end))
+                or (loc in ("title", "description") and (start is not None or end is not None))   # D9: 제목·설명 히트는 시간 없음
+                or (loc == "frame" and not (_num(start) and _num(end) and 0 <= start <= end))):   # E-2: 화면 히트는 시간 필수
             raise ConversionError(f"{label}: 히트 위치 형식")
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
+        # E-2: 칸·시트 번호는 엔진이 지운다(strip_frame_refs). 인용부호 밖에 번호 표기가 남았으면 내부 번호일 수 있다 — 내보내지 않는다
+        if loc == "frame" and _NUM_MARK_RE.search(_QUOTED_RE.sub("", h["evidence"] + "\n" + h["reason"])):
+            raise ConversionError(f"{label}: 화면 히트 근거에 번호 표기")
         # v2.3.9 는 판정 근거를 score_note 에 먼저 쓰게 한다. 비어 있으면 모델이 옛 형식으로 답한 것 — reason 이 내부 근거일 수 있다
         if not (isinstance(h.get("score_note"), str) and h["score_note"].strip()):
             raise ConversionError(f"{label}: score_note 없음(reason 을 고객 문장으로 볼 수 없음)")
@@ -318,7 +343,9 @@ def _hits(job_id, scoring) -> list:
         best = max(hs, key=lambda h: h["score"])   # 같은 점수면 먼저 나온 것
         if len({h["item"] for h in hs}) != 1:
             raise ConversionError(f"{label}: 라벨 하나가 여러 항목")
-        review = any(h.get("manual_review") is True for h in hs)
+        # 인물 추정(identity_guess)은 엔진이 이름을 지우고 사람 확인으로 돌린다 — 표식만 있어도 사람 확인
+        review = any(h.get("manual_review") is True or "identity_guess" in (h.get("flags") or ()) for h in hs)
+        frame = any(h.get("location") == "frame" for h in hs)
         occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": h.get("location")} for h in hs),
                      key=lambda o: (o["start_sec"] is None, o["start_sec"] or 0))
         item = best["item"]
@@ -328,10 +355,32 @@ def _hits(job_id, scoring) -> list:
             "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
             "hit_level": best["level"], "occurrences": occ,
             "evidence": {"quote": best["evidence"], "reason": best["reason"]},
-            "suggestion": _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review),
+            "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
+                           else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
             "needs_review": review,
         })
     return out
+
+
+def _visual(scoring, version) -> tuple:
+    """화면 분석 기록(v2.4.2) → (visual.status 또는 None, 화면 라벨을 못 본 항목 코드 집합). 기록끼리 어긋나면 추정하지 않는다."""
+    visual = scoring.get("visual")
+    status = visual.get("status") if isinstance(visual, dict) else None
+    if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
+        raise ConversionError("visual 형식")
+    expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames"}.get(status)
+    items = set()
+    for code, v in scoring["items"].items():
+        vu = v.get("visual_unchecked") if isinstance(v, dict) else None
+        if vu is None:
+            continue
+        if not (isinstance(vu, dict) and vu.get("reason") == expect and isinstance(vu.get("labels"), list) and vu["labels"]
+                and all(isinstance(x, str) for x in vu["labels"])):
+            raise ConversionError(f"{code}: visual_unchecked 가 화면 분석 상태와 맞지 않음")
+        items.add(code)
+    if status != "ok" and any(isinstance(h, dict) and h.get("location") == "frame" for h in scoring.get("hits") or []):
+        raise ConversionError("화면 분석이 끝나지 않았는데 화면 히트가 있음")
+    return status, items
 
 
 def _axis(axis, items, unexplained=False) -> dict:
@@ -406,14 +455,17 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):
         raise ConversionError("항목 집합이 계약 15개와 다름")
     copyright_ = _copyright(job, report, job_result)
-    hits = _hits(job["id"], scoring)
+    vis, vis_items = _visual(scoring, version)
+    hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
+    # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 기록이 없다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
+    visual_unscoped = vis in VISUAL_FAILED and not vis_items
 
     items = []
     for code, (axis, name) in ITEMS.items():
         v = eng[code]
         if not isinstance(v, dict):
             raise ConversionError(f"{code}: 항목 형식")
-        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps))
+        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps), code in vis_items)
         lv = v.get("level") if v.get("level") in LEVELS else None   # UNKNOWN·null·N/A → null
         if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):   # SAFE → null
             lv = None
@@ -458,10 +510,10 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
             checks[kind] = (st is not None and ("risk" in st) == marked, marked)
     budget, unknown = "budget" in checks, "unknown" in checks
     budget_only = not unknown and checks.get("budget") == (True, False) and scoring["evaluation_status"] == "ok"
-    hidden = not budget_only and any(c != (True, True) for c in checks.values())
+    hidden = (not budget_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not budget_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
-                           or scoring["evaluation_status"] == "partial" or checks) else "ok"
+                           or scoring["evaluation_status"] == "partial" or checks or visual_unscoped) else "ok"
     unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not scoped))
     if unexplained:
         # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.

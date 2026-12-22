@@ -698,7 +698,7 @@ def test_pre_risk_label_report_is_legacy():
 
 
 def test_d6_numeric_compare_and_missing_scoring():
-    assert cr.MIN_VERSION == cr.MAX_VERSION == (2, 3, 9)
+    assert cr.MIN_VERSION == cr.SUPPORTED_VERSIONS[0] == (2, 3, 9)
     for newer in ("risk-labels/v2.3.10", "risk-labels/v2.4.0", "risk-labels/v9.0.0"):   # 문자열 비교면 "2.3.10" < "2.3.8"
         rep, jr = _engine(version=newer)
         with pytest.raises(cr.ConversionError):   # 검증 안 된 새 엔진은 새 신호를 놓칠 수 있다(리뷰 I1)
