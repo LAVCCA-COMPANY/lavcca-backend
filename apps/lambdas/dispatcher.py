@@ -129,7 +129,7 @@ def parse_sandbox(body: str) -> tuple[dict, str]:
 
 
 def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt_id: str, genre: str | None = None,
-                   principal: str | None = None) -> list:
+                   principal: str | None = None, max_video_sec: int | None = None) -> list:
     """입력은 고객 업로드 버킷, 결과는 데이터레이크 ai-output/{job_id}/attempts/{attempt_id}/(시도마다 따로 — 늦은 업로드가 서로 덮지 않는다)."""
     owner = f"{principal}/" if principal else ""   # sandbox: sandbox-output/<owner>/ (태스크 역할이 그 접두어만 쓸 수 있다)
     output = f"s3://{_env('OUTPUT_BUCKET')}/{_env('OUTPUT_PREFIX', 'ai-output/')}{owner}{job_id}/attempts/{attempt_id}/"
@@ -142,6 +142,8 @@ def worker_command(job_id: str, input_key: str, include_copyright: bool, attempt
         cmd.append("--no-copyright")
     if genre:
         cmd += ["--genre", genre]
+    if max_video_sec:
+        cmd += ["--max-video-sec", str(max_video_sec)]
     return cmd
 
 
@@ -196,7 +198,7 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
             overrides={**({"taskRoleArn": role} if sandbox else {}), "containerOverrides": [{
                 "name": _env("CONTAINER_NAME", "worker"),
                 "command": worker_command(job_id, key, msg.get("include_copyright", True), attempt_id, msg.get("genre"),
-                                          principal if sandbox else None)}] + signer},
+                                          principal if sandbox else None, msg.get("max_video_sec"))}] + signer},
         )
     except Exception as e:
         status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
@@ -235,6 +237,16 @@ def queued_max() -> int:
 
 def defer_seconds() -> int:
     return min(int(_env("DEFER_SECONDS", "120")), 900)
+
+
+def customer_video_limit() -> int | None:
+    """고객 작업에 워커로 넘길 영상 상한(초). 스위치가 꺼져 있으면 None. 값이 틀리면 설정 오류(작업을 잡기 전에 거부)."""
+    if os.getenv("CUSTOMER_WORKER_LIMIT_ENABLED") != "true":
+        return None
+    n = int(_env("CUSTOMER_MAX_VIDEO_SEC", "900"))
+    if not 1 <= n <= 1800:
+        raise RuntimeError(f"CUSTOMER_MAX_VIDEO_SEC 는 1~1800: {n}")
+    return n
 
 
 def max_defers() -> int:
@@ -352,6 +364,7 @@ def _bind(job_id: str, attempt_id: str) -> None:
 def dispatch(event, context=None):
     limit = max_running()
     max_defers(), per_owner_cap()   # 설정 오류면 배치 전체 거부(아무것도 띄우지 않음)
+    customer_limit = customer_video_limit()
     prefix = _env("UPLOAD_PREFIX", "uploads/")
     failures = []
     for rec in event.get("Records", []):
@@ -390,6 +403,10 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
+            # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
+            if claimed[0].get("user_id") and customer_limit:
+                msg = {**msg, "max_video_sec": customer_limit}
             if "risk_genre" in claimed[0]:   # 0013 뒤: 장르는 행이 기준(api 가 메시지보다 먼저 씀 — 늦게 온 옛 메시지와 달라도 reconcile 과 같은 값)
                 msg = {**msg, "genre": claimed[0]["risk_genre"]}
         except Exception as e:
@@ -469,7 +486,11 @@ def task_stopped(event, context=None):
         out["ok"] = True
     else:
         # 이 태스크의 시도가 아직 현재 running 일 때만. 워커가 이미 끝냈거나 새 시도가 잡았으면 바뀌는 행이 없다
-        reason = f"태스크 중지(exit={exit_code}): {d.get('stoppedReason', '')}"[:500]
+        # PM 7차: 컨테이너가 분석 전에 뜨지 못한 것이 ECS 기록으로 증명될 때만(기동 실패 코드 + 종료 코드 없음 + 실행 시작 기록 없음)
+        # 서버 귀책 앞머리로 적는다(L-1 면제). exit=None 하나만으로는 단정하지 않는다 — 그 밖은 아래 "태스크 중지"(L-2 차감)
+        started = exit_code is not None or d.get("startedAt") or d.get("stopCode") != "TaskFailedToStart"
+        reason = (f"태스크 중지(exit={exit_code}): " if started else "태스크 기동 실패: ") + str(d.get("stoppedReason", ""))
+        reason = reason[:500]
         out["marked_failed"] = _jobs(job_id, "eq.running", _failed(reason), attempt_id)
     out["settle"] = _settle(job_id, attempt_id, d, exit_code)
     return out
@@ -577,7 +598,8 @@ def reconcile(event=None, context=None):
     limit, delay = int(_env("RETRY_LATER_MAX", "1")), int(_env("RETRY_LATER_DELAY_SEC", "600"))
     since = retry_later_since()   # None = 4c 꺼짐. 이 시각 전에 제출된 작업은 재투입하지 않는다(배포 전 작업의 비승인 재실행 방지)
     for job in ([] if since is None else supabase().select("jobs", {
-            "status": "eq.retry_later", "lane": f"eq.{lane()}", "select": "*", "submitted_at": f"gt.{since}",
+            "status": "eq.retry_later", "lane": f"eq.{lane()}", "user_id": "is.null",   # M2(PM 2026-12-21): 고객 작업은 재투입하지 않는다
+            "select": "*", "submitted_at": f"gt.{since}",
             "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})", "order": "submitted_at.asc", "limit": "20"})):
         jid = job["id"]
         if not JOB_ID_RE.match(jid):

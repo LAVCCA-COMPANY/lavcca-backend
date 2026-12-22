@@ -1,7 +1,7 @@
 """
 customer_result.py(고객 결과 변환기) 테스트 — 계약 r3.4 §3·§4·§5·§6, D1~D12.
   ① 계약 §6 예시 6개를 엔진 입력으로 되돌려 만들고 출력이 예시와 같은지
-  ② 고정 엔진(ai ae0711e, v2.3.8) 합성 출력 7종(fixtures/engine_v238_synthetic.json)이 허용 목록대로 변환되는지
+  ② 고정 엔진(ai ae0711e, v2.3.8) 합성 출력 7종(fixtures/engine_v239_synthetic.json)이 허용 목록대로 변환되는지
   ③ 내부 값 누출 0, SAFE 금지, 계약 밖 입력은 변환 오류, D1 반올림, D6 버전
 """
 import copy
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import customer_result as cr   # noqa: E402
 
-FIX = json.loads((Path(__file__).parent / "fixtures/engine_v238_synthetic.json").read_text(encoding="utf-8"))["cases"]
+FIX = json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]
 
 
 # ── 엔진 입력 만들기(§6 예시 역구성) ────────────────────────────────────────
@@ -28,12 +28,12 @@ def _item(status="CHECKED", reason=None, level="SAFE", hold=0, unchecked=("M03-l
 def _hit(label, item, score, level, start=None, end=None, loc=None, review=False):
     return {"label": label, "item": item, "label_name": f"(라벨명 {label})", "status": "hit", "counted": True,
             "score": score, "level": level, "start_sec": start, "end_sec": end, "location": loc,
-            "evidence": "(인용)", "reason": "(판정 이유)", "manual_review": review,
+            "evidence": "(인용)", "reason": "(판정 이유)", "score_note": "(내부 근거)", "manual_review": review,
             "s": 0.8, "f": 0.4, "p": 0.6, "m": 0.6, "h_index": 70.0, "cm_llm": "CM2", "flags": []}
 
 
 def _engine(items=None, hits=(), cr_level="SAFE", requested=True, cr_ok=True, genre=("G02", "게임"),
-            version="risk-labels/v2.3.2", duration=287.0):
+            version="risk-labels/v2.3.9", duration=287.0):
     its = {c: _item() for c in cr.ITEMS}
     if requested and cr_ok:
         its["B03"] = _item(reason="copyright_detector", level={"LOW": "CARE", "MEDIUM": "ALERT", "HIGH": "DANGER"}.get(cr_level, cr_level))
@@ -70,10 +70,10 @@ def test_example_6_1_ok_with_risk():
     out = cr.build(_job(j, name="game_stream.mp4"), rep, jr)
     assert out["status"] == "ok" and out["error"] is None and out["error_details"] == []
     assert out["generated_at"] == "2026-12-09T10:00:00+09:00"
-    assert out["engine"] == {"risk_model": "risk-labels/v2.3.2", "suggestion_rules": "suggestion-rules/v1"}
+    assert out["engine"] == {"risk_model": "risk-labels/v2.3.9", "suggestion_rules": "suggestion-rules/v1"}
     assert out["video"] == {"input_name": "game_stream.mp4", "duration_sec": 287.0, "source_id": None}
     assert out["genre"] == {"code": "G02", "name": "게임"}
-    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "excluded_items": []}
+    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []}
     assert out["axes"]["A"] == {"name": "커뮤니티", "level": "CARE", "check_status": "complete", "incomplete_items": [],
                                 "excluded_items": [], "driving_items": ["A05"]}
     assert out["axes"]["B"]["level"] == "ALERT" and out["axes"]["B"]["driving_items"] == ["B01"]
@@ -110,7 +110,7 @@ def test_example_6_3_partial_b_axis_failed():
                       hits=[_hit("A07L02", "A07", 57.0, "ALERT", 412.5, 418.0)])
     out = cr.build(_job(j, status="partial", name="talk.mp4"), rep, jr)
     assert out["status"] == "partial"
-    assert out["coverage"] == {"status": "partial", "excluded_items": [], "incomplete_items": [
+    assert out["coverage"] == {"status": "partial", "excluded_items": [], "reference_incomplete_items": [], "incomplete_items": [
         {"code": "A03", "check_status": "pending_review"}, {"code": "A07", "check_status": "undetermined"},
         {"code": "B01", "check_status": "failed"}, {"code": "B02", "check_status": "failed"},
         {"code": "B04", "check_status": "failed"}, {"code": "B05", "check_status": "failed"}]}
@@ -137,10 +137,10 @@ def test_example_6_4_failed():
         "schema": "lavcca.result/v1", "job_id": "d" * 32, "status": "failed", "generated_at": "2026-12-09T10:00:00+09:00",
         "engine": {"risk_model": None, "suggestion_rules": "suggestion-rules/v1"},   # 예시는 v2.3.2 — 분석 전 실패는 버전을 모른다(R35-2)
         "video": {"input_name": "broken.mp4", "duration_sec": None, "source_id": None},
-        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "excluded_items": []},
+        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "reference_incomplete_items": [], "excluded_items": []},
         "axes": None, "reference_c": None, "items": [], "hits": [],
         "copyright": {"requested": True, "status": "failed", "level": None, "suggestion": None},
-        "error": {"code": "VIDEO_UNREADABLE", "message": "영상 길이를 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
+        "error": {"code": "VIDEO_UNREADABLE", "message": "영상을 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
                   "retryable": False, "fault": "customer"},
         "error_details": []}
     assert cr.build_failed(_job("d" * 32, "failed", requested=False), cr.job_error("failed", ""))["copyright"]["status"] == "not_requested"
@@ -150,7 +150,8 @@ def test_example_6_5_copyright_not_requested():
     rep, jr = _engine(requested=False, genre=("G10", "테크·리뷰"))
     out = cr.build(_job("e" * 31 + "5", requested=False, name="review.mp4"), rep, jr)
     assert out["status"] == "ok" and out["video"]["source_id"] is None   # 예시는 가상 ID — 입력 경로가 없어 항상 null
-    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "excluded_items": [{"code": "B03", "check_status": "not_requested"}]}
+    assert out["coverage"] == {"status": "complete", "incomplete_items": [], "reference_incomplete_items": [],
+                               "excluded_items": [{"code": "B03", "check_status": "not_requested"}]}
     assert out["axes"]["B"] == {"name": "플랫폼", "level": "SAFE", "check_status": "complete", "incomplete_items": [],
                                 "excluded_items": ["B03"], "driving_items": []}
     assert _pick(out, ("B03",)) == [{"code": "B03", "name": "저작권 리스크", "axis": "B", "level": None, "check_status": "not_requested",
@@ -181,7 +182,7 @@ def test_example_6_6_copyright_failed_and_undetermined():
 def test_copyright_failure_only_is_primary():
     rep, jr = _engine(cr_ok=False)
     out = cr.build(_job("j1", "partial"), rep, jr)
-    assert out["error"]["code"] == "COPYRIGHT_FAILED" and out["error"]["retryable"] is True and out["error_details"] == []
+    assert out["error"]["code"] == "COPYRIGHT_FAILED" and out["error"]["retryable"] is False and out["error_details"] == []   # PM 4차: 유료 재요청을 권하지 않는다
 
 
 # ── §4 편집 제안 ───────────────────────────────────────────────────────────
@@ -238,10 +239,10 @@ def _fx(name, status=None, requested=True):
     ("partial_b_failed", "partial", "ANALYSIS_INCOMPLETE"),
     ("copyright_failed_c_uncertain", "partial", "COPYRIGHT_FAILED"),
 ])
-def test_engine_v238_fixtures_convert(name, want_status, want_error):
+def test_engine_fixtures_convert(name, want_status, want_error):
     out = cr.build(*_fx(name))
     assert out["status"] == want_status and (out["error"] or {}).get("code") == want_error
-    assert out["engine"]["risk_model"] == "risk-labels/v2.3.8" and len(out["items"]) == 15
+    assert out["engine"]["risk_model"] == "risk-labels/v2.3.9" and len(out["items"]) == 15
     assert out["genre"] == {"code": "G02", "name": FIX[name]["report"]["risk_scoring"]["genre"]["name"]}
 
 
@@ -260,21 +261,299 @@ def test_engine_fixture_not_requested():
     assert out["coverage"]["excluded_items"] == [{"code": "B03", "check_status": "not_requested"}]
 
 
-def test_c_axis_only_incomplete_is_ok_per_contract_3_4():
-    """R2(PM 결정 전): 엔진·워커는 partial(C-12), 계약 §3-4 고객 결과는 ok. C 항목은 undetermined 로 남는다(SAFE 아님)."""
-    job, rep, jr = _fx("c_only_uncertain")
-    assert job["status"] == "partial"
+def _partial(name, error):
+    job, rep, jr = _fx(name, "partial")
+    return cr.build(dict(job, error=error), rep, jr)
+
+
+def test_r2_c_axis_only_incomplete_is_partial():
+    """R2(PM 2026-12-21): C 항목만 미완료여도 partial. 워커 기록이 그렇다고 할 때만 REFERENCE_INCOMPLETE, A·B 축은 그대로."""
+    out = _partial("c_only_uncertain", "PARTIAL_RECORD_ONLY: C02")
+    assert (out["status"], out["coverage"]["status"], out["error"]["code"]) == ("partial", "partial", "REFERENCE_INCOMPLETE")
+    assert out["coverage"]["incomplete_items"] == [] and out["error_details"] == []
+    assert out["coverage"]["reference_incomplete_items"] == [{"code": "C02", "check_status": "undetermined"}]
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert _pick(out, ("C02",))[0]["level"] is None
+
+
+@pytest.mark.parametrize("error", ["LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x", None])
+def test_r2_c_incomplete_without_record_only_mark_is_not_reference_only(error):
+    out = _partial("c_only_uncertain", error)
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["retryable"] is False
+    assert out["error_details"] == [{"code": "REFERENCE_INCOMPLETE", "items": ["C01", "C02"]}]   # 영향 범위 모름 → C01 도 판정 불가
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [(None, "incomplete")] * 2
+    assert not [i for i in out["items"] if i["level"] == "SAFE" and i["code"] != "B03"]
+
+
+def test_refine_or_tier2_budget_exhaustion_keeps_grades_but_stays_partial():
+    """엔진 검토(이지후, PM 3차): 교정·Tier2 예산 소진은 위험 항목 판정에 영향이 없다 — 전사 누락 표시도 없다.
+    작업은 partial 로 남고(완료로 보이지 않음) 축 등급은 그대로다. 재요청을 권하지 않는다."""
+    job, rep, jr = _fx("no_copyright_clean", "partial", requested=False)
+    rep["meta"].update(refine_failed_budget=4, llm_budget_exceeded=[{"stage": "refine"}, {"stage": "tier2"}])
+    rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified", "hold_reason": "budget_exceeded"}]}
+    assert rep["risk_scoring"]["evaluation_status"] == "ok" and not rep["risk_scoring"]["transcript_gaps"]
+    out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine)"), rep, jr)
+    assert (out["status"], out["coverage"]["status"]) == ("partial", "partial")
+    assert (out["error"]["code"], out["error"]["retryable"], out["error_details"]) == ("ANALYSIS_INCOMPLETE", False, [])
+    assert out["error"]["message"] == "일부 분석 과정이 완료되지 않았습니다. 확인된 위험 등급은 유지됩니다."   # N-2: 못 한 항목이 있다고 말하지 않는다
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert all(i["check_reason"] != "transcript_incomplete" for i in out["items"])
+
+
+def test_budget_exhaustion_with_risky_grades_keeps_them():
+    job, rep, jr = _fx("ok_copyright_care", "partial")
+    before = cr.build(dict(job, status="ok"), copy.deepcopy(rep), jr)
+    rep["meta"].update(refine_failed_budget=1, llm_budget_exceeded=[{"stage": "refine"}])
+    out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert (out["axes"], out["items"], out["hits"]) == (before["axes"], before["items"], before["hits"]) and out["status"] == "partial"
+
+
+@pytest.mark.parametrize("meta,two_tier,engine", [
+    ({}, None, "ok"),                                                                          # 기록 없음 — 단계를 추론하지 않는다
+    ({"refine_failed_budget": 4}, None, "ok"),                                                 # 단계 목록 없음
+    ({"llm_budget_exceeded": []}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}]}, None, "ok"),                              # 교정이라는데 교정 기록 없음
+    ({"llm_budget_exceeded": [{"stage": "refine"}], "refine_failed_budget": 0}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}], "refine_failed_budget": True}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "tier2"}], "refine_failed_budget": 4}, None, "ok"),    # Tier2 라는데 보류 기록 없음
+    ({"llm_budget_exceeded": [{"stage": "tier2"}]}, {"adjudicated": [{"hold_reason": None}]}, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}, {"stage": "risk"}], "refine_failed_budget": 4}, None, "ok"),   # 판정 단계 포함
+    ({"llm_budget_exceeded": [{"stage": "refine"}, {}], "refine_failed_budget": 4}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "other"}], "refine_failed_budget": 4}, None, "ok"),
+    ({"llm_budget_exceeded": "refine", "refine_failed_budget": 4}, None, "ok"),
+    ({"llm_budget_exceeded": [{"stage": "refine"}], "refine_failed_budget": 4}, None, "partial"),   # 엔진 판정이 partial
+])
+def test_budget_partial_without_explicit_stage_evidence_stays_incomplete(meta, two_tier, engine):
+    """PM 2026-12-21: 소진 단계·영향 범위를 명시 기록으로 확인하지 못하면 불완전 분석 — 두 축 미완료, SAFE 없음."""
+    job, rep, jr = _fx("no_copyright_clean", "partial", requested=False)
+    rep["meta"].update(meta)
+    rep["risk_scoring"]["evaluation_status"] = engine
+    if two_tier is not None:
+        rep["two_tier"] = two_tier
+    out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
+
+
+@pytest.mark.parametrize("error", ["LLM_RESULT_UNKNOWN: x", "PARTIAL_RECORD_ONLY: x", None])
+def test_r2_partial_job_without_reason_items_is_never_complete(error):
+    """작업은 partial 인데 사유 항목이 없다(한도 도달이 보류·보정 단계에만 걸림 등) → ok·SAFE 로 올리지 않는다."""
+    job, rep, jr = _fx("ok_copyright_care", "partial")
+    out = cr.build(dict(job, error=error), rep, jr)
+    assert out["status"] == "partial" and out["coverage"]["status"] == "partial"
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
+    assert out["axes"]["B"]["level"] in cr.RISKY   # 확인된 위험 등급은 남긴다
+
+
+def test_r2_hidden_limit_with_copyright_failure_does_not_invite_retry():
+    """재검수 지적: 한도 도달(항목 사유 없음) + 저작권 실패 — COPYRIGHT_FAILED(retryable=true)가 주 오류가 되면 재요청을 권하게 된다."""
+    out = _partial("copyright_failed_c_uncertain", "LLM_BUDGET_EXCEEDED: Tier2 보류")
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["retryable"] is False
+    assert [d["code"] for d in out["error_details"]] == ["COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE"]
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == (None, "incomplete")
+
+
+@pytest.mark.parametrize("error,reason", [("LLM_BUDGET_EXCEEDED: C", "budget_exceeded"), ("LLM_RESULT_UNKNOWN: C", "evaluation_failed")])
+def test_limit_on_reference_items_with_copyright_failure_does_not_invite_retry(error, reason):
+    """독립 검수 A-1: 한도·응답 불명확 사유가 C 항목에만 있고 저작권도 실패 — 주 오류가 COPYRIGHT_FAILED(retryable=true)면 안 된다."""
+    job, rep, jr = _fx("copyright_failed_c_uncertain", "partial")
+    for c in ("C01", "C02"):
+        rep["risk_scoring"]["items"][c].update(status="NOT_CHECKED", status_reason=reason, level="UNKNOWN")
+    out = cr.build(dict(job, error=error), rep, jr)
+    assert (out["error"]["code"], out["error"]["retryable"]) == ("ANALYSIS_INCOMPLETE", False)
+    assert [d["code"] for d in out["error_details"]] == ["COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE"]
+
+
+def test_engine_partial_is_never_ok_even_if_job_row_says_ok():
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["evaluation_status"] = "partial"
     out = cr.build(job, rep, jr)
-    assert out["status"] == "ok" and out["coverage"]["status"] == "complete"
-    c02 = _pick(out, ("C02",))[0]
-    assert c02["check_status"] == "undetermined" and c02["level"] is None
+    assert out["status"] == "partial" and all(a["level"] != "SAFE" for a in out["axes"].values())
 
 
-@pytest.mark.parametrize("name", ["budget_exceeded", "transcript_gaps"])
-def test_rules_missing_from_contract_fail_closed(name):
-    """R1(budget_exceeded)·R4(transcript_gaps): 계약 규칙이 없으면 고객 결과를 만들지 않는다."""
+@pytest.mark.parametrize("bad", [{}, 0, "", False])
+def test_transcript_gap_signal_must_be_well_formed(bad):
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["transcript_gaps"] = bad
     with pytest.raises(cr.ConversionError):
-        cr.build(*_fx(name))
+        cr.build(job, rep, jr)
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["axes"]["A"]["transcript_gaps"] = [{"start": 1}]   # 축 표시가 bool 이 아님
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
+@pytest.mark.parametrize("text,first,last,want", [
+    ("[52] 칸에 흉기를 든 인물", 52, 52, "흉기를 든 인물"),
+    ("[52]~[53] 칸에 자막 '죽여버린다'가 크게 표시됨", 52, 53, "자막 '죽여버린다'가 크게 표시됨"),
+    ("[52]번 칸에서 로고가 모자이크 없이 노출", 52, 52, "로고가 모자이크 없이 노출"),
+    ("[52] 칸에는 흉기", 50, 55, "흉기"),
+    ("번호 없는 근거 문장", 1, 2, "번호 없는 근거 문장"),
+])
+def test_screen_quote_strips_only_an_explicit_leading_cell_reference(text, first, last, want):
+    assert cr.screen_quote(text, first, last) == (want, False)
+
+
+@pytest.mark.parametrize("text,first,last", [
+    ("간판에 [52]라고 적힌 가게 앞에서 다툼", 7, 8), ("간판에 [52]라고 적힌 가게 앞에서 다툼", 52, 52),   # 문장 안 번호 = 화면 글자일 수 있다
+    ("[52] 칸에 간판에 [52]라고 적힌 가게", 52, 52), ("[52] 칸에 간판, [53] 이라고 적힘", 50, 55), ("[52] [53] 흉기", 50, 55),
+    ("[52]~[53]~[54] 흉기", 50, 55), ("[7] 칸의 인물이 [3] 칸과 같은 옷을 입고 위협", 7, 8),
+    ("[3] 칸에 화면 글자", 7, 8), ("[50]~[60] 칸에 범위 일부가 밖", 50, 55),
+    ("흉기를 든 인물이 [8] 칸에서 카메라를 향함", 7, 8),
+    ("[52] 화면 중앙에 흉기를 든 인물", 52, 52),   # "칸"·쌍점 없이 번호만 — 시트 번호인지 화면 글자인지 문장이 말하지 않는다
+    ("[52] 칸막이 뒤에 사람", 50, 55), ("[52] 번호판이 보임", 50, 55),
+    ("[52] 번 버스가 지나감", 50, 55), ("[52]번 버스가 지나감", 50, 55), ("[52] 는 화면의 숫자", 50, 55), ("[52]라고 적힌 간판", 50, 55),
+    ("[52] 라는 숫자가 벽에 적힘", 52, 52), ("[52] 번째 줄 좌석에서 다툼", 52, 52), ("[52] 번지 간판 앞", 52, 52),
+    ("[52] 호 열차 표지", 52, 52), ("[52] 만 원 지폐", 52, 52), ("[52] 명이 모여 있음", 52, 52), ("[52] % 할인 광고", 52, 52),
+    ("[52] 에는 흉기", 52, 52), ("[52] 부터 계속 흉기", 52, 52), ("[52] 까지 흉기 노출", 52, 52),
+    ("[52]", 50, 55), ("[52] 칸", 50, 55), ("[52] 칸에", 50, 55), ("[52]:", 50, 55),
+    ("[52] 칸 수가 많은 표", 52, 52), ("[52]: 00 시계 표시", 52, 52), ("[52]:00 시계 표시", 52, 52), ("[52] : 점수 3", 52, 52),
+    ("[52]-[53]: 점수판에 표시된 스코어", 52, 53), ("[5]-[3] 칸에 스코어", 3, 5), ("[52]번 칸 이동 안내 문구", 52, 52),
+    ("[52] 칸 에 x", 52, 52), ("[52]번 칸: 로고", 52, 52), ("[7] 칸의 인물이 위협", 7, 8),
+    ("［52］ 칸에 흉기", 50, 55), ("【52】 흉기", 50, 55), ("[５２] 칸에 흉기", 50, 55), ("[052] 칸에 흉기", 50, 55),
+    ("[" + "9" * 5000 + "] 칸에 흉기", 50, 55),
+    ("[52] 칸에 흉기", None, None), ("[52] 칸에 흉기", "50", "55"), ("[52] 칸에 흉기", True, 55),
+])
+def test_screen_quote_leaves_ambiguous_sentences_untouched_and_flags_them(text, first, last):
+    """PM 2026-12-21: 실제 화면의 번호와 내부 시트 번호를 임의로 같다고 보지 않는다 — 불명확하면 원문 그대로 + 검토 필요."""
+    assert cr.screen_quote(text, first, last) == (text, True)
+
+
+@pytest.mark.parametrize("text", [None, 52, ["[52] 칸에 흉기"]])
+def test_screen_quote_non_text_evidence_comes_back_unchanged_and_flagged(text):
+    assert cr.screen_quote(text, 1, 2) == (text, True)
+    assert cr.screen_quote("  ", 1, 2) == ("", True)
+
+
+@pytest.mark.parametrize("flag", [1, 1.0, 0, "true", []])
+def test_transcript_gap_axis_flag_must_be_bool(flag):
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["axes"]["A"]["transcript_gaps"] = flag
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.٩", "risk-labels/v2.3.09", "risk-labels/v02.3.9", "risk-labels/v2.3.９"])
+def test_version_string_must_be_plain_ascii_numbers(version):
+    job, rep, jr = _fx("ok_copyright_care")
+    rep["risk_scoring"]["version"] = version
+    with pytest.raises(cr.ConversionError):   # 형식이 깨진 버전은 변환 실패(N-3) — 그 문자열이 고객 결과로 나가지 않는다
+        cr.build(job, rep, jr)
+
+
+def test_frame_hits_are_still_rejected_until_the_contract_covers_them():
+    rep, jr = _engine(hits=[dict(_hit("B02L01", "B02", 60.0, "ALERT", 83.0, 85.0, loc="frame"), frame_idx=52, frame_end_idx=53)])
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+def test_no_speech_and_no_audio_agree_between_internal_and_customer_tables():
+    """PM 3차: API 내부 실패 표와 고객 변환기가 같은 원인을 같은 이름으로 — NO_AUDIO = 오디오 트랙 없음, NO_SPEECH = 전사 0구간."""
+    import api
+    for err, code in (("NoAudioError: 오디오 트랙 없음 — 소리가 없는 영상은 분석할 수 없음", "NO_AUDIO"),
+                      ("NoSpeechError: 말소리를 찾지 못함(전사 0구간) — 분석할 발화 없음", "NO_SPEECH")):
+        inner, outer = api.classify_failure("failed", err), cr.job_error("failed", err)
+        assert inner["code"] == outer["code"] == code and inner["retryable"] is outer["retryable"] is False
+        assert inner["message"] == outer["message"]
+
+
+def test_grades_kept_wording_is_not_used_when_something_was_not_checked():
+    """교정 소진 + 저작권 검사 실패: 검사하지 못한 항목이 있으므로 일반 문구."""
+    job, rep, jr = _fx("copyright_failed_c_uncertain", "partial")
+    rep["meta"].update(refine_failed_budget=1, llm_budget_exceeded=[{"stage": "refine"}])
+    out = cr.build(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["message"] == cr.MESSAGES["ANALYSIS_INCOMPLETE"]
+
+
+@pytest.mark.parametrize("error,code", [
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 risk) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 risk·tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 other) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_LIMIT_REACHED"),
+    ("LLM_BUDGET_EXCEEDED: x", "ANALYSIS_LIMIT_REACHED"),
+    # 소진 단계가 교정·Tier2 뿐이면 판정 전체 실패는 한도 때문이 아니다(독립 재검수)
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 tier2, Tier2 보류 2건) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_FAILED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_FAILED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine·tier2) — SAFE 로 읽지 말 것. NATAM 평가 실패(전 항목 미판정)", "ANALYSIS_FAILED"),
+    ("LLM_BUDGET_EXCEEDED: 분석 예산 한도로 일부 미판정(단계 refine) — SAFE 로 읽지 말 것. Tier2 판정 보류 3건", "ANALYSIS_FAILED"),
+])
+def test_s11_limit_code_does_not_cover_an_independent_failure(error, code):
+    """S-11(PM 2026-12-21): 한도 도달이 원인이면 ANALYSIS_LIMIT_REACHED, 별개의 영구 실패가 함께 적혀 있으면 덮어쓰지 않는다."""
+    out = cr.job_error("failed", error)
+    assert (out["code"], out["retryable"]) == (code, False)
+
+
+def test_only_server_recorded_system_faults_are_exempt_from_the_daily_limit():
+    """S-6(PM 2026-12-21 4차): 면제 목록 = 서버가 적는 서버 쪽 원인뿐. 고객 귀책·원인 불명·실행 중 한도 도달·응답 불명확은 없다."""
+    for p in cr.SYSTEM_FAULT_PREFIXES:
+        assert p and cr.job_error("failed", p + ": x")["fault"] == "system"
+        assert cr.job_error("failed", p + ": x")["code"] not in ("ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED")
+    # PM 확인 필요(구현자 해석): 실행 전 예산 거부는 분석을 시작하지 않아 면제한다 — 고객 코드는 한도 도달
+    assert "BUDGET_EXCEEDED: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES)
+    assert cr.job_error("failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부")["code"] == "ANALYSIS_LIMIT_REACHED"
+    not_exempt = ("NoSpeechError: x", "NoAudioError: x", "VIDEO_TOO_LONG: x", "VIDEO_UNREADABLE: x", "LLM_BUDGET_EXCEEDED: x",
+                  "LLM_RESULT_UNKNOWN: x", "RuntimeError: x", "KeyError: 'a'", "TransientAPIError: Gemini 429", "")
+    assert not [e for e in not_exempt if e.startswith(cr.SYSTEM_FAULT_PREFIXES)]
+    # 워커·dispatcher 가 실제로 적는 문구
+    for e in ("리포트 3종 중 누락 있음(위 로그 참조)", "S3 업로드 실패: ClientError: x", "판정 누락: A축", "BUDGET_HOLD: 예산 확인에서 실행 거부",
+              "HALTED: 예산 확인에서 실행 거부", "워커 시작 실패: ClientError", "대기열에서 처리되지 않음(시간 초과)", "대기열 지연 한도 초과",
+              "실행 시간 초과(태스크 없음)", "디스패치 중단 2회(태스크 없음)", "제한 시간 900초 초과", "태스크 중지 요청(SIGTERM)",
+              "Gemini 일시 장애로 판정 누락: B"):
+        assert e.startswith(cr.SYSTEM_FAULT_PREFIXES)
+
+
+def test_r1_limit_reached_items_have_no_grade():
+    out = _partial("budget_exceeded", "LLM_BUDGET_EXCEEDED: 축 B")
+    lost = _pick(out, ("B01", "B02", "B04", "B05"))
+    assert all((i["check_status"], i["check_reason"], i["level"]) == ("failed", "limit_reached", None) for i in lost)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert out["axes"]["B"]["level"] is None and out["axes"]["B"]["check_status"] == "incomplete"
+    # PM 4차: 소진 단계 기록이 없으면 영향 범위를 모른다 — 다른 축도 완전·SAFE 로 두지 않는다(확인된 위험 등급은 남긴다)
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == ("CARE", "incomplete")
+
+
+@pytest.mark.parametrize("prefix,key,reason", [("LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "budget_exceeded"),
+                                               ("LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed")])
+@pytest.mark.parametrize("stages,a_safe", [(["risk"], True), (["risk", "risk"], True), ([], False), (["risk", "genre"], False),
+                                           (["stage1"], False), (["transcribe", "risk"], False), (["other"], False),
+                                           (["refine"], False), (["risk", "refine"], False), ([None], False), ([["risk"]], False)])
+def test_safe_on_another_axis_needs_proof_that_the_unfinished_stage_cannot_reach_it(prefix, key, reason, stages, a_safe):
+    """PM 2026-12-21(4차): 미완료 단계가 축 평가에 영향을 줄 수 있으면 SAFE 를 내지 않는다. 항목 판정(risk) 단계에서만 멈췄고
+    그 사유가 항목에 붙어 있을 때만 다른 축의 SAFE 를 유지한다. 탐지된 위험 등급은 어느 경우에도 남는다."""
+    rep, jr = _engine(items={"B01": _item("NOT_CHECKED", reason, None), "B02": _item(level="ALERT")},
+                      hits=[_hit("B02L01", "B02", 60.0, "ALERT", 1.0, 2.0)])
+    rep["meta"][key] = [{"stage": s} for s in stages]
+    out = cr.build(dict(_job("j1", "partial"), error=prefix + ": x"), rep, jr)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert (out["axes"]["A"]["level"], out["axes"]["A"]["check_status"]) == (("SAFE", "complete") if a_safe else (None, "incomplete"))
+    assert (out["axes"]["B"]["level"], out["axes"]["B"]["check_status"]) == ("ALERT", "incomplete")   # 위험 등급 보존
+    rep["meta"]["refine_failed_budget"] = 3   # 교정 기록이 있어도: 응답 불명확에는 교정·Tier2 의 영향 범위 기록이 없다
+    rep["meta"][key] = [{"stage": "risk"}, {"stage": "refine"}]
+    out = cr.build(dict(_job("j1", "partial"), error=prefix + ": x"), rep, jr)
+    assert (out["axes"]["A"]["level"] == "SAFE") is (prefix == "LLM_BUDGET_EXCEEDED")
+
+
+def test_r4_transcript_gaps_make_everything_but_copyright_undetermined():
+    out = _partial("transcript_gaps", None)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    for i in out["items"]:
+        if i["code"] == "B03":
+            assert i["check_status"] == "checked"   # 저작권 탐지는 자막과 무관
+        else:
+            assert (i["check_status"], i["check_reason"], i["needs_review"]) == ("undetermined", "transcript_incomplete", True)
+            assert i["level"] != "SAFE"
+    assert all(a["check_status"] == "incomplete" and a["level"] != "SAFE" for a in out["axes"].values())
+    assert "transcript_gaps" not in json.dumps(out)
+
+
+def test_r4_keeps_confirmed_risk_and_rejects_inconsistent_signal():
+    job, rep, jr = _fx("transcript_gaps")
+    rep["risk_scoring"]["items"]["A05"]["level"] = "ALERT"
+    assert _pick(cr.build(job, rep, jr), ("A05",))[0]["level"] == "ALERT"
+    for bad in ("yes", []):   # 목록이 아님 / 축 표시는 있는데 목록이 빔
+        rep["risk_scoring"]["transcript_gaps"] = bad
+        with pytest.raises(cr.ConversionError):
+            cr.build(job, rep, jr)
 
 
 # ── ③ 누출·SAFE 금지·계약 밖 입력 ─────────────────────────────────────────
@@ -331,12 +610,11 @@ def test_axis_with_nothing_checked_is_not_safe():
 
 
 @pytest.mark.parametrize("mutate", [
-    lambda r, j: r["risk_scoring"]["items"].update(A01=_item("NOT_CHECKED", "budget_exceeded", "UNKNOWN")),   # R1
     lambda r, j: r["risk_scoring"]["items"].update(A01=_item("NOT_CHECKED", "something_new", None)),
     lambda r, j: r["risk_scoring"]["items"].update(A01=_item("WEIRD")),
     lambda r, j: r["risk_scoring"]["items"].pop("C02"),
     lambda r, j: r["risk_scoring"]["items"].update(Z99=_item()),
-    lambda r, j: r["risk_scoring"].update(transcript_gaps=[{"start": 1, "end": 2}]),                         # R4
+    lambda r, j: r["risk_scoring"].update(transcript_gaps=[{"start": 1, "end": 2}]),   # R4: 목록만 있고 축 표시 없음(불일치)
     lambda r, j: r["risk_scoring"].update(genre={"code": "G99", "name": "x"}),
     lambda r, j: r["risk_scoring"]["hits"].append(_hit("A01L01", "A01", 120.0, "DANGER", 1.0, 2.0)),
     lambda r, j: r["risk_scoring"]["hits"].append(_hit("A01L01", "A01", 30.0, "CARE", 1.0, 2.0, loc="thumbnail")),
@@ -358,23 +636,75 @@ def test_out_of_contract_input_is_conversion_error(mutate):
         cr.build(_job("j1"), rep, jr)
 
 
-@pytest.mark.parametrize("version", ["risk-labels/v2.3.1", "risk-labels/v2.3", "risk-labels/v2.2.9", "v2.3.5",
-                                     "risk-labels/v2.3.10x", None, 232])
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.1", "risk-labels/v2.2.9", "risk-labels/v2.3.2", "risk-labels/v2.3.5",
+                                     "risk-labels/v2.3.6", "risk-labels/v2.3.7", "risk-labels/v2.3.8",
+                                     "risk-labels/v1.0.0", "risk-labels/v0.0.0"])
 def test_d6_legacy(version):
-    rep, jr = _engine(version=version)
+    """PM 2026-12-21(4차): 지원 범위 v2.3.9 뿐. 그 미만은 이전 결과 형식 — reason(내부 판정 근거)이 고객에게 나가지 않는다."""
+    rep, jr = _engine(version=version, hits=[_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)])
+    rep["risk_scoring"]["hits"][0]["reason"] = "A01L01 정의 충족. S=0.8 P=0.6 CM2 적용"
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), rep, jr)
+    rep["risk_scoring"]["hits"] = []   # 히트가 없어도 하한 미만은 변환하지 않는다
     with pytest.raises(cr.LegacyResult):
         cr.build(_job("j1"), rep, jr)
 
 
+@pytest.mark.parametrize("version", ["risk-labels/v2.3", "v2.3.5", "risk-labels/v2.3.10x", "risk-labels/v2.3.8 ", "risk-labels/v2.3.8-rc1",
+                                     "", None, 232, ["risk-labels/v2.3.8"], "risk-labels/v2.3." + "9" * 5000])
+def test_damaged_version_is_a_conversion_failure_not_a_legacy_result(version):
+    """PM 2026-12-21(N-3): 형식이 깨진 결과를 구버전 정상 결과로 보이지 않는다."""
+    rep, jr = _engine(version=version)
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+    rep["risk_scoring"] = None
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.9"])
+def test_supported_engine_range(version):
+    rep, jr = _engine(version=version)
+    assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == version
+    rep, jr = _engine(version=version, hits=[_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)])   # 근거를 따로 적는 새 형식(score_note 있음)
+    assert cr.build(_job("j1"), rep, jr)["hits"][0]["evidence"]["reason"] == "(판정 이유)"
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.6", "risk-labels/v2.3.7", "risk-labels/v2.3.8"])
+def test_internal_reason_of_engines_before_v239_never_reaches_the_customer(version):
+    """독립 재검수 차단 지적: 엔진 main 의 v2.3.8(ae0711e)까지 hits[].reason 은 내부 판정 근거(S·P·계수)다.
+    score_note 칸이 없는 히트가 하나라도 있으면 이전 결과 형식으로 본다."""
+    old = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    del old["score_note"]
+    old["reason"] = "A01L01 정의 충족. S=0.8 P=0.6 CM2 적용"
+    rep, jr = _engine(version=version, hits=[_hit("B02L01", "B02", 60.0, "ALERT", 3.0, 4.0), old])
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), rep, jr)
+    rep["risk_scoring"]["version"] = "risk-labels/v2.3.9"   # 버전 표기가 v2.3.9 여도 칸이 없는 히트가 있으면 내지 않는다
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("report", [{}, {"meta": {}}, {"error": "boom"}, {"natam_risk": "x"}, {"risk_scoring": "str"}, {"risk_scoring": [1]}])
+def test_empty_or_truncated_report_is_not_a_legacy_result(report):
+    """독립 재검수: risk_scoring 이 없다는 것만으로 구버전으로 보지 않는다 — 그 시절 판정(natam_risk)이 있어야 한다."""
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), report, {})
+
+
+def test_pre_risk_label_report_is_legacy():
+    with pytest.raises(cr.LegacyResult):
+        cr.build(_job("j1"), {"meta": {}, "natam_risk": {"A": {}}}, {})
+
+
 def test_d6_numeric_compare_and_missing_scoring():
-    rep, jr = _engine(version="risk-labels/v2.3.8")
-    assert cr.build(_job("j1"), rep, jr)["engine"]["risk_model"] == "risk-labels/v2.3.8"
+    assert cr.MIN_VERSION == cr.SUPPORTED_VERSIONS[0] == (2, 3, 9)
     for newer in ("risk-labels/v2.3.10", "risk-labels/v2.4.0", "risk-labels/v9.0.0"):   # 문자열 비교면 "2.3.10" < "2.3.8"
         rep, jr = _engine(version=newer)
         with pytest.raises(cr.ConversionError):   # 검증 안 된 새 엔진은 새 신호를 놓칠 수 있다(리뷰 I1)
             cr.build(_job("j1"), rep, jr)
     with pytest.raises(cr.LegacyResult):
-        cr.build(_job("j1"), {"meta": {}}, {})          # risk_scoring 없는 옛 엔진
+        cr.build(_job("j1"), {"meta": {}, "natam_risk": {}}, {})          # risk_scoring 없는 옛 엔진
 
 
 def test_only_finished_jobs_convert():
@@ -393,22 +723,63 @@ def test_only_finished_jobs_convert():
     ("failed", "리포트 3종 중 누락 있음(위 로그 참조)", "REPORT_MISSING", True, "system"),
     ("failed", "S3 업로드 실패: ClientError: x", "UPLOAD_FAILED", True, "system"),
     ("failed", "대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", True, "system"),
-    ("failed", "워커 시작 실패", "INTERNAL", True, "system"),
-    ("failed", None, "INTERNAL", True, "system"),
-    ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", True, "system"),
-    ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", True, "system"),
-    ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", True, "system"),
-    # R3 보류: r3.4 밖 실패는 재시도를 권하지 않는 ANALYSIS_FAILED(재과금·무의미한 재시도 유도 금지)
-    ("failed", "NoSpeechError: 발화 없음", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "NoAudioError: 오디오 트랙 없음", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 중단", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "LLM_RESULT_UNKNOWN: LLM 결과 불명확 … 판정 누락: x", "ANALYSIS_FAILED", False, "system"),
-    ("failed", "BUDGET_EXCEEDED", "ANALYSIS_FAILED", False, "system"),
+    # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다
+    ("failed", "워커 시작 실패", "ANALYSIS_FAILED", False, "system"),
+    ("failed", None, "ANALYSIS_FAILED", False, "system"),
+    ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", False, "system"),
+    ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", False, "system"),
+    ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", False, "system"),
+    # R3(PM 2026-12-21): 원인별 코드. 모두 재요청을 권하지 않는다
+    ("failed", "NoSpeechError: 발화 없음", "NO_SPEECH", False, "customer"),
+    ("failed", "NoAudioError: 오디오 트랙 없음", "NO_AUDIO", False, "customer"),
+    ("failed", "LLM_BUDGET_EXCEEDED: 분석 예산 한도로 중단", "ANALYSIS_LIMIT_REACHED", False, "system"),
+    ("failed", "LLM_RESULT_UNKNOWN: LLM 결과 불명확 … 판정 누락: x", "RESULT_UNCONFIRMED", False, "system"),
+    ("failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부", "ANALYSIS_LIMIT_REACHED", False, "system"),
+    # 묶는 범위 미결(S-10): 한도 도달로 단정하지 않는다
+    ("failed", "BUDGET_HOLD: 예산 확인에서 실행 거부", "ANALYSIS_FAILED", False, "system"),
+    ("failed", "BUDGET_UNAVAILABLE: 예산 확인에서 실행 거부", "ANALYSIS_FAILED", False, "system"),
     ("failed", "HALTED", "ANALYSIS_FAILED", False, "system"),
 ])
 def test_job_error_mapping(status, error, code, retryable, fault):
     e = cr.job_error(status, error)
-    assert e == {"code": code, "message": cr.MESSAGES[code], "retryable": retryable, "fault": fault}
+    assert dict(e, message=None) == {"code": code, "message": None, "retryable": retryable, "fault": fault}
+    assert e["message"] == cr.MESSAGES[code] + (" 이번 분석은 일일 분석 한도에 포함됩니다." if retryable else "")   # 면제 스위치 꺼짐
+
+
+@pytest.mark.parametrize("error, code, exempt", [
+    ("리포트 3종 중 누락 있음(위 로그 참조)", "REPORT_MISSING", True),
+    ("S3 업로드 실패: ClientError: x", "UPLOAD_FAILED", True),
+    ("대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", True),
+    ("워커가 대기열 메시지를 놓침", "QUEUE_TIMEOUT", False),   # 대기열 문구지만 면제 앞머리가 아니다 — 차감
+])
+@pytest.mark.parametrize("setting, n", [("3", 3), ("1", 1), ("", 0), ("4", 0)])
+def test_retry_wording_states_the_real_charge_rule(monkeypatch, error, code, exempt, setting, n):
+    """L-4·PD-04 9~11번(PM 6차): 재요청을 권할 때 면제 조건을 그대로 적는다 — 상한을 넘어도 면제되는 것처럼 말하지 않는다."""
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", setting)
+    e = cr.job_error("failed", error)
+    assert e["code"] == code and e["retryable"] is True and e["message"].startswith(cr.MESSAGES[code])
+    if exempt and n:
+        assert e["message"].endswith(f"하루 {n}건까지 일일 분석 한도에서 빠지며, 그보다 많으면 한도에 포함됩니다.")
+    else:
+        assert e["message"].endswith("이번 분석은 일일 분석 한도에 포함됩니다.") and "빠지" not in e["message"]
+
+
+def test_non_retry_wording_has_no_charge_note(monkeypatch):
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
+    for err in ("HALTED", "제한 시간 3600초 초과", None, "NoAudioError: x"):
+        e = cr.job_error("failed", err)
+        assert e["message"] == cr.MESSAGES[e["code"]]
+    assert cr.job_error("retry_later", "Gemini 429")["message"] == cr.MESSAGES["UPSTREAM_TRANSIENT"]
+
+
+def test_pre_run_rejections_are_all_server_fault():
+    """L-1(PM 6차): dispatcher 가 실행 전에 거부한 작업(분석 안 함)은 코드가 무엇이든 면제 기록이다.
+    가능한 코드 = lavcca_budget_prepare_run·reserve_locked 의 거부 코드(0011·0015) + dispatcher 기본값."""
+    for code in ("BUDGET_EXCEEDED", "BUDGET_HOLD", "BUDGET_UNAVAILABLE", "HALTED", "JOB_NOT_FOUND"):
+        assert f"{code}: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES), code
+    assert "태스크 기동 실패: CannotPullContainerError".startswith(cr.SYSTEM_FAULT_PREFIXES)   # L-1(7차): 증명된 기동 실패
+    for charged in ("태스크 중지(exit=137): x", "태스크 중지(exit=None): x", "LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x"):   # L-2·L-3: 현행 차감
+        assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
 
 
 @pytest.mark.parametrize("status", ["ok", "partial", "queued", "running", "uploading"])
@@ -418,8 +789,13 @@ def test_job_error_none_for_other_states(status):
 
 def test_error_tables_cover_contract_codes():
     contract = {"VIDEO_TOO_LONG", "VIDEO_UNREADABLE", "TIMEOUT", "ANALYSIS_FAILED", "REPORT_MISSING", "UPLOAD_FAILED",
-                "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED"}
-    assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # r3.4 §5 밖 코드를 고객에게 내지 않는다
+                "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED",
+                "NO_AUDIO", "NO_SPEECH", "ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED", "REFERENCE_INCOMPLETE"}   # r3.4 12 + r3.5 후보 5
+    assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # 계약 §5 밖 코드를 고객에게 내지 않는다
+    retryable = {"REPORT_MISSING", "UPLOAD_FAILED", "QUEUE_TIMEOUT", "INTERNAL"}   # PM 4차: retry_later 두 코드·COPYRIGHT_FAILED 는 권하지 않는다
+    assert {c for c in contract if cr.ERROR_POLICY[c][0]} == retryable
+    banned = ("예산", "Gemini", "LLM", "Proxy", "BUDGET", "$", "토큰")   # PD-04: 내부 코드·비용·공급자 미노출
+    assert not [m for m in cr.MESSAGES.values() if any(b in m for b in banned)]
     assert all(cr.MESSAGES.values())
     assert cr.WORDING_APPROVED is False   # PD-04 승인 전. 승인 문구로 바꿀 때 이 줄도 같이 바꾼다(A6)
 
@@ -430,10 +806,123 @@ def test_failed_result_never_invents_risk_model():
     assert cr.build_failed(job, cr.job_error("failed", "VIDEO_UNREADABLE: x"))["engine"]["risk_model"] is None
 
 
-def test_retry_later_wording_does_not_invite_resubmission():
-    """M2: retry_later 는 dispatcher 가 같은 작업을 자동 재투입할 수 있다. 새 요청 = 새 작업·일일 한도·재과금 →
-    문구가 재요청을 권하지 않는다. retryable·fault 는 r3.4 §5 고정값 그대로(바꾸면 계약 개정 — 배포 차단 항목)."""
+def test_retry_later_wording_matches_no_auto_requeue():
+    """M2(PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다리라는 문구는 끝나지 않는 대기가 된다."""
     for err in ("대기열 지연 한도 초과", "TransientAPIError: Gemini 429", "태스크 중지(SIGTERM)", None):
         e = cr.job_error("retry_later", err)
-        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (True, "system")
-        assert "다시 요청해" not in e["message"] and "다시 시도해" not in e["message"] and "새로 요청하기 전에" in e["message"]
+        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (False, "system")
+        # PM 4차: 최종 실패 — 기다리라고도, 다시 요청하라고도 하지 않는다
+        assert "다시 요청" not in e["message"] and "잠시 후" not in e["message"] and "상태를 다시 확인" not in e["message"]
+
+
+# ── 독립 재검수(4차) 지적 ──────────────────────────────────────────────────
+@pytest.mark.parametrize("key", ["llm_result_unknown", "llm_budget_exceeded"])
+@pytest.mark.parametrize("stage", ["genre", "stage1", "other", "transcribe", "refine", "risk"])
+@pytest.mark.parametrize("job_error", [None, "PARTIAL_RECORD_ONLY: C02", "NATAM 일부 미검사: A축 판정 실패"])
+def test_unfinished_stage_in_report_hides_safe_even_when_the_job_row_does_not_say_so(key, stage, job_error):
+    """워커는 판정 누락이 없는 응답 불명확(예: 장르 분류 실패 → 기본 라벨 세트)을 앞머리 없이 ok 로 끝낸다.
+    리포트의 단계 기록만으로도 완료·SAFE 로 내지 않는다."""
+    rep, jr = _engine()
+    rep["meta"][key] = [{"stage": stage}]
+    out = cr.build(dict(_job("j1", "partial" if job_error else "ok"), error=job_error), rep, jr)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert all((a["level"], a["check_status"]) == (None, "incomplete") for a in out["axes"].values())
+
+
+def test_limit_on_reference_items_only_keeps_the_final_axes():
+    """항목 판정 단계에서 C 항목만 못 봤고 기록이 그렇게 말하면 A·B 는 영향이 없다 — SAFE 유지."""
+    rep, jr = _engine(items={c: _item("NOT_CHECKED", "budget_exceeded", None) for c in ("C01", "C02")})
+    rep["meta"]["llm_budget_exceeded"] = [{"stage": "risk"}]
+    out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert (out["status"], out["error"]["code"]) == ("partial", "ANALYSIS_INCOMPLETE")
+    assert out["error_details"] == [{"code": "REFERENCE_INCOMPLETE", "items": ["C01", "C02"]}]
+
+
+def test_limit_reason_on_items_without_any_stage_record_hides_safe():
+    rep, jr = _engine(items={"B01": _item("NOT_CHECKED", "budget_exceeded", None)})
+    out = cr.build(dict(_job("j1", "partial"), error="판정 누락: x"), rep, jr)
+    assert all(a["level"] is None and a["check_status"] == "incomplete" for a in out["axes"].values())
+
+
+@pytest.mark.parametrize("note", [None, "", "  ", 3, ["x"]])
+def test_v239_hit_without_score_note_text_is_not_shown(note):
+    """엔진 v2.3.9 는 모델이 score_note 를 빠뜨려도 칸(None)은 쓴다. 그때 reason 은 내부 근거일 수 있다 — 변환하지 않는다."""
+    h = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    h.update(score_note=note, reason="S 0.8: 직접 위협, P 0.6")
+    rep, jr = _engine(hits=[h])
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("version", ["risk-labels/v2.3.10", "risk-labels/v2.4.0"])
+def test_unverified_new_engine_is_never_reported_as_a_legacy_result(version):
+    old = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    del old["score_note"]
+    rep, jr = _engine(version=version, hits=[old])
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("hits", [[None], ["x"], {"a": 1}, "x", 3])
+def test_damaged_hits_are_a_conversion_failure(hits):
+    rep, jr = _engine()
+    rep["risk_scoring"]["hits"] = hits
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+# ── PM 2026-12-21(5차): 영향 범위를 모르면 항목도 SAFE 로 내지 않는다 ─────────────────
+@pytest.mark.parametrize("error,meta", [("LLM_BUDGET_EXCEEDED: x", {}), ("LLM_RESULT_UNKNOWN: x", {}), (None, {}),
+                                        (None, {"llm_result_unknown": [{"stage": "genre"}]}),
+                                        ("LLM_BUDGET_EXCEEDED: x", {"llm_budget_exceeded": [{"stage": "transcribe"}]})])
+def test_unknown_scope_removes_safe_from_items_but_keeps_detected_risk_and_copyright(error, meta):
+    rep, jr = _engine(items={"B02": _item(level="ALERT"), "A05": _item(level="CARE")}, cr_level="LOW",
+                      hits=[_hit("B02L01", "B02", 60.0, "ALERT", 1.0, 2.0)])
+    rep["meta"].update(meta)
+    out = cr.build(dict(_job("j1", "partial"), error=error), rep, jr)
+    by = {i["code"]: i for i in out["items"]}
+    assert len(by) == 15 and not [c for c, i in by.items() if i["level"] == "SAFE"]
+    assert (by["B02"]["level"], by["A05"]["level"]) == ("ALERT", "CARE")   # 탐지된 위험 등급 보존
+    assert out["hits"][0]["evidence"] == {"quote": "(인용)", "reason": "(판정 이유)"} and by["B02"]["hit_count"] == 1   # 근거 보존
+    assert (by["B03"]["check_status"], by["B03"]["level"]) == ("checked", "CARE")   # 독립 탐지기로 검사 완료가 확인된 항목
+    others = [i for c, i in by.items() if c != "B03"]
+    assert all((i["check_status"], i["check_reason"], i["needs_review"]) == ("undetermined", "undetermined", True) for i in others)
+    assert {i["code"] for i in out["coverage"]["incomplete_items"]} == {c for c in by if c[0] in "AB" and c != "B03"}
+    assert [i["code"] for i in out["coverage"]["reference_incomplete_items"]] == ["C01", "C02"]
+    assert out["axes"]["B"]["level"] == "ALERT" and out["axes"]["A"]["level"] == "CARE"
+    assert all(a["check_status"] == "incomplete" for a in out["axes"].values())
+
+
+def test_known_scope_keeps_item_grades():
+    """범위가 확인된 경우(항목 판정 단계 + 사유 붙은 항목, 교정·Tier2 예산 소진)는 검사한 항목의 SAFE 를 그대로 둔다."""
+    rep, jr = _engine(items={"B01": _item("NOT_CHECKED", "budget_exceeded", None)})
+    rep["meta"]["llm_budget_exceeded"] = [{"stage": "risk"}]
+    out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert {i["code"] for i in out["items"] if i["level"] == "SAFE"} >= {"A01", "A08", "B02", "C01"}
+    rep, jr = _engine()
+    rep["meta"].update(refine_failed_budget=2, llm_budget_exceeded=[{"stage": "refine"}])
+    out = cr.build(dict(_job("j1", "partial"), error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    assert all(i["level"] == "SAFE" and i["check_status"] in ("checked", "partially_checked") for i in out["items"])
+
+
+def test_c_axis_only_failure_recorded_by_the_engine_keeps_the_final_axes_and_items():
+    """5차 검수 지적: C 축 판정만 실패했다고 엔진이 적었으면(meta.natam_failed_axes == ["C"]) A·B 는 검사 완료가 확인된 것이다."""
+    rep, jr = _engine(items={c: _item("NOT_CHECKED", "evaluation_failed", None) for c in ("C01", "C02")})
+    err = "NATAM 일부 미검사: C축 판정 실패 — SAFE 로 읽지 말 것"
+    rep["meta"]["natam_failed_axes"] = ["C"]
+    out = cr.build(dict(_job("j1", "partial"), error=err), rep, jr)
+    assert [(a["level"], a["check_status"]) for a in out["axes"].values()] == [("SAFE", "complete")] * 2
+    assert out["error"]["code"] == "REFERENCE_INCOMPLETE" and len([i for i in out["items"] if i["level"] == "SAFE"]) == 13
+    for axes in (["A", "C"], [], None, "C"):   # 기록이 다르면 범위를 모른다
+        rep["meta"]["natam_failed_axes"] = axes
+        out = cr.build(dict(_job("j1", "partial"), error=err), rep, jr)
+        assert all(a["level"] is None for a in out["axes"].values())
+
+
+def test_b03_keeps_safe_under_unknown_scope_only_when_it_is_the_detector_result():
+    rep, jr = _engine()
+    rep["meta"]["llm_result_unknown"] = [{"stage": "genre"}]
+    assert {i["code"] for i in cr.build(_job("j1"), rep, jr)["items"] if i["level"] == "SAFE"} == {"B03"}
+    rep["risk_scoring"]["items"]["B03"].update(status_reason=None, unchecked_labels=[])   # 탐지기 결과라는 기록이 없으면 다른 항목과 같이
+    assert not [i for i in cr.build(_job("j1"), rep, jr)["items"] if i["level"] == "SAFE"]

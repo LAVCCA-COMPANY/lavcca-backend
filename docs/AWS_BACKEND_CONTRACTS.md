@@ -15,22 +15,24 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `POST /jobs/{id}/cancel` (초안, r3.5 — 0016 적용 전 배포 금지) | 200 | `{"job_id", "status": "canceled", "was": "<이전 상태>"}` — uploading·queued·retry_later·running 만. 본인 작업만(남의 작업 = 404). queued·retry_later 는 열린 예약 해제, running 은 reconcile 이 다음 주기(최대 10분)에 태스크 중지, 정산은 실제 실행분. 이용권 환불 없음(PM 결정 사항) |
 | `GET /jobs/{id}/files` | 200 | `{"job_id", "status", "files": [], "expires_in": 600}` — 2026-12-20 P0-01(PM A2)부터 고객 파일 없음(엔진 원본 report.pdf·md 미제공). 내부 경로는 그대로 |
 | `GET /jobs/{id}` | 200 | 고객 계약 r3.4 §2-1 작업 객체(`job_id status display_status input_name source_id include_copyright created_at submitted_at started_at finished_at risk_model error`). `error` 는 §5 주 오류 객체(원문 아님), `source_id` 항상 null. 계약 밖 상태(canceled)는 500. failed 의 `risk_model` 은 null(출처 없음 — R35-2) |
-| `GET /jobs/{id}/result` | 200 | `lavcca.result/v1`(r3.4 §3, `apps/lambdas/customer_result.py` 가 요청 시점 변환). ok·partial·failed 에서. uploading·queued·running·retry_later 는 409 `RESULT_NOT_READY`, 계약 밖 상태(canceled)는 500(상태 조회와 같음), D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
+| `GET /jobs/{id}/result` | 200 | `lavcca.result/v1`(r3.4 §3, `apps/lambdas/customer_result.py` 가 요청 시점 변환). ok·partial·failed·retry_later 에서(retry_later 고객 작업은 자동 재투입이 없어 최종 실패로 보인다 — 상태 조회도 `status=failed`, r3.5 후보 M2). uploading·queued·running 은 409 `RESULT_NOT_READY`, 계약 밖 상태(canceled)는 500(상태 조회와 같음), D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
 | HTTP | code | 언제 | 재시도 |
 |---|---|---|---|
+| 400 | `INVALID_LIMIT` · `INVALID_CURSOR` | `GET /jobs`(고객 목록, r3.5 후보 S-8): limit 가 1~50 정수가 아님 · cursor 형식이 다름 |
 | 400 | `INVALID_JSON` · `UNSUPPORTED_FILE` · `INVALID_SIZE` · `INVALID_OPTION` · `INVALID_GENRE` | 요청 형식(`INVALID_OPTION`: `include_copyright` 가 bool 아님 — `"false"`·`0`·`null` 도 거부 / `INVALID_GENRE`: submit `genre` 가 `auto`·`G01`~`G20` 아님) | 고쳐서 |
 | 400 | `UPLOAD_MISSING` · `UPLOAD_MISMATCH` | 업로드 없음 / 크기·Content-Type 이 요청과 다름 | 다시 업로드 |
 | 400 | `VIDEO_TOO_LONG` | 제출: 업로드된 MP4·MOV·M4A 의 실제 길이(mvhd)가 lane 상한(공용 `MAX_VIDEO_SEC` 1800, Sandbox `SANDBOX_MAX_VIDEO_SEC` 900)+1초 초과(4g). 예약·큐 전이라 비용 0, 상태는 uploading 그대로. 다른 형식·읽기 실패는 막지 않고 워커가 엔진 전에 다시 잰다 | 잘라서 새 작업 |
 | 401 | `UNAUTHENTICATED` | 토큰 없음·만료·위조 | 재로그인 |
 | 403 | `BETA_NOT_ALLOWED` | 로그인은 됐지만 베타 승인 사용자가 아님 — Supabase Auth `app_metadata.lavcca_beta` 가 `true`(불리언)가 아님(P0-02, 2026-12-20 PM A4·R7). `app_metadata` 는 service_role 만 쓴다(부여·회수 PM). 요청마다 현재 값을 읽어 회수가 다음 호출부터 적용. 모든 고객 경로(`/internal/*` 제외), 경로 판정 전 | PM 승인 후 |
 | 404 | `JOB_NOT_FOUND` · `ROUTE_NOT_FOUND` | 없는 작업 **또는 남의 작업**(존재를 알리지 않음) / 없는 경로 | 아니오 |
-| 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음 | 상태 확인 후 |
-| 409 | `LEGACY_RESULT` | `GET /jobs/{id}/result`: 결과 생성 기준이 risk-labels v2.3.2 미만(정수 비교, 형식 다르면 미만 — 고객 계약 r3.4 D6) | 재분석 |
+| 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음(문구에 작업 상태값을 넣지 않는다. 실패한 작업의 `/files` 는 "결과 파일이 없습니다.") | 상태 확인 후 |
+| 409 | `LEGACY_RESULT` | `GET /jobs/{id}/result`: 결과 생성 기준이 risk-labels v2.3.9 미만(정수 비교) 또는 위험 라벨 이전 리포트. 지원 버전은 v2.3.9·v2.4.2 두 판뿐(목록) — 그 밖의 판(v2.3.10·v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)과 형식이 깨진 버전은 이 코드가 아니라 500(상태 조회는 `display_status=failed`·`ANALYSIS_FAILED`). v2.4.2 결과에는 화면 히트(`occurrences[].location="frame"`)와 화면 미검사 항목(`undetermined`/`visual_incomplete`, 문구는 프론트엔드)이 있다 — r3.5 후보 N-1·N-3 | 없음(재분석을 권하지 않는다. 보존 기간 확정 전에는 보존을 약속하지 않는다 — L-6) |
+| 409 | `JOB_CANCELED` | `GET /jobs/{id}/result`·`/files`(고객): 취소된 작업 — 결과가 없고 다시 조회해도 생기지 않는다(r3.5 후보 M3, PM 2026-12-21). `RESULT_NOT_READY` 와 구분 |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
-| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준) | 내일 |
+| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 서버 기록으로 확인되는 시스템 귀책 실패만 그 수까지 세지 않는다: `retry_later` 로 끝난 작업, 오류 앞머리 목록(`SYSTEM_FAULT_PREFIXES`, 실행 전 거부 전부와 ECS 기록으로 증명된 분석 전 기동 실패 `태스크 기동 실패` 포함 — `exit=None` 만으로는 아니다), 끝났지만 고객 결과로 변환할 수 없거나 결과 원본이 영구히 없는(NoSuchKey)·깨진 작업(한도에 걸렸을 때만 판정). 원인 불명·비정상 종료·고객 귀책·취소·부분 분석·실행 중 한도 도달·응답 불명확·원본 일시 조회 실패(권한 오류 AccessDenied 포함 — Dev 에서 실제 응답 확인 필요)는 센다. 재요청을 권하는 실패 문구(`REPORT_MISSING`·`UPLOAD_FAILED`·`QUEUE_TIMEOUT`)는 이 조건을 그대로 적는다(L-4) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
 | 423 | `BUDGET_HOLD` | 제출: 정산 초과(예약 × 1.2)·정산 누락 반복으로 버킷·프로그램 보류(0011) | PM 확인 후 |

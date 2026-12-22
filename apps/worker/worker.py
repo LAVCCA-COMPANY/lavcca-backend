@@ -557,6 +557,7 @@ def parse_args(argv=None):
     p.add_argument("--output-s3", help="끝난 뒤 결과 폴더를 올릴 s3://버킷/접두사/")
     p.add_argument("--no-copyright", action="store_true", help="저작권 분석 생략")
     p.add_argument("--genre", help="리스크 라벨 장르 세트: auto 또는 G01~G20 (없으면 엔진 기본값)")
+    p.add_argument("--max-video-sec", type=int, help="이 작업의 영상 길이 상한(초). env MAX_VIDEO_SEC 보다 낮출 수만 있다(고객 작업 900)")
     p.add_argument("--attempt-id", help="dispatcher 가 부여한 실행 시도 uuid(jobs.attempt_id) — ECS 실행에 필수")
     p.add_argument("--timeout-sec", type=int, default=int(os.getenv("WORKER_TIMEOUT_SEC", "3600")),
                    help="작업 전체 제한 시간(초, 0=끔). 기본 env WORKER_TIMEOUT_SEC 또는 3600")
@@ -565,6 +566,8 @@ def parse_args(argv=None):
         p.error("--timeout-sec 는 0 이상")
     if not JOB_ID_RE.match(a.job_id):
         p.error("--job-id 는 영문·숫자·_- 1~64자")
+    if a.max_video_sec is not None and not 1 <= a.max_video_sec <= MAX_VIDEO_SEC_CAP:
+        p.error(f"--max-video-sec 는 1~{MAX_VIDEO_SEC_CAP}")
     if a.genre is not None and not GENRE_RE.match(a.genre):
         p.error("--genre 는 auto 또는 G01~G20")
     if a.attempt_id is not None:
@@ -634,7 +637,9 @@ def run_job(args) -> dict:
             tmp = Path(tempfile.mkdtemp(prefix="natam_in_"))
             video = steps.run("download", download_input, video, tmp)
         try:   # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed
-            result["duration_sec"] = steps.run("duration_check", check_duration, video, max_video_sec())
+            # 작업별 상한(고객 900초, PM S-7)은 환경 상한을 낮출 수만 있다
+            limit = min(max_video_sec(), getattr(args, "max_video_sec", None) or MAX_VIDEO_SEC_CAP)
+            result["duration_sec"] = steps.run("duration_check", check_duration, video, limit)
             if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
                 args.report_video_sec(result["duration_sec"])
         except VideoRejected:

@@ -311,6 +311,26 @@ def _stopped(exit_code, job_id="j1", attempt="0b7f2a3e-1111-4c1a-9d2e-0000000000
                        "containers": [{"name": "worker", "exitCode": exit_code}]}}
 
 
+@pytest.mark.parametrize("exit_code, extra, exempt", [
+    (None, {"stopCode": "TaskFailedToStart", "stoppedReason": "CannotPullContainerError: x"}, True),   # 증명됨
+    (None, {"stopCode": "TaskFailedToStart", "startedAt": "2026-12-22T01:00:00Z"}, False),   # 실행 시작 기록 있음
+    (None, {"stopCode": "EssentialContainerExited"}, False),   # exit=None 만으로는 단정하지 않는다
+    (None, {}, False),
+    (137, {"stopCode": "TaskFailedToStart"}, False),   # 종료 코드가 있다 = 컨테이너가 돌았다
+])
+def test_task_start_failure_is_server_fault_only_when_proven(env, exit_code, extra, exempt):
+    """PM 7차: 분석 전 서버 귀책 기동 실패가 ECS 기록으로 증명될 때만 L-1 면제 앞머리. 나머지는 태스크 중지(L-2 차감)."""
+    import customer_result
+    sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
+    dispatcher._clients = {"supa": sb}
+    ev = _stopped(exit_code)
+    ev["detail"].update(extra)
+    dispatcher.task_stopped(ev)
+    err = sb.jobs["j1"]["error"]
+    assert sb.jobs["j1"]["status"] == "failed" and err.startswith(customer_result.SYSTEM_FAULT_PREFIXES) is exempt, err
+    assert err.startswith("태스크 기동 실패" if exempt else "태스크 중지(")
+
+
 def test_task_stopped_marks_failed(env):
     sb = FakeSupa(jobs={"j1": {"id": "j1", "status": "running", "attempt_id": "0b7f2a3e-1111-4c1a-9d2e-00000000000a"}})
     dispatcher._clients = {"supa": sb}
@@ -485,6 +505,31 @@ def test_dispatch_passes_genre_to_worker(env):
     dispatcher.dispatch(_sqs_event({**MSG, "genre": "G08"}))
     assert ecs.runs[0]["overrides"]["containerOverrides"][0]["command"][-2:] == ["--genre", "G08"]
     assert "--genre" not in dispatcher.worker_command("j1", "uploads/j1/a.mp4", True, "x")
+
+
+@pytest.mark.parametrize("user,switch,want", [("u-1", "true", True), ("u-1", None, False), (None, "true", False)])
+def test_dispatch_passes_customer_video_limit_to_worker(env, monkeypatch, user, switch, want):
+    """S-7: 고객 작업(user_id 있음)만, 스위치가 켜졌을 때만 워커에 900초를 넘긴다. 내부 작업·옛 워커 이미지는 그대로."""
+    if switch:
+        monkeypatch.setenv("CUSTOMER_WORKER_LIMIT_ENABLED", switch)
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    sb.jobs["j1"]["user_id"] = user
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    dispatcher.dispatch(_sqs_event(MSG))
+    cmd = ecs.runs[0]["overrides"]["containerOverrides"][0]["command"]
+    assert (cmd[-2:] == ["--max-video-sec", "900"]) is want and ("--max-video-sec" in cmd) is want
+
+
+@pytest.mark.parametrize("bad", ["0", "1801", "abc"])
+def test_bad_customer_video_limit_rejects_batch_before_claim(env, monkeypatch, bad):
+    """독립 검수 B-3: 값이 틀리면 작업을 running 으로 잡기 전에 배치 전체를 거부한다(태스크 없는 running 을 만들지 않는다)."""
+    monkeypatch.setenv("CUSTOMER_WORKER_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("CUSTOMER_MAX_VIDEO_SEC", bad)
+    ecs, sb = FakeECS(running=1), _queued("j1")
+    dispatcher._clients = {"ecs": ecs, "sqs": FakeSQS(), "supa": sb}
+    with pytest.raises((RuntimeError, ValueError)):
+        dispatcher.dispatch(_sqs_event(MSG))
+    assert sb.jobs["j1"]["status"] == "queued" and ecs.runs == []
 
 
 def test_submit_job_with_ai_genre_choice(env, monkeypatch):

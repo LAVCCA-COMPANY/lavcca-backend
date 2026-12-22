@@ -110,7 +110,8 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
 
     deadline, status, seen = now() + timeout_min * 60, None, []
     while now() < deadline:
-        st, rows = call(opener, "GET", f"{sb}/rest/v1/jobs?id=eq.{job_id}&select=status,error",
+        # 0017: 사용자 토큰은 허용 열만 읽는다 — error(원문 오류) 열을 같이 고르면 요청 전체가 거부된다
+        st, rows = call(opener, "GET", f"{sb}/rest/v1/jobs?id=eq.{job_id}&select=status",
                         dict(auth, apikey=pub))
         if st == 401:   # 사용자 토큰 수명(기본 1시간)이 폴링보다 짧을 수 있다 → 다시 로그인
             why2, new = login()
@@ -132,7 +133,12 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
 
     st, body = call(opener, "GET", f"{api}/jobs/{job_id}/files", auth)
     names = sorted(f.get("name") for f in (body or {}).get("files", []))
-    run.expect("report files", st == 200 and names == ["report.md", "report.pdf"], f"HTTP {st} {names}")
+    # 고객은 엔진 원본 리포트를 받지 않는다(PM A2) — 결과는 /result 하나
+    run.expect("no raw report files", st == 200 and names == [], f"HTTP {st} {names}")
+    st, body = call(opener, "GET", f"{api}/jobs/{job_id}/result", auth)
+    body = body if isinstance(body, dict) else {}
+    run.expect("result lavcca.result/v1", st == 200 and body.get("schema") == "lavcca.result/v1"
+               and body.get("status") in ("ok", "partial"), f"HTTP {st} {body.get('status', '')}")
     out(f"\n{'OK' if not run.problems else 'FAILED: ' + ', '.join(run.problems)}  job={job_id}")
     return 0 if not run.problems else 1
 
