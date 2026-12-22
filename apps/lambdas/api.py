@@ -285,6 +285,7 @@ def create_job(user, body, idem_key=None):
                                                 p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES), p_unconvertible=[])
     if keyed:   # 정규화한 입력(검증 뒤 값)의 지문 — 같은 키에 다른 내용이면 DB 가 mismatch 로 알린다
         fn, args = "lavcca_create_job_keyed", dict(args, p_idempotency_key=idem_key, p_request_hash=hashlib.sha256(
+            # 해시 입력(정규화한 이름·크기·저작권)은 바뀌면 안 된다 — safe_file_name 이 바뀌면 기존 키 재요청이 409 가 된다
             json.dumps([name, size, copyright_flag], ensure_ascii=False).encode()).hexdigest())
     rpc = (lambda a: _keyed_result(supabase().rpc(fn, a))) if keyed else (lambda a: supabase().rpc(fn, a))
     created = rpc(args)

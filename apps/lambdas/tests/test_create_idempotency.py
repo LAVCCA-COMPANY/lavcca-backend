@@ -114,6 +114,12 @@ def test_no_key_or_switch_off_keeps_current_behaviour(env, monkeypatch):
     assert len(sb.inserted) == 2 and sb.jobs == {}   # 기존 함수 경로(FakeSupa 는 inserted 에 적는다)
 
 
+@pytest.mark.parametrize("bad", ["", "short", "key with space"])
+def test_bad_key_with_switch_off_is_ignored(env, bad):
+    sb = KeyedSupa()   # 스위치 꺼짐: 형식이 틀린 키도 보지 않는다(헤더를 먼저 보내는 클라이언트가 깨지지 않음)
+    assert _post(sb, key=bad)[0] == 201 and sb.calls == ["lavcca_create_job"]
+
+
 @pytest.mark.parametrize("bad", ["", "short", "x" * 65, "key with space", "키-0001-abcd", "key-0001\n", "a/b-cdefgh"])
 def test_bad_key_is_400_and_no_db_call(on, bad):
     sb = KeyedSupa()
