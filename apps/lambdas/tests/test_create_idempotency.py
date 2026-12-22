@@ -88,7 +88,7 @@ def test_same_key_different_body_is_409(on):
                  {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}):
         status, b = _post(sb, body=body)
         assert status == 409 and b == {"code": "IDEMPOTENCY_KEY_REUSED",
-                                       "error": "같은 요청 키가 다른 요청에 이미 쓰였습니다. 새 요청은 새 키로 보내 주세요."}
+                                       "error": "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요."}
     assert len(sb.jobs) == 1
 
 
@@ -118,7 +118,7 @@ def test_no_key_or_switch_off_keeps_current_behaviour(env, monkeypatch):
 def test_bad_key_is_400_and_no_db_call(on, bad):
     sb = KeyedSupa()
     status, b = _post(sb, key=bad)
-    assert status == 400 and b["code"] == "INVALID_IDEMPOTENCY_KEY" and sb.calls == []
+    assert status == 400 and b == {"code": "INVALID_IDEMPOTENCY_KEY", "error": "요청을 확인할 수 없습니다. 접수 상태를 확인해 주세요."} and sb.calls == []
 
 
 def test_after_submit_replay_gives_no_upload_form(on):

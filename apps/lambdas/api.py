@@ -268,7 +268,7 @@ def create_job(user, body, idem_key=None):
     # 요청 키(PM 2026-12-22): 0020 적용 뒤 CREATE_IDEMPOTENCY_ENABLED="true" 일 때만. 꺼져 있거나 키가 없으면 지금 그대로
     keyed = os.getenv("CREATE_IDEMPOTENCY_ENABLED") == "true" and idem_key is not None
     if keyed and not IDEMPOTENCY_KEY_RE.match(idem_key):
-        return _err(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key 는 영문·숫자·-·_ 8~64자입니다.")
+        return _err(400, "INVALID_IDEMPOTENCY_KEY", "요청을 확인할 수 없습니다. 접수 상태를 확인해 주세요.")   # PM 10차 문구 — 헤더명·키 규격은 개발자 계약에만
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
@@ -293,7 +293,7 @@ def create_job(user, body, idem_key=None):
         if failed_ids:
             created = rpc(dict(args, p_unconvertible=failed_ids))
     if keyed and isinstance(created, dict) and created["result"] == "mismatch":
-        return _err(409, "IDEMPOTENCY_KEY_REUSED", "같은 요청 키가 다른 요청에 이미 쓰였습니다. 새 요청은 새 키로 보내 주세요.")
+        return _err(409, "IDEMPOTENCY_KEY_REUSED", "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요.")   # PM 10차 — 새 키 자동 재요청 유도 안 함
     if keyed and isinstance(created, dict):   # replay — 한도를 쓰지 않고 처음 만든 작업을 다시 알린다
         if created["status"] != "uploading":   # 제출 뒤에는 입력을 덮어쓸 수 있는 업로드 양식을 주지 않는다
             return _resp(200, {"job_id": created["job_id"], "display_status": DISPLAY_STATUS[created["status"]], "replayed": True})

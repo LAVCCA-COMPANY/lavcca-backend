@@ -24,7 +24,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 |---|---|---|---|
 | 400 | `INVALID_LIMIT` · `INVALID_CURSOR` | `GET /jobs`(고객 목록, r3.5 후보 S-8): limit 가 1~50 정수가 아님 · cursor 형식이 다름 |
 | 400 | `INVALID_JSON` · `UNSUPPORTED_FILE` · `INVALID_SIZE` · `INVALID_OPTION` · `INVALID_GENRE` | 요청 형식(`INVALID_OPTION`: `include_copyright` 가 bool 아님 — `"false"`·`0`·`null` 도 거부 / `INVALID_GENRE`: submit `genre` 가 `auto`·`G01`~`G20` 아님) | 고쳐서 |
-| 400 | `INVALID_IDEMPOTENCY_KEY` | `POST /jobs`: `Idempotency-Key` 가 영문·숫자·`-`·`_` 8~64자가 아님(스위치 켠 뒤에만) | 고쳐서 |
+| 400 | `INVALID_IDEMPOTENCY_KEY` | `POST /jobs`: `Idempotency-Key` 가 영문·숫자·`-`·`_` 8~64자가 아님(스위치 켠 뒤에만). 고객 문구 "요청을 확인할 수 없습니다. 접수 상태를 확인해 주세요."(PM 10차) | 고치지 않고 접수 상태 확인 — 새 키 자동 재요청 금지 |
 | 400 | `UPLOAD_MISSING` · `UPLOAD_MISMATCH` | 업로드 없음 / 크기·Content-Type 이 요청과 다름 | 다시 업로드 |
 | 400 | `VIDEO_TOO_LONG` | 제출: 업로드된 MP4·MOV·M4A 의 실제 길이(mvhd)가 lane 상한(공용 `MAX_VIDEO_SEC` 1800, Sandbox `SANDBOX_MAX_VIDEO_SEC` 900)+1초 초과(4g). 예약·큐 전이라 비용 0, 상태는 uploading 그대로. 다른 형식·읽기 실패는 막지 않고 워커가 엔진 전에 다시 잰다 | 잘라서 새 작업 |
 | 401 | `UNAUTHENTICATED` | 토큰 없음·만료·위조 | 재로그인 |
@@ -33,7 +33,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 409 | `ALREADY_SUBMITTED` · `RESULT_NOT_READY` | 이미 제출 / 아직 결과 없음(문구에 작업 상태값을 넣지 않는다. 실패한 작업의 `/files` 는 "결과 파일이 없습니다.") | 상태 확인 후 |
 | 409 | `LEGACY_RESULT` | `GET /jobs/{id}/result`: 결과 생성 기준이 risk-labels v2.3.9 미만(정수 비교) 또는 위험 라벨 이전 리포트. 지원 버전은 v2.3.9·v2.4.2 두 판뿐(목록) — 그 밖의 판(v2.3.10·v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)과 형식이 깨진 버전은 이 코드가 아니라 500(상태 조회는 `display_status=failed`·`ANALYSIS_FAILED`). v2.4.2 결과에는 화면 히트(`occurrences[].location="frame"`)와 화면 미검사 항목(`undetermined`/`visual_incomplete`, 문구는 프론트엔드)이 있다 — r3.5 후보 N-1·N-3 | 없음(재분석을 권하지 않는다. 보존 기간 확정 전에는 보존을 약속하지 않는다 — L-6) |
 | 409 | `JOB_CANCELED` | `GET /jobs/{id}/result`·`/files`(고객): 취소된 작업 — 결과가 없고 다시 조회해도 생기지 않는다(r3.5 후보 M3, PM 2026-12-21). `RESULT_NOT_READY` 와 구분 |
-| 409 | `IDEMPOTENCY_KEY_REUSED` | `POST /jobs`: 같은 키가 이 사용자의 다른 내용 요청에 이미 쓰였다(작업·한도 변화 없음) | 새 키로 |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | `POST /jobs`: 같은 키가 이 사용자의 다른 내용 요청에 이미 쓰였다(작업·한도 변화 없음). 고객 문구 "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요."(PM 10차) | 이전 요청 상태 확인 — 새 키 자동 재요청 금지(사용자가 다시 요청할 때만 새 키) |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
 | 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 서버 기록으로 확인되는 시스템 귀책 실패만 그 수까지 세지 않는다: `retry_later` 로 끝난 작업, 오류 앞머리 목록(`SYSTEM_FAULT_PREFIXES`, 실행 전 거부 전부와 ECS 기록으로 증명된 분석 전 기동 실패 `태스크 기동 실패` 포함 — `exit=None` 만으로는 아니다), 끝났지만 고객 결과로 변환할 수 없거나 결과 원본이 영구히 없는(NoSuchKey)·깨진 작업(한도에 걸렸을 때만 판정). 원인 불명·비정상 종료·고객 귀책·취소·부분 분석·실행 중 한도 도달·응답 불명확·원본 일시 조회 실패(권한 오류 AccessDenied 포함 — Dev 에서 실제 응답 확인 필요)는 센다. 재요청을 권하는 실패 문구(`REPORT_MISSING`·`UPLOAD_FAILED`·`QUEUE_TIMEOUT`)는 이 조건을 그대로 적는다(L-4) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
