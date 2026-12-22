@@ -1,4 +1,5 @@
 """Phase 5 D2: 엔진 전에 영상 길이 확인(ffprobe). 30분(1800초) + 허용 1초 초과·읽기 불가는 엔진을 부르지 않고 failed, llm 비용 0."""
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +34,53 @@ def test_probe_duration_parses_ffprobe(reply, want):
     assert REAL_PROBE("/tmp/v.mp4", run=run) == want
     cmd, kw = seen[0]
     assert cmd[0] == "ffprobe" and cmd[-1] == "/tmp/v.mp4" and "format=duration" in cmd and kw["timeout"] == 60
+    assert cmd.index("-protocol_whitelist") < cmd.index("/tmp/v.mp4")
+
+
+# 확장자는 api.py 업로드 허용 8종. 진짜 ffmpeg 로 만든 파일이 전과 같은 길이로 읽히는지
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg 없음(CI pytest 러너)")
+@pytest.mark.parametrize("name,codec", [
+    ("a.mp4", ["-c:v", "mpeg4", "-c:a", "aac"]), ("a.mov", ["-c:v", "mpeg4", "-c:a", "aac"]),
+    ("frag.mp4", ["-c:v", "mpeg4", "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov"]),
+    ("a.avi", ["-c:v", "mpeg4", "-c:a", "libmp3lame"]), ("a.mkv", ["-c:v", "mpeg4", "-c:a", "aac"]),
+    ("a.webm", ["-c:v", "libvpx", "-c:a", "libopus"]), ("a.m4a", ["-vn", "-c:a", "aac"]),
+    ("a.mp3", ["-vn", "-c:a", "libmp3lame"]), ("a.wav", ["-vn"]), ("영상 이름.mp4", ["-c:v", "mpeg4", "-c:a", "aac"]),
+])
+def test_real_media_is_still_readable(tmp_path, name, codec):
+    p = tmp_path / name
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=10:d=2", "-f", "lavfi", "-i", "sine=d=2",
+                    *codec, str(p)], check=True, timeout=60)
+    assert REAL_PROBE(p) == pytest.approx(2.0, abs=0.2)
+
+
+DASH = ('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" '
+        'type="static" mediaPresentationDuration="PT2S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1">'
+        '<BaseURL>seg.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>')
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg 없음(CI pytest 러너)")
+@pytest.mark.parametrize("kind", ["concat", "dash", "mpegts", "flv", "ogg", "png", "text", "empty"])
+def test_disguised_files_are_unreadable(tmp_path, kind):
+    """이름만 .mp4 인 파일. concat·dash 는 안에 적힌 다른 파일까지 여는 형식이다. 앞의 여섯은 형식을 알아본 뒤 목록에 없어 거부돼야 한다."""
+    seg, p = tmp_path / "seg.mp4", tmp_path / "v.mp4"
+    ff = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=10:d=2", "-f", "lavfi", "-i", "sine=r=44100:d=2"]
+    subprocess.run([*ff, "-c:v", "mpeg4", "-c:a", "aac", str(seg)], check=True, timeout=60)
+    made = {"mpegts": ["-c:v", "mpeg4", "-f", "mpegts"], "flv": ["-c:v", "flv", "-f", "flv"], "ogg": ["-vn", "-c:a", "libvorbis", "-f", "ogg"],
+            "png": ["-frames:v", "1", "-c:v", "png", "-f", "image2pipe"]}
+    if kind in made:
+        subprocess.run([*ff, *made[kind], str(p)], check=True, timeout=60)
+    else:
+        p.write_text({"concat": "ffconcat version 1.0\nfile seg.mp4\nduration 2\n", "dash": DASH, "text": "hello", "empty": ""}[kind])
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(subprocess.run(cmd, **kw))
+        return seen[-1]
+    assert REAL_PROBE(p, run=run) is None
+    assert ("not on whitelist" in seen[0].stderr) == (kind not in ("text", "empty")), seen[0].stderr
+    with pytest.raises(worker.VideoRejected) as e:
+        worker.check_duration(p, 1800, probe=REAL_PROBE)
+    assert e.value.code == "VIDEO_UNREADABLE"
 
 
 @pytest.mark.parametrize("exc", [FileNotFoundError("ffprobe"), subprocess.TimeoutExpired("ffprobe", 60), PermissionError()])
