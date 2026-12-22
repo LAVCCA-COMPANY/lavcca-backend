@@ -14,7 +14,7 @@ import api   # noqa: E402
 import customer_result as cr   # noqa: E402
 from test_lambdas import FakeS3, FakeSupa, _ev, env   # noqa: E402,F401
 
-FIX = json.loads((Path(__file__).parent / "fixtures/engine_v238_synthetic.json").read_text(encoding="utf-8"))["cases"]
+FIX = json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]
 JOB_KEYS = {"job_id", "status", "display_status", "input_name", "source_id", "include_copyright", "created_at",
             "submitted_at", "started_at", "finished_at", "risk_model", "error"}
 LEAK = ("s3://", "ai-output", "_internal", "attempts/", "RuntimeError", "secret", "usd")
@@ -42,12 +42,15 @@ def _call(status, case="ok_copyright_care", route="", error="RuntimeError: secre
 
 @pytest.mark.parametrize("status,display", [("uploading", "waiting_upload"), ("queued", "queued"), ("running", "analyzing"),
                                             ("ok", "done"), ("partial", "done_partial"), ("failed", "failed"),
-                                            ("retry_later", "failed")])
+                                            ("retry_later", "failed"), ("canceled", "canceled")])
 def test_job_object_shape_and_display_status(status, display):
     code, body = _call(status, "partial_b_failed" if status == "partial" else "ok_copyright_care")
     assert code == 200 and set(body) == JOB_KEYS
-    assert (body["status"], body["display_status"], body["source_id"]) == (status, display, None)
-    assert body["risk_model"] == ("risk-labels/v2.3.8" if status in ("ok", "partial") else None)
+    # M2(PM 2026-12-21 4차): 다시 돌지 않는 retry_later 고객 작업은 최종 실패로 보인다
+    assert (body["status"], body["display_status"], body["source_id"]) == ("failed" if status == "retry_later" else status, display, None)
+    assert body["risk_model"] == ("risk-labels/v2.3.9" if status in ("ok", "partial") else None)
+    if status == "canceled":
+        code, body = _call(status, error=None)
     if status in ("partial", "failed", "retry_later"):   # §2-1: 이 상태들에서 error non-null
         assert set(body["error"]) == {"code", "message", "retryable", "fault"}
     else:
@@ -56,42 +59,86 @@ def test_job_object_shape_and_display_status(status, display):
 
 def test_job_object_error_codes():
     assert _call("failed", error="VIDEO_TOO_LONG: 2000초")[1]["error"]["code"] == "VIDEO_TOO_LONG"
-    assert _call("failed", error="LLM_BUDGET_EXCEEDED: x")[1]["error"]["retryable"] is False   # R3 보류: 재시도·재과금 유도 금지
+    limit = _call("failed", error="LLM_BUDGET_EXCEEDED: x")[1]["error"]
+    assert (limit["code"], limit["retryable"]) == ("ANALYSIS_LIMIT_REACHED", False)   # R3: 재시도·재과금 유도 금지
+    assert _call("failed", error="RuntimeError: secret at s3://lake/x")[1]["error"]["retryable"] is False   # S-13
     assert _call("partial", "partial_b_failed")[1]["error"]["code"] == "ANALYSIS_INCOMPLETE"
     assert _call("partial", "copyright_failed_c_uncertain")[1]["error"]["code"] == "COPYRIGHT_FAILED"
 
 
 def test_job_object_partial_never_shown_complete():
-    """R2: 워커 partial(C축만 미완료) → 고객 결과 ok 라도 작업 객체는 미완료 오류를 둔다."""
-    body = _call("partial", "c_only_uncertain")[1]
-    assert body["display_status"] == "done_partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    """R2: 워커 partial(C축만 미완료) → 작업 객체와 결과가 같은 partial·같은 오류."""
+    body = _call("partial", "c_only_uncertain", error="PARTIAL_RECORD_ONLY: C02")[1]
+    assert body["display_status"] == "done_partial" and body["error"]["code"] == "REFERENCE_INCOMPLETE"
+    result = _call("partial", "c_only_uncertain", route="/result", error="PARTIAL_RECORD_ONLY: C02")[1]
+    assert (result["status"], result["error"]) == (body["status"], body["error"])
 
 
 def test_job_object_survives_unreadable_internal_files():
-    """리뷰 I3: 원본이 없거나 깨져도 상태 조회는 된다(risk_model null). 결과는 500."""
+    """S-5(PM 2026-12-21): 원본이 없거나 깨져 결과를 못 만들면 상태 조회는 되지만 완료로 보이지 않는다. 결과는 500."""
     api._clients = {"supa": FakeSupa(jobs={"j1": {"id": "j1", "user_id": "u-1", "status": "ok", "include_copyright": True,
                                                   "report_prefix": None}}),
                     "s3": FakeS3({"ai-output/j1/_internal/report.json": b"{broken"})}
     r = api.handler(_ev("GET", "/jobs/j1"))
     body = json.loads(r["body"])
-    assert r["statusCode"] == 200 and body["display_status"] == "done" and body["risk_model"] is None
+    assert r["statusCode"] == 200 and body["display_status"] == "failed" and body["risk_model"] is None
+    assert (body["error"]["code"], body["error"]["retryable"]) == ("ANALYSIS_FAILED", False)
     assert api.handler(_ev("GET", "/jobs/j1/result"))["statusCode"] == 500
 
 
 def test_job_object_ok_but_customer_partial_is_not_done():
     body = _call("ok", "partial_b_failed")[1]
-    assert body["status"] == "ok" and body["display_status"] == "done_partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert body["status"] == "partial" and body["display_status"] == "done_partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
+
+
+def test_job_object_unverified_engine_version_is_not_done():
+    """S-5: 검증 안 된 엔진 버전(v2.4.0 등) — 결과는 500, 상태는 완료가 아니다. 구 엔진(D6)은 r3.4 그대로 done + 409."""
+    def newer(r, j):
+        r["risk_scoring"]["version"] = "risk-labels/v2.4.0"
+
+    def older(r, j):
+        r["risk_scoring"]["version"] = "risk-labels/v2.3.1"
+    assert _call("ok", mutate=newer)[1]["display_status"] == "failed" and _call("ok", route="/result", mutate=newer)[0] == 500
+    assert (_call("ok", mutate=older)[1]["display_status"], _call("ok", mutate=older)[1]["error"]) == ("done", None)
+    for v in ("risk-labels/v2.3.8", "risk-labels/v2.3.5", "risk-labels/v2.3.2"):   # v2.3.9 미만은 이전 결과 형식 — 완료 유지, 결과는 409(재분석을 권하지 않는다)
+        def old(r, j, v=v):
+            r["risk_scoring"]["version"] = v
+        assert _call("ok", mutate=old)[1]["display_status"] == "done"
+        code, body = _call("ok", route="/result", mutate=old)
+        assert (code, body["code"]) == (409, "LEGACY_RESULT") and "다시 분석" not in body["error"] and "보존" not in body["error"]   # L-6(PM 6차)
+    for v in ("risk-labels/v2.3", None, "risk-labels/v2.3.8-rc1"):   # N-3: 손상된 결과는 구버전 완료가 아니라 변환 실패
+        def bad(r, j, v=v):
+            r["risk_scoring"]["version"] = v
+        st = _call("ok", mutate=bad)[1]
+        assert (st["status"], st["display_status"], st["error"]["code"], st["error"]["retryable"]) == ("ok", "failed", "ANALYSIS_FAILED", False)
+        assert _call("ok", route="/result", mutate=bad)[0] == 500
+        assert st["risk_model"] is None   # 형식이 깨진 값을 그대로 돌려주지 않는다
+
+    def v238(r, j):   # 독립 재검수 차단 지적: main v2.3.8 의 reason 은 내부 근거 — 결과로 나가지 않는다
+        r["risk_scoring"]["version"] = "risk-labels/v2.3.8"
+        for h in r["risk_scoring"]["hits"]:
+            h.pop("score_note", None)
+            h["reason"] = "S=0.8 P=0.8 CM2 내부근거MARK"
+    code, body = _call("ok", route="/result", mutate=v238)
+    assert (code, body["code"]) == (409, "LEGACY_RESULT") and "내부근거MARK" not in json.dumps(body, ensure_ascii=False)
+    st = _call("ok", mutate=v238)[1]
+    assert st["display_status"] == "done" and "내부근거MARK" not in json.dumps(st, ensure_ascii=False)
+    legacy_partial = _call("partial", mutate=older)[1]   # 구 엔진 부분 분석: error 없이 보이지 않는다
+    assert (legacy_partial["display_status"], legacy_partial["error"]["code"]) == ("done_partial", "ANALYSIS_INCOMPLETE")
 
 
 def test_job_object_out_of_contract_status_is_500():
-    code, body = _call("canceled")
+    code, body = _call("weird")
     assert code == 500 and body["code"] == "INTERNAL"
 
 
-def test_result_out_of_contract_status_is_500_not_not_ready():
-    """M3: canceled 는 r3.4·contract.ts 상태 7개 밖 — 409 RESULT_NOT_READY(곧 나옴)로 보이지 않고 상태 조회와 같이 500."""
-    code, body = _call("canceled", route="/result")
-    assert code == 500 and body["code"] == "INTERNAL"
+@pytest.mark.parametrize("route", ["/result", "/files"])
+def test_canceled_job_has_no_result_and_is_not_waiting(route):
+    """M3(PM 2026-12-21): canceled 는 끝난 상태 — 409 RESULT_NOT_READY(곧 나옴)·500 이 아니라 409 JOB_CANCELED."""
+    code, body = _call("canceled", route=route)
+    assert code == 409 and body["code"] == "JOB_CANCELED"
+    job = _call("canceled")[1]
+    assert (job["status"], job["display_status"], job["error"]) == ("canceled", "canceled", None)
 
 
 def test_result_ok_and_partial():
@@ -106,10 +153,19 @@ def test_result_failed_job():
     assert code == 200 and body["status"] == "failed" and body["error"]["code"] == "VIDEO_UNREADABLE" and body["items"] == []
 
 
-@pytest.mark.parametrize("status", ["uploading", "queued", "running", "retry_later"])
+def test_retry_later_is_a_final_failure_in_both_status_and_result():
+    """M2(PM 2026-12-21 4차): 상태 조회와 결과 조회가 같은 뜻 — 실패, 재요청 권장 없음. DB 상태는 바꾸지 않는다."""
+    for err, want in (("Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT"), ("태스크 중지 요청(SIGTERM)", "INTERRUPTED")):
+        (c1, job), (c2, res) = _call("retry_later", error=err), _call("retry_later", route="/result", error=err)
+        assert (c1, c2) == (200, 200) and job["status"] == res["status"] == "failed" and job["display_status"] == "failed"
+        assert job["error"] == res["error"] and (job["error"]["code"], job["error"]["retryable"]) == (want, False)
+        assert res["items"] == [] and res["axes"] is None
+
+
+@pytest.mark.parametrize("status", ["uploading", "queued", "running"])
 def test_result_not_ready(status):
     code, body = _call(status, route="/result")
-    assert code == 409 and body["code"] == "RESULT_NOT_READY"
+    assert code == 409 and body["code"] == "RESULT_NOT_READY" and status not in body["error"] and "status" not in body["error"]   # PD-04 22번
 
 
 def test_result_legacy():
@@ -118,8 +174,15 @@ def test_result_legacy():
 
 
 @pytest.mark.parametrize("case", ["budget_exceeded", "transcript_gaps"])
-def test_result_out_of_contract_is_500_not_safe(case, capsys):
-    code, body = _call("partial", case, route="/result")
+def test_result_limit_and_transcript_gaps_are_partial_not_500(case):
+    """R1·R4(PM 2026-12-21): 결과를 막지 않고 부분 분석으로 낸다. 작업 객체도 같은 상태."""
+    code, body = _call("partial", case, route="/result", error=None)
+    assert code == 200 and body["status"] == "partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert _call("partial", case, error=None)[1]["display_status"] == "done_partial"
+
+
+def test_result_out_of_contract_is_500_not_safe(capsys):
+    code, body = _call("ok", route="/result", mutate=lambda r, j: r["risk_scoring"]["items"].pop("C02"))
     assert code == 500 and body["code"] == "INTERNAL"
     assert "결과 변환 실패" in capsys.readouterr().out   # 운영 로그에 사유
 
@@ -138,13 +201,26 @@ def test_other_users_job_is_404(route):
     assert code == 404 and body["code"] == "JOB_NOT_FOUND"
 
 
-@pytest.mark.parametrize("method,path", [("POST", "/jobs/j1"), ("POST", "/jobs/j1/result"), ("GET", "/jobs"),
+@pytest.mark.parametrize("method,path", [("POST", "/jobs/j1"), ("POST", "/jobs/j1/result"), ("DELETE", "/jobs"),
                                          ("GET", "/jobs/j1/result/x"), ("GET", "/jobs/j1/"), ("DELETE", "/jobs/j1")])
 def test_undefined_routes_404(method, path):
-    """GET /jobs 목록은 만들지 않는다(금지 사항)."""
+    """정의하지 않은 경로는 404. 목록 GET /jobs 는 S-8 승인으로 있다(test_customer_job_list) — 여기에는 없다."""
     api._clients = {"supa": FakeSupa()}
     r = api.handler(_ev(method, path))
     assert r["statusCode"] == 404 and json.loads(r["body"])["code"] == "ROUTE_NOT_FOUND"
+
+
+def test_every_customer_route_in_template_is_handled():
+    """PM 9차: API 템플릿의 고객 경로(내부 제외)는 전부 api.handler 가 처리한다 — 템플릿만 있고 코드가 404 인 경로 없음."""
+    import re as _re
+    tpl = (Path(__file__).resolve().parents[3] / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    routes = [r for r in _re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', tpl) if "/internal/" not in r]
+    assert "GET /jobs" in routes
+    for route in routes:
+        method, path = route.split(" ", 1)
+        api._clients = {"supa": FakeSupa()}
+        r = api.handler(_ev(method, path.replace("{id}", "j1"), body={} if method == "POST" else None))
+        assert json.loads(r["body"]).get("code") != "ROUTE_NOT_FOUND", route
 
 
 def test_job_object_reads_only_customer_columns():
@@ -152,5 +228,13 @@ def test_job_object_reads_only_customer_columns():
     assert set(api.CUSTOMER_JOB_FIELDS.split(",")) == {"id", "status", "input_name", "include_copyright", "created_at",
                                                        "submitted_at", "started_at", "finished_at", "error", "report_prefix"}
     assert api.CUSTOMER_FILES == () and "_internal/report.json" in api.INTERNAL_FILES
-    assert set(api.DISPLAY_STATUS) == {"uploading", "queued", "running", "ok", "partial", "failed", "retry_later"}
+    assert set(api.DISPLAY_STATUS) == {"uploading", "queued", "running", "ok", "partial", "failed", "retry_later", "canceled"}
     assert cr.SCHEMA == "lavcca.result/v1"
+
+
+@pytest.mark.parametrize("status, msg", [("running", "아직 결과가 준비되지 않았습니다."), ("failed", "결과 파일이 없습니다."),
+                                         ("retry_later", "결과 파일이 없습니다.")])
+def test_files_not_ready_wording_hides_internal_state(status, msg):
+    """PD-04 22번(PM 6차): 고객 문구에 내부 작업 상태값(retry_later 등)을 넣지 않는다. 실패한 작업에 "아직"이라고 하지 않는다."""
+    code, body = _call(status, route="/files")
+    assert (code, body) == (409, {"code": "RESULT_NOT_READY", "error": msg})

@@ -118,6 +118,29 @@ def test_limits_match_cost_estimate():
     assert got == {"max_video_sec": worker.MAX_VIDEO_SEC_CAP, "video_tolerance_sec": worker.VIDEO_TOLERANCE_SEC}
 
 
+@pytest.mark.parametrize("bad", ["0", "1801", "x"])
+def test_customer_limit_argument_is_validated(tmp_path, monkeypatch, bad):
+    with pytest.raises(SystemExit):
+        _run(tmp_path, monkeypatch, "--max-video-sec", bad)
+
+
+@pytest.mark.parametrize("extra,env,probe,ok", [
+    (("--max-video-sec", "900"), "1800", 901.5, False),   # 고객 작업: 워커에서도 900초
+    (("--max-video-sec", "900"), "1800", 900.5, True),
+    ((), "1800", 1500.0, True),                             # 내부(공용): 인자 없음 → 1800 그대로
+    (("--max-video-sec", "1800"), "900", 901.5, False),     # 인자로 환경 상한(Sandbox 900)을 올릴 수 없다
+])
+def test_customer_limit_is_enforced_in_worker(tmp_path, monkeypatch, extra, env, probe, ok):
+    called = _engine_spy(monkeypatch)
+    monkeypatch.setenv("MAX_VIDEO_SEC", env)
+    monkeypatch.setattr(worker, "probe_duration", lambda path, run=None: probe)
+    rc, res = _run(tmp_path, monkeypatch, *extra)
+    if ok:
+        assert (rc, res["status"]) == (0, "ok") and len(called) == 1
+    else:
+        assert res["status"] == "failed" and res["error"].startswith("VIDEO_TOO_LONG: ") and called == []
+
+
 def test_max_video_sec_env(monkeypatch):
     monkeypatch.delenv("MAX_VIDEO_SEC", raising=False)
     assert worker.max_video_sec() == 1800
