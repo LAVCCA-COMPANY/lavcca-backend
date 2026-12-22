@@ -225,7 +225,8 @@ def _now() -> str:
 
 
 def _num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)   # inf·NaN 은 JSON 이 아니다
+    # inf·NaN 은 JSON 이 아니다. 정수는 isfinite 에 넣지 않는다(10**400 → OverflowError)
+    return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and math.isfinite(v))
 
 
 def _copyright(job, report, job_result) -> dict:

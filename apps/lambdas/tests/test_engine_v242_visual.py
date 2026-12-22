@@ -389,3 +389,7 @@ def test_more_inconsistent_visual_records_are_refused(mutate):
         fh["start_sec"] = fh["end_sec"] = float("inf")
     with pytest.raises(cr.ConversionError):
         _build(c)
+
+
+def test_huge_integer_time_does_not_crash_number_check():
+    assert cr._num(10 ** 400) and not cr._num(float("inf")) and not cr._num(float("nan")) and not cr._num(True)
