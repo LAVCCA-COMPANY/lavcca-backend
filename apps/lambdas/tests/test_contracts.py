@@ -422,7 +422,7 @@ def test_api_stack_handlers_exist_and_no_cors():
     cors = t[t.index("CorsConfiguration:"):t.index("\n  ApiIntegration:")]   # P0-04: 파라미터가 비면(기본) CORS 없음
     assert "!If\n        - HasCors" in cors and "- !Ref AWS::NoValue" in cors and t.count("CorsConfiguration") == 1
     assert "AllowCredentials: false" in cors and "*" not in cors and "AllowMethods: [GET, POST]" in cors
-    assert "AllowHeaders: [authorization, content-type]" in cors
+    assert "AllowHeaders: [authorization, content-type, idempotency-key]" in cors
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
                       "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2)

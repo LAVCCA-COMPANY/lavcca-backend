@@ -524,7 +524,8 @@ Resources:
         - HasCors
         - AllowOrigins: !Split [",", !Ref CorsAllowOrigins]
           AllowMethods: [GET, POST]
-          AllowHeaders: [authorization, content-type]
+          # idempotency-key: POST /jobs 요청 키(PM 8차). 브라우저 사전 요청이 이 헤더를 묻는다 — 프론트가 헤더를 보내기 전에 이 스택 갱신이 먼저
+          AllowHeaders: [authorization, content-type, idempotency-key]
           MaxAge: 600
           AllowCredentials: false
         - !Ref AWS::NoValue
