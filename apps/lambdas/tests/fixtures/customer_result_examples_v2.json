@@ -17,9 +17,9 @@
    },
    "coverage": {
     "status": "complete",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": {
     "A": {
@@ -327,14 +327,14 @@
    "genre": null,
    "coverage": {
     "status": "complete",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
     "excluded_items": [
      {
       "item_id": "item-11",
       "check_status": "not_requested"
      }
-    ]
+    ],
+    "reference_incomplete_items": []
    },
    "axes": {
     "A": {
@@ -540,7 +540,6 @@
    },
    "coverage": {
     "status": "partial",
-    "reference_incomplete_items": [],
     "incomplete_items": [
      {
       "item_id": "item-03",
@@ -567,7 +566,8 @@
       "check_status": "failed"
      }
     ],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": {
     "A": {
@@ -810,19 +810,19 @@
    },
    "coverage": {
     "status": "partial",
-    "reference_incomplete_items": [
-     {
-      "item_id": "item-15",
-      "check_status": "undetermined"
-     }
-    ],
     "incomplete_items": [
      {
       "item_id": "item-11",
       "check_status": "failed"
      }
     ],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": [
+     {
+      "item_id": "item-15",
+      "check_status": "undetermined"
+     }
+    ]
    },
    "axes": {
     "A": {
@@ -1040,14 +1040,14 @@
    },
    "coverage": {
     "status": "partial",
+    "incomplete_items": [],
+    "excluded_items": [],
     "reference_incomplete_items": [
      {
       "item_id": "item-15",
       "check_status": "undetermined"
      }
-    ],
-    "incomplete_items": [],
-    "excluded_items": []
+    ]
    },
    "axes": {
     "A": {
@@ -1256,16 +1256,6 @@
    },
    "coverage": {
     "status": "partial",
-    "reference_incomplete_items": [
-     {
-      "item_id": "item-14",
-      "check_status": "undetermined"
-     },
-     {
-      "item_id": "item-15",
-      "check_status": "undetermined"
-     }
-    ],
     "incomplete_items": [
      {
       "item_id": "item-01",
@@ -1316,7 +1306,17 @@
       "check_status": "undetermined"
      }
     ],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": [
+     {
+      "item_id": "item-14",
+      "check_status": "undetermined"
+     },
+     {
+      "item_id": "item-15",
+      "check_status": "undetermined"
+     }
+    ]
    },
    "axes": {
     "A": {
@@ -1547,7 +1547,6 @@
    },
    "coverage": {
     "status": "partial",
-    "reference_incomplete_items": [],
     "incomplete_items": [
      {
       "item_id": "item-09",
@@ -1566,7 +1565,8 @@
       "check_status": "failed"
      }
     ],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": {
     "A": {
@@ -1804,6 +1804,13 @@
    "genre": null,
    "coverage": {
     "status": "partial",
+    "incomplete_items": [],
+    "excluded_items": [
+     {
+      "item_id": "item-11",
+      "check_status": "not_requested"
+     }
+    ],
     "reference_incomplete_items": [
      {
       "item_id": "item-14",
@@ -1812,13 +1819,6 @@
      {
       "item_id": "item-15",
       "check_status": "failed"
-     }
-    ],
-    "incomplete_items": [],
-    "excluded_items": [
-     {
-      "item_id": "item-11",
-      "check_status": "not_requested"
      }
     ]
    },
@@ -2037,14 +2037,14 @@
    "genre": null,
    "coverage": {
     "status": "partial",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
     "excluded_items": [
      {
       "item_id": "item-11",
       "check_status": "not_requested"
      }
-    ]
+    ],
+    "reference_incomplete_items": []
    },
    "axes": {
     "A": {
@@ -2255,16 +2255,6 @@
    },
    "coverage": {
     "status": "partial",
-    "reference_incomplete_items": [
-     {
-      "item_id": "item-14",
-      "check_status": "undetermined"
-     },
-     {
-      "item_id": "item-15",
-      "check_status": "undetermined"
-     }
-    ],
     "incomplete_items": [
      {
       "item_id": "item-01",
@@ -2315,7 +2305,17 @@
       "check_status": "undetermined"
      }
     ],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": [
+     {
+      "item_id": "item-14",
+      "check_status": "undetermined"
+     },
+     {
+      "item_id": "item-15",
+      "check_status": "undetermined"
+     }
+    ]
    },
    "axes": {
     "A": {
@@ -2650,9 +2650,9 @@
    "genre": null,
    "coverage": {
     "status": "none",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": null,
    "reference_c": null,
@@ -2685,9 +2685,9 @@
    "genre": null,
    "coverage": {
     "status": "none",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": null,
    "reference_c": null,
@@ -2720,9 +2720,9 @@
    "genre": null,
    "coverage": {
     "status": "none",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": null,
    "reference_c": null,
@@ -2755,9 +2755,9 @@
    "genre": null,
    "coverage": {
     "status": "none",
-    "reference_incomplete_items": [],
     "incomplete_items": [],
-    "excluded_items": []
+    "excluded_items": [],
+    "reference_incomplete_items": []
    },
    "axes": null,
    "reference_c": null,

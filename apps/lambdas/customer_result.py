@@ -149,17 +149,31 @@ PUBLIC_ITEM_KEYS = (ITEM_KEYS - {"code"}) | {"item_id"}
 PUBLIC_HIT_KEYS = (HIT_KEYS - {"label_code", "item_code", "hit_score"}) | {"item_id"}
 # 근거 문장(모델이 쓴 글)에 내부 정보가 섞였는지. 걸리면 그 문장만 고정 안내로 바꾼다(원문은 _internal/report.json 에 그대로 남는다).
 # 인용부호 안은 영상 속 글·말이라 보지 않는다. 잘못 걸려도 문장 하나가 안내로 바뀔 뿐이다(안전한 쪽)
-# 기준(전각 문자는 NFKC 로 반각으로 바꾼 뒤 본다): 항목·장르 코드(대문자), 라벨 코드(대소문자 무관), 산정식 계수(S=0.8),
-# 숫자가 붙은 점수·위험도 표기, 내부 용어(가중치·계수·임계), 내부 칸 이름(snake_case). "N점"은 판정 문장 꼴("73점입니다", "73점으로")만 —
-# "3점 슛", "10점 만점", "2점 차"처럼 영상 내용을 말하는 꼴과 숫자 없는 "점수"는 그대로 둔다
-_INTERNAL_CODE_RE = re.compile(r"(?<![A-Za-z0-9])(?:[ABC][0-9]{2}|G[0-9]{2}|CM[0-9])(?![A-Za-z0-9])"
-                               r"|(?<![A-Za-z0-9])[SFPMH]\s*[=:×]\s*[0-9]")
-_INTERNAL_WORD_RE = re.compile(r"(?<![A-Za-z0-9])[A-CG][0-9]{2}L[0-9]{2}(?![0-9])"
-                               r"|(?:점수|위험도|신뢰도|확률|유사도)(?:는|가|은|이)?\s*[:=]?\s*[0-9]"
-                               r"|[0-9]+(?:\.[0-9]+)?\s*점(?=\s*(?:입니다|이다|이며|이고|이라|이므로|으로|임|을|를|대|이상|이하|미만|초과|[.,)]|$))"
-                               r"|가중치|계수|임계|산정\s*(?:식|공식)"
-                               r"|[A-Za-z]+_[A-Za-z_]+"
-                               r"|(?<![A-Za-z])(?:score|weight|threshold|tier\s*[0-9]|stage\s*[0-9])(?![A-Za-z])", re.IGNORECASE)
+# 기준(전각 문자는 NFKC 로 반각으로 바꾼 뒤 본다). 정규식으로 모든 내부 표기를 막을 수는 없다 — 독립 검수(2026-12-23)가 찾은 꼴까지다.
+#  ① 인용부호 안팎 모두: 라벨 코드(A05L01), 엔진·규칙 버전, 모델 이름 — 영상 속 말일 가능성이 거의 없다
+#  ② 인용부호 밖만: 항목 코드(계약 15개, A-05·a05 포함), 장르 코드(뒤에 장르·라벨·기준 등이 붙을 때만 — "G20 정상회의"는 둔다),
+#     계수(S=0.8, S는 0.8, 심각도 0.8), 숫자가 붙은 점수·위험도(점수 73, 총점 73, 73/100), 판정 문장 꼴의 "N점"(73점입니다·73점으로·73점 수준),
+#     내부 용어(가중치·계수·임계값), 내부 칸 이름(snake_case)
+#  알려진 한계: "B02 비타민", "2점을 넣은", "별점 1점을"처럼 영상 내용인데 같은 꼴이면 가려진다(안전한 쪽).
+#     "3점 슛", "10점 만점", "2점 차", 숫자 없는 "점수", 인용부호 안의 점수는 그대로 둔다
+#     막지 못하는 꼴: 한글로 쓴 수("점수 칠십삼"), 인용부호 안의 점수("점수 73"으로 판정)
+_INTERNAL_ANYWHERE_RE = re.compile(r"(?<![A-Za-z0-9])[A-CG][0-9]{2}L[0-9]{2}(?![0-9])"
+                                   r"|risk-?labels|suggestion-?rules|(?<![A-Za-z0-9.])v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?![0-9])"
+                                   r"|(?<![A-Za-z])(?:gpt|claude|gemini|openai|anthropic|llm)(?![A-Za-z])", re.IGNORECASE)
+_ITEM_CODE = "|".join(sorted({c[0] + "-?" + c[1:] for c in ITEMS}))
+_INTERNAL_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:" + _ITEM_CODE + r"|CM[0-9])(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])G(?:0[1-9]|1[0-9]|20)(?![A-Za-z0-9])\s*(?:장르|라벨|항목|기준|코드|세트|규칙)"
+    r"|라벨\s*L[0-9]{2}|(?<![A-Za-z0-9])L[0-9]{2}\s*라벨"
+    r"|(?<![A-Za-z0-9])[SFPMH]\s*(?:는|은|가|이)?\s*[=:×]\s*[0-9]|(?<![A-Za-z0-9])[SFPMH]\s*(?:는|은|가|이)?\s*[0-9]*\.[0-9]"
+    r"|(?:심각도|위험도|신뢰도|유사도|빈도|확산도|파급력|confidence|severity|probability)(?:\s*\([A-Za-z]\))?(?:는|가|은|이)?\s*[:=]?\s*(?:약\s*)?[0-9]"
+    r"|확률(?:는|가|은|이)?\s*[:=]?\s*[0-9]*\.[0-9]"
+    r"|[0-9]*\.[0-9]+\s*(?:로|으로)\s*(?:계산|산정|판정|평가)"
+    r"|점수(?:는|가|은|이)?\s*[:=]?\s*(?:약\s*)?[0-9]|총점|[0-9]+\s*/\s*100(?![0-9])"
+    r"|[0-9]+(?:\.[0-9]+)?\s*점(?=\s*(?:입니다|이다|이며|이고|이라|이므로|으로|임|을|를|의|대|수준|이상|이하|미만|초과|[.,)]|$))"
+    r"|가중치|계수|임계\s*(?:값|치|점수)|산정\s*(?:식|공식)"
+    r"|[A-Za-z]+_[A-Za-z_]+"
+    r"|(?<![A-Za-z])(?:score|weight|threshold|tier\s*[0-9]|stage\s*[0-9])(?![A-Za-z])", re.IGNORECASE)
 REASON_HIDDEN_MSG = "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."   # 문구 후보 — PM 승인 전(ai#49)
 
 
@@ -202,8 +216,8 @@ def has_internal_info(text) -> bool:
     """모델이 쓴 문장에 내부 코드·점수·칸 이름 표기가 있는가(인용부호 안 제외). 문자열이 아니면 내보낼 수 없는 것으로 본다."""
     if not isinstance(text, str):
         return True
-    bare = unicodedata.normalize("NFKC", _QUOTED_RE.sub("", text))
-    return bool(_INTERNAL_CODE_RE.search(bare) or _INTERNAL_WORD_RE.search(bare))
+    text = unicodedata.normalize("NFKC", text)
+    return bool(_INTERNAL_ANYWHERE_RE.search(text) or _INTERNAL_WORD_RE.search(_QUOTED_RE.sub("", text)))
 
 
 def error_obj(code: str) -> dict:
