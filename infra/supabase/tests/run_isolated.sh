@@ -259,7 +259,11 @@ check "복원: post_restore + PM 확인 재실행(멱등)" pr_confirmed
 check "복원: 기존 데이터 checksum 동일" same "$(checksum "$B")" "$C1"
 check "복원: 새 테이블 행 수 동일" same "$(sql "$B" postgres -c 'select count(*) from public.dataset_versions')" 1
 # 기본 권한(ALTER DEFAULT PRIVILEGES)은 프로젝트 설정이라 대상 것을 따른다 — 그 줄만 빼고 비교
-check "복원: 스키마 동일(기본 권한 설정 제외)" same_schema "$(schema "$B" | grep -v '^ALTER DEFAULT PRIVILEGES')" "$(schema "$A" | grep -v '^ALTER DEFAULT PRIVILEGES')"
+# 트리거 함수 5개의 service_role 실행 권한도 뺀다: 원본(이 하네스)은 이미지 기본 권한 때문에 트리거 함수에도 service_role EXECUTE 가 남지만,
+#   post_restore 는 dev 와 같은 허용 목록으로 맞춘다 → 그 부분은 아래 fn_acl_verify 가 함수·역할별로 정확히 판정한다
+NOCMP='^ALTER DEFAULT PRIVILEGES|^GRANT ALL ON FUNCTION public\.(rls_auto_enable|lavcca_immutable_columns|lavcca_model_status_log|lavcca_jobs_version_guard|lavcca_jobs_submitted_at)\(\) TO service_role;$'
+check "복원: 스키마 동일(기본 권한 설정·트리거 함수의 service_role 실행 권한 제외)" same_schema "$(schema "$B" | grep -vE "$NOCMP")" "$(schema "$A" | grep -vE "$NOCMP")"
+check "복원: 함수 실행 권한 = 허용 목록(fn_acl_verify)" all_ok "$B" tests/fn_acl_verify.sql
 check "복원: 0003_0004_verify 전부 ok(이벤트 트리거 포함)" all_ok "$B" tests/0003_0004_verify.sql
 check "복원: 0001_jobs_verify 8/8" all_ok "$B" tests/0001_jobs_verify.sql
 check "복원: 0001_jobs_rls_test PASS" rls_pass "$B" tests/0001_jobs_rls_test.sql
