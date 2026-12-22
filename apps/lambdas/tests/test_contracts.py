@@ -23,10 +23,10 @@ ROOT = Path(__file__).resolve().parents[3]
 SECRET = "sb_secret_" + "x" * 20
 
 # 문서 §1 의 오류 코드 표 — 응답이 이 밖의 코드를 내면 계약 위반
-ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG", "INVALID_LIMIT", "INVALID_CURSOR"},
+ERROR_CODES = {400: {"INVALID_JSON", "UNSUPPORTED_FILE", "INVALID_SIZE", "INVALID_OPTION", "INVALID_GENRE", "UPLOAD_MISSING", "UPLOAD_MISMATCH", "VIDEO_TOO_LONG", "INVALID_LIMIT", "INVALID_CURSOR", "INVALID_IDEMPOTENCY_KEY"},
                401: {"UNAUTHENTICATED"}, 403: {"BETA_NOT_ALLOWED", "SUBMIT_DISABLED", "ADMIN_REQUIRED", "SANDBOX_NOT_ALLOWED"},   # 고객 403 은 베타 미승인(P0-02)만
                404: {"JOB_NOT_FOUND", "ROUTE_NOT_FOUND"},
-               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "LEGACY_RESULT", "NOT_CANCELABLE", "STATE_CHANGED", "JOB_CANCELED"}, 429: {"DAILY_LIMIT"},
+               409: {"ALREADY_SUBMITTED", "RESULT_NOT_READY", "LEGACY_RESULT", "NOT_CANCELABLE", "STATE_CHANGED", "JOB_CANCELED", "IDEMPOTENCY_KEY_REUSED"}, 429: {"DAILY_LIMIT"},
                500: {"INTERNAL"}, 503: {"AUTH_UNAVAILABLE", "UPSTREAM_UNAVAILABLE", "HALTED", "BUDGET_UNAVAILABLE"},
                402: {"BUDGET_EXCEEDED"}, 423: {"BUDGET_HOLD"}}   # 402·423·503 예산 코드는 제출(0011)
 
@@ -422,7 +422,7 @@ def test_api_stack_handlers_exist_and_no_cors():
     cors = t[t.index("CorsConfiguration:"):t.index("\n  ApiIntegration:")]   # P0-04: 파라미터가 비면(기본) CORS 없음
     assert "!If\n        - HasCors" in cors and "- !Ref AWS::NoValue" in cors and t.count("CorsConfiguration") == 1
     assert "AllowCredentials: false" in cors and "*" not in cors and "AllowMethods: [GET, POST]" in cors
-    assert "AllowHeaders: [authorization, content-type]" in cors
+    assert "AllowHeaders: [authorization, content-type, idempotency-key]" in cors
     routes = set(re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)', t))
     assert routes == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files",   # api.py 가 처리하는 것만
                       "GET /jobs/{id}", "GET /jobs/{id}/result",                          # P0-03(계약 r3.4 §2)

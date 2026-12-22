@@ -4,6 +4,9 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
   POST /jobs                {"file_name", "size_bytes", "include_copyright"?}
        → 일일 한도 확인과 jobs 행(uploading) 생성을 DB 함수 하나로(lavcca_create_job, 0005), S3 presigned POST(크기 제한 포함) 발급
+       헤더 Idempotency-Key(선택, 0020 + CREATE_IDEMPOTENCY_ENABLED="true" 일 때만): 같은 사용자·같은 키·같은 내용 재요청은 한도를
+       쓰지 않고 처음 작업을 200 으로 다시 알린다(uploading 이면 새 업로드 양식, 그 뒤 상태면 양식 없이 display_status).
+       같은 키에 다른 내용 409 IDEMPOTENCY_KEY_REUSED, 형식 오류 400 INVALID_IDEMPOTENCY_KEY
   POST /jobs/{id}/submit    {"genre"?} 업로드 끝난 뒤 호출 → 객체 확인, 비용 예약 + jobs=queued(lavcca_budget_submit, 0011 — 한 트랜잭션), SQS 에 넣음.
                             genre = 사용자가 고른 리스크 라벨 장르("auto" 또는 "G01"~"G20", 없으면 엔진 기본값). jobs.risk_genre(0013)에도 적어
                             재투입 때 그대로 쓴다. 내부·sandbox submit 도 같은 본문을 받는다.
@@ -45,6 +48,7 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 계약(요청·응답·오류 코드, SQS 메시지): docs/AWS_BACKEND_CONTRACTS.md. 오류 본문은 {"error": 사람용 문장, "code": 기계용 코드}.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -75,6 +79,7 @@ INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitt
 INTERNAL_FILE_FIELDS = "id,status,report_prefix,lane,owner_principal"   # 결과 폴더가 lane·팀원에 따라 다르다
 INTERNAL_LIST_LIMIT = 50
 UPLOAD_TTL = 15 * 60
+IDEMPOTENCY_KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")   # 0020 jobs_idempotency_key_format 과 같은 규칙
 DOWNLOAD_TTL = 10 * 60
 
 _clients = {}
@@ -214,14 +219,14 @@ def _upload_request(body):
     return name, size, copyright_flag
 
 
-def _upload_created(job_id, key, name):
+def _upload_created(job_id, key, name, status=201, **extra):
     """키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다."""
     mime = MIME[os.path.splitext(name)[1]]
     post = s3().generate_presigned_post(
         _env("UPLOAD_BUCKET"), key, Fields={"Content-Type": mime},
         Conditions=[["content-length-range", 1, _max_bytes()], {"Content-Type": mime}],
         ExpiresIn=UPLOAD_TTL)
-    return _resp(201, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL})
+    return _resp(status, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL, **extra})
 
 
 def _unconvertible_recent(user_id) -> list:
@@ -255,11 +260,15 @@ def _unconvertible_recent(user_id) -> list:
     return out
 
 
-def create_job(user, body):
+def create_job(user, body, idem_key=None):
     req = _upload_request(body)
     if not isinstance(req, tuple):
         return req
-    name, _, copyright_flag = req
+    name, size, copyright_flag = req
+    # 요청 키(PM 2026-12-22): 0020 적용 뒤 CREATE_IDEMPOTENCY_ENABLED="true" 일 때만. 꺼져 있거나 키가 없으면 지금 그대로
+    keyed = os.getenv("CREATE_IDEMPOTENCY_ENABLED") == "true" and idem_key is not None
+    if keyed and not IDEMPOTENCY_KEY_RE.match(idem_key):
+        return _err(400, "INVALID_IDEMPOTENCY_KEY", "요청을 확인할 수 없습니다. 접수 상태를 확인해 주세요.")   # PM 10차 문구 — 헤더명·키 규격은 개발자 계약에만
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
@@ -274,16 +283,35 @@ def create_job(user, body):
     if exempt:
         fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=exempt,
                                                 p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES), p_unconvertible=[])
-    created = supabase().rpc(fn, args)
+    if keyed:   # 정규화한 입력(검증 뒤 값)의 지문 — 같은 키에 다른 내용이면 DB 가 mismatch 로 알린다
+        fn, args = "lavcca_create_job_keyed", dict(args, p_idempotency_key=idem_key, p_request_hash=hashlib.sha256(
+            # 해시 입력(정규화한 이름·크기·저작권)은 바뀌면 안 된다 — safe_file_name 이 바뀌면 기존 키 재요청이 409 가 된다
+            json.dumps([name, size, copyright_flag], ensure_ascii=False).encode()).hexdigest())
+    rpc = (lambda a: _keyed_result(supabase().rpc(fn, a))) if keyed else (lambda a: supabase().rpc(fn, a))
+    created = rpc(args)
     if created is False and exempt:   # 한도에 걸렸을 때만 변환 불가 작업을 찾는다(S3 읽기) — 평소 생성을 느리게 하지 않는다
         failed_ids = _unconvertible_recent(user["id"])
         if failed_ids:
-            created = supabase().rpc(fn, dict(args, p_unconvertible=failed_ids))
+            created = rpc(dict(args, p_unconvertible=failed_ids))
+    if keyed and isinstance(created, dict) and created["result"] == "mismatch":
+        return _err(409, "IDEMPOTENCY_KEY_REUSED", "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요.")   # PM 10차 — 새 키 자동 재요청 유도 안 함
+    if keyed and isinstance(created, dict):   # replay — 한도를 쓰지 않고 처음 만든 작업을 다시 알린다
+        if created["status"] != "uploading":   # 제출 뒤에는 입력을 덮어쓸 수 있는 업로드 양식을 주지 않는다
+            return _resp(200, {"job_id": created["job_id"], "display_status": DISPLAY_STATUS[created["status"]], "replayed": True})
+        return _upload_created(created["job_id"], created["input_key"], created["input_name"], status=200, replayed=True)
     if created is False:
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
     if created is not True:
         raise SupabaseError("lavcca_create_job: 예상 밖 응답")
     return _upload_created(job_id, key, name)
+
+
+def _keyed_result(res):
+    """lavcca_create_job_keyed(0020) 응답 → True(생성)·False(한도)·dict(replay·mismatch). 그 밖은 None(예상 밖 응답 처리로)."""
+    kind = res.get("result") if isinstance(res, dict) else None
+    if kind in ("replay", "mismatch"):
+        return res
+    return {"created": True, "limit": False}.get(kind)
 
 
 # 목록(S-8, PM 2026-12-21). 결과 상태(완료·부분)는 요청 시점 변환으로만 알 수 있다(S3 2회) — 목록은 작업마다 S3 를 읽지 않는다.
@@ -795,7 +823,8 @@ def _route(event):
         return list_jobs(user, event.get("queryStringParameters") or {})
     if method == "POST" and path == "/jobs":
         body = _json_body(event)
-        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(user, body)
+        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(
+            user, body, (event.get("headers") or {}).get("idempotency-key"))   # HTTP API·Function URL 은 헤더 이름을 소문자로 준다
     m = JOB_PATH_RE.match(path)
     if m and method == "POST" and m.group(2) == "submit":
         return submit_job(user, m.group(1), _json_body(event))
