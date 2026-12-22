@@ -1,7 +1,7 @@
 """
-엔진 v2.4.2(ai PR #37 후보 49b56a9, 미병합) 화면 분석 합성 fixture 16종 — tests/fixtures/gen_engine_v242_visual_synthetic.py.
+엔진 v2.4.2(ai PR #37 병합 8798c8a — 트리는 후보 49b56a9 와 같다) 화면 분석 합성 fixture 16종 — tests/fixtures/gen_engine_v242_visual_synthetic.py.
 (a) 근거가 부족하거나 기록이 어긋난 화면 결과는 변환 거부(PM 7차).
-(b) PM 6차 E-1~E-5 수용 시험: PM 7차 잠정 구현(#37 49b56a9)으로 정식 시험. #37 병합 뒤 확정 SHA 로 fixture 를 다시 만들고 다시 돌린다.
+(b) PM 6차 E-1~E-5 수용 시험: 7차 구현, 8차(PM 2026-12-22)에 #37 병합 SHA 로 fixture 를 다시 만들어 확인(합성 입력 — 실제 엔진 출력 검증은 아니다).
     E-6(화면 근거 = 화면 묘사임을 계약에 명시)은 계약 문서 항목이라 build 시험이 없다.
 """
 import copy
@@ -80,7 +80,7 @@ def _frame_hits(out):
 # ── fixture 자체 ────────────────────────────────────────────────
 def test_fixture_is_from_pr37_and_covers_16_groups():
     assert V242["version"] == "risk-labels/v2.4.2"
-    assert V242["engine_ref"] == "49b56a942ab077e9c3b362ccbc6bd49405a013f4"
+    assert V242["engine_ref"] == "8798c8a4bf9bedc4b187f5d6007f7a482f7e22cc"   # ai main, #37 병합
     assert sorted({c["group"] for c in CASES.values()}) == list(range(1, 17))
     assert {k[4:] for k in CASES if k.startswith("c01_")} == set(V239["cases"])
     vis = {k: (c["report"]["risk_scoring"].get("visual") or {}).get("status") for k, c in CASES.items()}
@@ -333,3 +333,29 @@ def test_bare_frame_numbers_are_refused(text):
     next(h for h in c["report"]["risk_scoring"]["hits"] if h.get("location") == "frame")["evidence"] = text
     with pytest.raises(cr.ConversionError):
         _build(c)
+
+
+# ── 8차: 정상 화면 묘사가 번호 은폐 규칙에 걸리는지(합성 입력). 규칙은 완화하지 않는다(PM 8차) ──────────
+def _frame_text(text):
+    c = copy.deepcopy(CASES["c02_visual_hits_with_subtitle"])
+    for h in c["report"]["risk_scoring"]["hits"]:
+        if h.get("location") == "frame":
+            h["evidence"] = text
+    return c
+
+
+@pytest.mark.parametrize("text", ["인물이 상대를 향해 주먹을 휘두르는 장면", "화면 속 간판에 '3번 출구'라고 적혀 있다", "2명이 한 사람을 둘러싸고 밀치는 장면",
+                                  "10초 동안 흉기를 든 손이 보인다", "1층 복도에서 싸우는 장면", "3번 버스 안에서 다투는 장면",
+                                  "프레임 밖으로 사람을 끌고 나가는 장면", "시트지가 붙은 창문 앞에서 위협하는 장면", "[속보] 자막과 함께 폭행 장면",
+                                  "3번째 장면에서 주먹질"])
+def test_normal_screen_descriptions_convert(text):
+    assert _frame_hits(_build(_frame_text(text)))
+
+
+@pytest.mark.parametrize("text", ["침대 시트 2장이 흐트러진 방에서 인물이 위협하는 장면", "60프레임으로 빠르게 지나가는 폭력 장면",
+                                  "계단 3칸 아래로 사람을 미는 장면"])
+def test_known_false_refusals_stay_refused(text):
+    """알려진 오거부(정상 묘사인데 칸·프레임·시트 + 숫자 꼴). 내부 번호와 글자만으로 구분할 수 없어 변환 거부를 유지한다 —
+    줄이려면 엔진이 번호를 근거 문장에 쓰지 않음을 보장해야 한다(엔진 요청)."""
+    with pytest.raises(cr.ConversionError):
+        _build(_frame_text(text))

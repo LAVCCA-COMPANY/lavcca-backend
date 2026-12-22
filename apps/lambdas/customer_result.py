@@ -21,7 +21,7 @@ MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 �
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
 # 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
 # E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
-# v2.4.2 = ai PR #37 잠정 기준 49b56a9(미병합, PM 7차) — 병합 확정 SHA 와 대조 전에는 호환 완료가 아니다
+# v2.4.2 = ai main 8798c8a(PR #37 병합, PM 8차 — 7차 잠정 기준 49b56a9 와 트리 동일). 합성 입력으로만 검증 — 실제 엔진 출력 검증은 미완료
 SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2))
 VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
 VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)

@@ -210,7 +210,7 @@ add("c16_no_meta_visual_ok", 16, "제목·설명 없음(meta_fields 없음, scan
 
 assert len({c["group"] for c in cases.values()}) == 16
 out.mkdir(parents=True, exist_ok=True)
-doc = {"_note": f"합성 엔진 출력 — ai {REF[:7]}({r.VERSION.replace('/', ' ')}, PR #37 후보·미병합) risk_labels 순수 함수로 생성. "
+doc = {"_note": f"합성 엔진 출력 — ai {REF[:7]}({r.VERSION.replace('/', ' ')}, PR #37 병합본 main — 트리는 후보 49b56a9 와 같다) risk_labels 순수 함수로 생성. "
                 "화면 판정 16종(그룹 1~16). 가상 문구만, 실제 영상·고객 데이터 없음. "
                 f"생성: tests/fixtures/gen_engine_v242_visual_synthetic.py <ai 저장소({REF[:7]})> tests/fixtures",
        "engine_ref": REF, "version": r.VERSION, "cases": cases}

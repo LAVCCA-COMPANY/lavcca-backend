@@ -1,6 +1,6 @@
 {
- "_note": "합성 엔진 출력 — ai 49b56a9(risk-labels v2.4.2, PR #37 후보·미병합) risk_labels 순수 함수로 생성. 화면 판정 16종(그룹 1~16). 가상 문구만, 실제 영상·고객 데이터 없음. 생성: tests/fixtures/gen_engine_v242_visual_synthetic.py <ai 저장소(49b56a9)> tests/fixtures",
- "engine_ref": "49b56a942ab077e9c3b362ccbc6bd49405a013f4",
+ "_note": "합성 엔진 출력 — ai 8798c8a(risk-labels v2.4.2, PR #37 병합본 main — 트리는 후보 49b56a9 와 같다) risk_labels 순수 함수로 생성. 화면 판정 16종(그룹 1~16). 가상 문구만, 실제 영상·고객 데이터 없음. 생성: tests/fixtures/gen_engine_v242_visual_synthetic.py <ai 저장소(8798c8a)> tests/fixtures",
+ "engine_ref": "8798c8a4bf9bedc4b187f5d6007f7a482f7e22cc",
  "version": "risk-labels/v2.4.2",
  "cases": {
   "c01_ok_copyright_care": {
