@@ -11,13 +11,21 @@
 -- 켜는 순서(각각 PM 승인): 0018 → 이 파일 → 공용 Proxy(PublicLlmLengthBudget=true) → update public.public_llm_policy set active = true where version = 1.
 -- 되돌리기: 1차 = 정책 비활성(이미 잡힌 예약은 사본대로 끝난다). 완전 제거 = rollback/0022_public_llm_length_cap_down.sql (0018 되돌리기보다 먼저).
 begin;
-do $$ begin
+do $$
+declare h text;
+begin
   if to_regprocedure('public.lavcca_public_live(text, text, boolean)') is null
      or to_regprocedure('public.lavcca_sandbox_policy_valid(jsonb)') is null then
     raise exception '0022: 0015·0018 이 먼저 적용돼 있어야 한다';
   end if;
   if to_regclass('public.public_llm_policy') is not null then
     raise exception '0022: 이미 적용됨';
+  end if;
+  -- 모든 lane 이 쓰는 예약 함수를 통째로 바꾸므로, 지금 정의가 0015 와 같을 때만 진행한다(공백·줄바꿈 차이는 무시). 다르면 덮어쓰지 말고 정의부터 비교한다
+  select md5(regexp_replace(prosrc, '\s+', ' ', 'g')) into h from pg_proc
+    where oid = 'public.lavcca_budget_reserve_locked(text, text)'::regprocedure and not prosecdef and proconfig = array['search_path=""'];
+  if h is distinct from 'd13db4149dbe9e28db8bcad511dcfdf9' then
+    raise exception '0022: lavcca_budget_reserve_locked 가 0015 정의가 아님(md5 %) — 중단', coalesce(h, '속성 다름');
   end if;
 end $$;
 

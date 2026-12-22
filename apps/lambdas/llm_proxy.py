@@ -747,7 +747,7 @@ def handler(event, context=None):
     if len(body) > MAX_BODY:
         return _err(413, "BODY_TOO_LARGE")
     m = GENERATE_RE.match(path) if method == "POST" else None
-    e = EMBED_RE.match(path) if method == "POST" and embed_prices() else None   # 모델이 없으면 없는 경로(404)
+    e = EMBED_RE.match(path) if method == "POST" and path.endswith(":batchEmbedContents") and embed_prices() else None   # 모델이 없으면 없는 경로(404)
     route = ("generate" if m else "embed" if e else "jobs" if (method, path) == ("PATCH", "/rest/v1/jobs")
              else "steps" if (method, path) == ("POST", "/rest/v1/job_steps") else None)
     if not route:
