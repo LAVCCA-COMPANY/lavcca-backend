@@ -70,7 +70,7 @@ class FakeBackend:
         if url.endswith("/jobs/j1/files") and auth:
             return self._r(200, {"files": [{"name": n, "url": "https://signed/SECRET-SIG"} for n in self.files]})
         if url.endswith("/jobs/j1/result") and auth:
-            return self._r(200, {"schema": "lavcca.result/v1", "status": "ok"})
+            return self._r(200, {"schema": "lavcca.result/v2", "status": "ok"})
         return self._r(404, {"code": "ROUTE_NOT_FOUND"})
 
     @staticmethod

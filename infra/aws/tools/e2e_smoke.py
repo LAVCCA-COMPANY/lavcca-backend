@@ -137,7 +137,7 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
     run.expect("no raw report files", st == 200 and names == [], f"HTTP {st} {names}")
     st, body = call(opener, "GET", f"{api}/jobs/{job_id}/result", auth)
     body = body if isinstance(body, dict) else {}
-    run.expect("result lavcca.result/v1", st == 200 and body.get("schema") == "lavcca.result/v1"
+    run.expect("result lavcca.result/v2", st == 200 and body.get("schema") == "lavcca.result/v2"
                and body.get("status") in ("ok", "partial"), f"HTTP {st} {body.get('status', '')}")
     out(f"\n{'OK' if not run.problems else 'FAILED: ' + ', '.join(run.problems)}  job={job_id}")
     return 0 if not run.problems else 1

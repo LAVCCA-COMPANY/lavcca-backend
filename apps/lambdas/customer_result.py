@@ -1,9 +1,11 @@
 """
-customer_result.py — 내부 엔진 결과 → 고객용 결과 `lavcca.result/v1`(공통 데이터 계약 r3.4 §3·§4·§5, D1~D12).
+customer_result.py — 내부 엔진 결과 → 고객용 결과 `lavcca.result/v2`(공통 데이터 계약 r3.4 §3·§4·§5, D1~D12 + ai#49 비노출).
 
 API 가 요청 시점에 부른다(PM A1·R5, 2026-12-20: 계약 §10 순서 2→3 변경, 필드·값 불변). 순수 함수·표준 라이브러리만.
   build(job, report, job_result)   ok·partial 작업 — report = _internal/report.json, job_result = _internal/job_result.json
   build_failed(job, error)         failed 작업(분석 결과 없음, §6-4)
+  build_internal(...)              판정 규칙(§3)을 적용한 안쪽 모양(항목·라벨 코드, 점수, 엔진 버전 포함). 고객에게 내보내지 않는다 —
+                                   나가는 문은 _public 하나(ai#49, PM 2026-12-23): 내부 코드·점수·버전을 빼고 불투명 식별자로 바꾼다
   job_error(status, error_text)    failed·retry_later 의 주 오류 객체(§5). jobs.error 앞머리로 정한다(DB 변경 없음)
   risk_model(report)               report 의 risk-labels 버전 문자열(없으면 None)
 
@@ -13,10 +15,11 @@ API 가 요청 시점에 부른다(PM A1·R5, 2026-12-20: 계약 §10 순서 2�
 import math
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-SCHEMA = "lavcca.result/v1"
+SCHEMA = "lavcca.result/v2"   # v2(ai#49): 내부 항목·라벨·장르 코드, 점수, 엔진 버전이 없다. v1 을 읽는 웹은 schema 불일치로 거부한다
 SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 상한 = v2.3.9
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
@@ -38,6 +41,8 @@ ITEMS = {   # 계약 §3-2 항목 15개(코드 → 축·이름). 순서 = 출력
     "B04": ("B", "성적 표현 및 성적 대상화 리스크"), "B05": ("B", "광고친화성 정책 리스크"),
     "C01": ("C", "맥락 절단·클립화 리스크"), "C02": ("C", "광고주 비친화성 리스크"),
 }
+# 고객용 항목 식별자(ai#49): 계약 항목 순서의 번호. 축·내부 번호 정보가 없다. **번호는 바꾸지 않는다** — item-11 = 저작권 항목(웹이 대조에 쓴다)
+ITEM_ID = {code: f"item-{n:02d}" for n, code in enumerate(ITEMS, 1)}
 AXIS_NAME = {"A": "커뮤니티", "B": "플랫폼"}
 LEVELS = ("SAFE", "CARE", "ALERT", "DANGER")
 RISKY = LEVELS[1:]
@@ -138,6 +143,24 @@ AXIS_KEYS = {"name", "level", "check_status", "incomplete_items", "excluded_item
 ITEM_KEYS = {"code", "name", "axis", "level", "check_status", "check_reason", "needs_review", "hit_count"}
 HIT_KEYS = {"hit_id", "label_code", "label_name", "item_code", "axis", "hit_score", "hit_level", "occurrences",
             "evidence", "suggestion", "needs_review"}
+# 고객에게 나가는 모양(lavcca.result/v2) — 위 네 집합은 안쪽 모양(build_internal)
+PUBLIC_TOP_KEYS = TOP_KEYS - {"engine"}
+PUBLIC_ITEM_KEYS = (ITEM_KEYS - {"code"}) | {"item_id"}
+PUBLIC_HIT_KEYS = (HIT_KEYS - {"label_code", "item_code", "hit_score"}) | {"item_id"}
+# 근거 문장(모델이 쓴 글)에 내부 정보가 섞였는지. 걸리면 그 문장만 고정 안내로 바꾼다(원문은 _internal/report.json 에 그대로 남는다).
+# 인용부호 안은 영상 속 글·말이라 보지 않는다. 잘못 걸려도 문장 하나가 안내로 바뀔 뿐이다(안전한 쪽)
+# 기준(전각 문자는 NFKC 로 반각으로 바꾼 뒤 본다): 항목·장르 코드(대문자), 라벨 코드(대소문자 무관), 산정식 계수(S=0.8),
+# 숫자가 붙은 점수·위험도 표기, 내부 용어(가중치·계수·임계), 내부 칸 이름(snake_case). "N점"은 판정 문장 꼴("73점입니다", "73점으로")만 —
+# "3점 슛", "10점 만점", "2점 차"처럼 영상 내용을 말하는 꼴과 숫자 없는 "점수"는 그대로 둔다
+_INTERNAL_CODE_RE = re.compile(r"(?<![A-Za-z0-9])(?:[ABC][0-9]{2}|G[0-9]{2}|CM[0-9])(?![A-Za-z0-9])"
+                               r"|(?<![A-Za-z0-9])[SFPMH]\s*[=:×]\s*[0-9]")
+_INTERNAL_WORD_RE = re.compile(r"(?<![A-Za-z0-9])[A-CG][0-9]{2}L[0-9]{2}(?![0-9])"
+                               r"|(?:점수|위험도|신뢰도|확률|유사도)(?:는|가|은|이)?\s*[:=]?\s*[0-9]"
+                               r"|[0-9]+(?:\.[0-9]+)?\s*점(?=\s*(?:입니다|이다|이며|이고|이라|이므로|으로|임|을|를|대|이상|이하|미만|초과|[.,)]|$))"
+                               r"|가중치|계수|임계|산정\s*(?:식|공식)"
+                               r"|[A-Za-z]+_[A-Za-z_]+"
+                               r"|(?<![A-Za-z])(?:score|weight|threshold|tier\s*[0-9]|stage\s*[0-9])(?![A-Za-z])", re.IGNORECASE)
+REASON_HIDDEN_MSG = "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."   # 문구 후보 — PM 승인 전(ai#49)
 
 
 class ConversionError(Exception):
@@ -173,6 +196,14 @@ def _check_version(report) -> str:
     if any("score_note" not in h for h in hits or []):
         raise LegacyResult()   # reason 이 내부 근거인 판 — 고객에게 내지 않는다
     return v
+
+
+def has_internal_info(text) -> bool:
+    """모델이 쓴 문장에 내부 코드·점수·칸 이름 표기가 있는가(인용부호 안 제외). 문자열이 아니면 내보낼 수 없는 것으로 본다."""
+    if not isinstance(text, str):
+        return True
+    bare = unicodedata.normalize("NFKC", _QUOTED_RE.sub("", text))
+    return bool(_INTERNAL_CODE_RE.search(bare) or _INTERNAL_WORD_RE.search(bare))
 
 
 def error_obj(code: str) -> dict:
@@ -459,8 +490,51 @@ def _proven_stages(report, key, risk_marked, own_records=True):
     return stages if all(proof[s] for s in stages) else None
 
 
+def _public(out: dict) -> dict:
+    """안쪽 모양 → 고객 결과(lavcca.result/v2). 고객에게 나가는 값은 전부 여기서 정한다(ai#49):
+    engine(엔진·규칙 버전)·genre.code·label_code·hit_score 삭제, 항목 코드 → item_id, hit_id → 결과 안 순번(라벨 정보 없음),
+    모델이 쓴 문장(근거, 화면 히트의 인용, 라벨 이름)에 내부 표기가 있으면 고정 안내·항목 이름으로 바꾼다."""
+    def ids(codes):
+        return [ITEM_ID[c] for c in codes]
+
+    def refs(rows):
+        return [{"item_id": ITEM_ID[r["code"]], "check_status": r["check_status"]} for r in rows]
+
+    hits = []
+    for n, h in enumerate(out["hits"], 1):
+        frame = any(o["location"] == "frame" for o in h["occurrences"])   # 화면 히트의 인용은 모델이 쓴 장면 설명이다
+        quote, reason = h["evidence"]["quote"], h["evidence"]["reason"]
+        hits.append({
+            "hit_id": f"hit-{n}", "item_id": ITEM_ID[h["item_code"]], "axis": h["axis"], "hit_level": h["hit_level"],
+            "label_name": ITEMS[h["item_code"]][1] if has_internal_info(h["label_name"]) else h["label_name"],
+            "occurrences": h["occurrences"],
+            "evidence": {"quote": REASON_HIDDEN_MSG if frame and has_internal_info(quote) else quote,
+                         "reason": REASON_HIDDEN_MSG if has_internal_info(reason) else reason},
+            "suggestion": h["suggestion"], "needs_review": h["needs_review"]})
+    cov = out["coverage"]
+    pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS}
+    pub.update(
+        genre=None if out["genre"] is None else {"name": out["genre"]["name"]},
+        coverage={"status": cov["status"], **{k: refs(cov[k]) for k in COVERAGE_KEYS - {"status"}}},
+        axes=None if out["axes"] is None else {
+            a: dict(v, **{k: ids(v[k]) for k in ("incomplete_items", "excluded_items", "driving_items")}) for a, v in out["axes"].items()},
+        reference_c=None if out["reference_c"] is None else dict(out["reference_c"], items=ids(out["reference_c"]["items"])),
+        items=[dict({k: v for k, v in i.items() if k != "code"}, item_id=ITEM_ID[i["code"]]) for i in out["items"]],
+        hits=hits,
+        error_details=[{"code": d["code"], "items": ids(d["items"])} for d in out["error_details"]])
+    if set(pub) != PUBLIC_TOP_KEYS or any(set(i) != PUBLIC_ITEM_KEYS for i in pub["items"]) \
+            or any(set(h) != PUBLIC_HIT_KEYS for h in pub["hits"]) or (pub["genre"] is not None and set(pub["genre"]) != {"name"}):
+        raise ConversionError("고객 결과 키가 허용 목록과 다름")
+    return pub
+
+
 def build(job: dict, report: dict, job_result: dict) -> dict:
-    """ok·partial 작업 → lavcca.result/v1. LegacyResult(D6)·ConversionError 를 낸다."""
+    """ok·partial 작업 → 고객 결과 lavcca.result/v2. LegacyResult(D6)·ConversionError 를 낸다."""
+    return _public(build_internal(job, report, job_result))
+
+
+def build_internal(job: dict, report: dict, job_result: dict) -> dict:
+    """판정 규칙을 적용한 안쪽 모양(내부 코드·점수·버전 포함). 고객 응답으로 쓰지 않는다 — build 를 쓴다."""
     if job.get("status") not in ("ok", "partial"):
         raise ConversionError("ok·partial 작업만 변환")
     if not isinstance(report, dict) or not isinstance(job_result, dict):
@@ -597,7 +671,7 @@ def build_failed(job: dict, error: dict) -> dict:
         "error": error, "error_details": [],
     }
     _check_shape(out)
-    return out
+    return _public(out)
 
 
 def _check_shape(out: dict) -> None:

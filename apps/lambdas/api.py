@@ -12,8 +12,8 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
                             재투입 때 그대로 쓴다. 내부·sandbox submit 도 같은 본문을 받는다.
                             예산 거부: 402 BUDGET_EXCEEDED / 423 BUDGET_HOLD / 503 HALTED·BUDGET_UNAVAILABLE(상태 그대로, 큐에 안 넣음).
                             고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
-  GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model·error(§5 주 오류, 원문 아님)
-  GET  /jobs/{id}/result    lavcca.result/v1(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
+  GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model(항상 null, ai#49)·error(§5 주 오류, 원문 아님)
+  GET  /jobs/{id}/result    lavcca.result/v2(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
                             ok·partial·failed·retry_later(고객에겐 최종 실패) 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.9 미만 409 LEGACY_RESULT,
                             계약 규칙이 없는 엔진 출력(미검증 버전·화면 히트·손상된 형식 등)은 500 INTERNAL(로그에 사유)
   GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
@@ -580,16 +580,13 @@ def job_status(user, job_id):
     st = job["status"]
     if st not in DISPLAY_STATUS:   # 계약 밖 상태 — 추정해 보이지 않는다
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
-    error, model, display = customer_result.job_error(st, job.get("error")), None, DISPLAY_STATUS[st]
+    error, display = customer_result.job_error(st, job.get("error")), DISPLAY_STATUS[st]
     if st == "retry_later":   # M2(PM 2026-12-21 4차): 고객 작업은 다시 돌지 않는다 — 최종 실패. /result 와 같은 뜻(DB 는 그대로)
         st = "failed"
     if st in ("ok", "partial"):
         _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
         try:
             report, jr = _load_internal(job)
-            model = customer_result.risk_model(report)
-            if not (model and len(model) < 40 and customer_result.VERSION_RE.match(model)):
-                model = None   # 형식이 깨진 값을 그대로 돌려주지 않는다
             out = customer_result.build(job, report, jr)
             st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
         except customer_result.LegacyResult:
@@ -604,11 +601,12 @@ def job_status(user, job_id):
                        "input_name": job.get("input_name"), "source_id": None,
                        "include_copyright": job["include_copyright"],
                        **{k: job.get(k) for k in ("created_at", "submitted_at", "started_at", "finished_at")},
-                       "risk_model": model, "error": error})
+                       "risk_model": None,   # ai#49: 엔진·라벨 버전은 고객에게 내보내지 않는다(운영 기록 = _internal/report.json). 웹 검증 때문에 키는 남긴다
+                       "error": error})
 
 
 def job_result(user, job_id):
-    """계약 r3.4 §3 lavcca.result/v1 — 요청 시점 변환(PM A1·R5). 계약 밖 입력은 결과를 만들지 않는다(500, 로그에 사유)."""
+    """계약 r3.4 §3 lavcca.result/v2 — 요청 시점 변환(PM A1·R5). 계약 밖 입력은 결과를 만들지 않는다(500, 로그에 사유)."""
     job = _job_by_owner({"user_id": f"eq.{user['id']}"}, job_id, CUSTOMER_JOB_FIELDS)
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")

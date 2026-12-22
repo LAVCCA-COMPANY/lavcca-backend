@@ -1,0 +1,150 @@
+"""
+ai#49 — 고객에게 나가는 결과(lavcca.result/v2)에 내부 값이 없는지. 판정 규칙 자체는 test_customer_result.py(안쪽 모양)가 본다.
+  ① 합성 엔진 결과(v2.3.9 7종, v2.4.2 화면 24종) 전부: 키·글자 값에 내부 코드·점수·버전 0
+  ② 안쪽 모양과 고객 모양의 판정(등급·검사 상태·시간·제안·오류)이 같다 — 코드만 식별자로 바뀐다
+  ③ 근거 문장의 내부 표기는 고정 안내로, 영상 내용을 말하는 문장과 고객 말 인용은 그대로
+"""
+import copy
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import customer_result as cr   # noqa: E402
+from test_customer_result import _engine, _hit, _item, _job   # noqa: E402
+
+FX = Path(__file__).parent / "fixtures"
+CASES = [(f, n, c) for f in ("engine_v239_synthetic.json", "engine_v242_visual_synthetic.json")
+         for n, c in json.loads((FX / f).read_text(encoding="utf-8"))["cases"].items()]
+BANNED_KEYS = {"label_code", "hit_score", "item_code", "code_internal", "engine", "risk_model", "suggestion_rules", "score", "label"}
+CODE = re.compile(r"(?<![A-Za-z0-9])(?:[A-CG][0-9]{2}(?:L[0-9]{2})?)(?![A-Za-z0-9])|risk-labels|suggestion-rules")
+
+
+def _both(case):
+    c = copy.deepcopy(case)
+    job = {"id": "a" * 32, "status": c["engine_status"], "include_copyright": c["job_result"].get("copyright_requested") is True,
+           "input_name": "sample.mp4", "finished_at": "2026-12-21T10:00:00+09:00", "error": None, "report_prefix": None}
+    job.update(c.get("job") or {})
+    try:
+        return cr.build_internal(job, c["report"], c["job_result"]), cr.build(job, c["report"], c["job_result"])
+    except (cr.ConversionError, cr.LegacyResult):
+        return None   # 변환을 거부하는 합성 입력 — 고객에게 나가는 것이 없다
+
+
+def _walk(v, path=""):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield path, k, None
+            yield from _walk(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        for x in v:
+            yield from _walk(x, path + "[]")
+    elif isinstance(v, str):
+        yield path, None, v
+
+
+def _leaks(pub):
+    """고객 말 인용(음성·제목·설명 히트의 quote), 파일 이름, 오류 코드(error.code — 계약의 공개 값)를 뺀 모든 키·글자 값."""
+    bad = []
+    for path, key, text in _walk(pub):
+        if key in BANNED_KEYS or (key == "code" and not path.endswith((".error", ".error_details[]"))):
+            bad.append((path, key))
+        if text is not None and not path.endswith((".evidence.quote", ".video.input_name", ".job_id")) and CODE.search(text):
+            bad.append((path, text))
+    return bad
+
+
+@pytest.mark.parametrize("fixture,name,case", CASES, ids=[f"{f[7:11]}-{n}" for f, n, _ in CASES])
+def test_no_internal_value_reaches_the_customer_and_the_verdict_is_unchanged(fixture, name, case):
+    both = _both(case)
+    if both is None:
+        return
+    inner, pub = both
+    assert pub["schema"] == "lavcca.result/v2" and _leaks(pub) == []
+    ident = cr.ITEM_ID
+    # ② 판정은 그대로: 항목(이름·축·등급·검사 상태·사유), 축, 범위, 히트(등급·시간·제안), 오류
+    assert [(ident[i["code"]], i["name"], i["axis"], i["level"], i["check_status"], i["check_reason"], i["needs_review"], i["hit_count"])
+            for i in inner["items"]] == [tuple(i[k] for k in ("item_id", "name", "axis", "level", "check_status", "check_reason",
+                                                               "needs_review", "hit_count")) for i in pub["items"]]
+    for a, v in inner["axes"].items():
+        p = pub["axes"][a]
+        assert (v["name"], v["level"], v["check_status"]) == (p["name"], p["level"], p["check_status"])
+        assert all([ident[c] for c in v[k]] == p[k] for k in ("incomplete_items", "excluded_items", "driving_items"))
+    assert all([(ident[x["code"]], x["check_status"]) for x in inner["coverage"][k]]
+               == [(x["item_id"], x["check_status"]) for x in pub["coverage"][k]] for k in cr.COVERAGE_KEYS - {"status"})
+    assert [(ident[h["item_code"]], h["axis"], h["hit_level"], h["occurrences"], h["suggestion"], h["needs_review"]) for h in inner["hits"]] \
+        == [(h["item_id"], h["axis"], h["hit_level"], h["occurrences"], h["suggestion"], h["needs_review"]) for h in pub["hits"]]
+    assert all(inner[k] == pub[k] for k in ("status", "job_id", "generated_at", "video", "copyright", "error"))
+    assert (inner["genre"] or {}).get("name") == (pub["genre"] or {}).get("name")
+    # 목록의 item_id 는 모두 items[] 에 있다(웹이 이름을 찾는다)
+    known = {i["item_id"] for i in pub["items"]}
+    assert {h["item_id"] for h in pub["hits"]} | set(pub["reference_c"]["items"]) | {x for d in pub["error_details"] for x in d["items"]} <= known
+    assert [h["hit_id"] for h in pub["hits"]] == [f"hit-{n}" for n in range(1, len(pub["hits"]) + 1)]
+    assert cr.build(*_args(case)) == pub   # 같은 입력이면 식별자까지 같다
+
+
+def _args(case):
+    c = copy.deepcopy(case)
+    job = {"id": "a" * 32, "status": c["engine_status"], "include_copyright": c["job_result"].get("copyright_requested") is True,
+           "input_name": "sample.mp4", "finished_at": "2026-12-21T10:00:00+09:00", "error": None, "report_prefix": None}
+    job.update(c.get("job") or {})
+    return job, c["report"], c["job_result"]
+
+
+def test_item_ids_are_fixed_numbers_and_item_11_is_copyright():
+    """번호를 바꾸면 웹이 결과를 거부한다 — 바꾸지 않는다."""
+    assert list(cr.ITEM_ID.values()) == [f"item-{n:02d}" for n in range(1, 16)] and cr.ITEM_ID["B03"] == "item-11"
+    assert (cr.ITEM_ID["A01"], cr.ITEM_ID["B01"], cr.ITEM_ID["C02"]) == ("item-01", "item-09", "item-15")
+
+
+def _one(reason="(판정 이유)", quote="(인용)", loc=None, name="불쾌한 표현", version="risk-labels/v2.3.9"):
+    h = _hit("A05L01", "A05", 50.0, "ALERT", *((None, None) if loc == "title" else (1.0, 2.0)), loc)
+    h.update(reason=reason, evidence=quote, label_name=name)
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h], version=version)
+    if loc == "frame":
+        rep["risk_scoring"]["visual"] = {"status": "ok"}
+    return cr.build(_job("a" * 32), rep, jr)["hits"][0]
+
+
+@pytest.mark.parametrize("reason", ["A03L07 기준에 해당합니다.", "점수 73으로 판정했습니다.", "이 표현은 73점입니다.", "S=0.8, P=0.6으로 봤습니다.",
+                                    "가중치를 적용했습니다.", "a03l07 라벨입니다.", "Ａ０３Ｌ０７ 라벨입니다.", "위험도 0.82로 계산했습니다.",
+                                    "B01 항목에 해당합니다.", "G02 장르 기준입니다.", "hit_level 이 ALERT 입니다.", "임계값을 넘었습니다.",
+                                    "100점 만점에 73점으로 봤습니다.", "CM2 로 보정했습니다.", "Tier2 에서 확정했습니다.", None, 7])
+def test_reason_with_internal_marks_becomes_the_fixed_notice(reason):
+    h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
+    h["reason"] = reason
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h])
+    if not isinstance(reason, str):   # 글자가 아닌 근거는 지금처럼 변환 거부(히트 형식)
+        with pytest.raises(cr.ConversionError):
+            cr.build(_job("a" * 32), rep, jr)
+        return
+    out = cr.build(_job("a" * 32), rep, jr)["hits"][0]
+    assert out["evidence"]["reason"] == cr.REASON_HIDDEN_MSG and out["suggestion"]["text"] and out["hit_level"] == "ALERT"
+
+
+@pytest.mark.parametrize("reason", ["3점 슛 장면을 조롱하는 표현입니다.", "10점 만점이라는 자막이 있습니다.", "특정 집단을 비하하는 표현입니다.",
+                                    "2점 차로 진 선수를 욕합니다.", "그 점수는 말이 안 된다는 발언입니다.",
+                                    "'A03L07 점수 73점'이라고 말한 장면입니다.", "상대를 \"B01\"이라고 부르며 조롱합니다."])
+def test_sentences_about_the_video_stay_as_written(reason):
+    assert _one(reason=reason)["evidence"]["reason"] == reason
+
+
+def test_customer_speech_quote_is_never_rewritten_but_a_screen_description_is():
+    said = "A03L07 점수 73점"
+    assert _one(quote=said)["evidence"]["quote"] == said                      # 음성 히트의 인용 = 고객 영상의 말
+    assert _one(quote=said, loc="title")["evidence"]["quote"] == said         # 제목·설명도 고객이 쓴 글
+    frame = _one(quote="위험도 0.82 로 본 장면", loc="frame", version="risk-labels/v2.4.2")
+    assert frame["evidence"]["quote"] == cr.REASON_HIDDEN_MSG                 # 화면 히트의 인용은 모델이 쓴 장면 설명
+
+
+def test_label_name_with_a_code_falls_back_to_the_item_name():
+    assert _one(name="(라벨명 A05L01)")["label_name"] == "갈등 증폭 리스크" and _one(name="조롱성 표현")["label_name"] == "조롱성 표현"
+
+
+def test_failed_result_has_the_same_public_shape():
+    out = cr.build_failed(_job("d" * 32, status="failed"), cr.job_error("failed", "VIDEO_UNREADABLE: x"))
+    assert set(out) == cr.PUBLIC_TOP_KEYS and out["schema"] == "lavcca.result/v2" and _leaks(out) == []

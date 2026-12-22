@@ -23,7 +23,7 @@ def _build(doc, name):
     c = copy.deepcopy(doc["cases"][name])
     job = {"id": "e" * 32, "status": c["engine_status"], "include_copyright": name != "no_copyright_clean",
            "input_name": "a.mp4", "finished_at": "2026-12-21T10:00:00+09:00", "error": ERRORS.get(name)}
-    return cr.build(job, c["report"], c["job_result"])
+    return cr.build_internal(job, c["report"], c["job_result"])
 
 
 def test_fixture_is_from_the_v239_engine_and_has_the_new_field():
