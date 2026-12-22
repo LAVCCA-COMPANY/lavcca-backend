@@ -10,6 +10,7 @@ API 가 요청 시점에 부른다(PM A1·R5, 2026-12-20: 계약 §10 순서 2�
 원칙: 허용 목록(D10) 밖 값은 내보내지 않는다. 계약 규칙에 없는 입력은 ConversionError — SAFE·완전 분석으로 추정하지 않는다.
 예외 메시지에는 항목 코드·키 이름만 넣는다(영상 내용·원문 없음 — 로그에 남겨도 된다).
 """
+import math
 import os
 import re
 from datetime import datetime, timezone
@@ -224,7 +225,7 @@ def _now() -> str:
 
 
 def _num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)   # inf·NaN 은 JSON 이 아니다
 
 
 def _copyright(job, report, job_result) -> dict:
@@ -294,7 +295,9 @@ SHEET_REF_RE = re.compile(r"\[([1-9][0-9]{0,5}|0)\](?:\s*[~\-–]\s*\[([1-9][0-9
                           r"\s*(?:번\s*)?칸(?:에서는|에서|에는|에)\s+(?=\S)")
 _NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
 # 괄호 없는 칸·프레임·시트 번호("3번 칸", "프레임 12") — 엔진 strip_frame_refs 는 [n] 만 지운다
-_FRAME_WORD_RE = re.compile(r"\d+\s*번?\s*째?\s*(?:칸|프레임|시트)|(?:칸|프레임|시트)\s*\d+")
+_FRAME_WORD_RE = re.compile(r"\d+\s*번?\s*째?\s*(?:칸|프레임|시트)|(?:칸|프레임|시트)\s*\d+"
+                            r"|[\[［【]\s*\d+(?:\s*[-~–,]\s*\d+)*\s*[\]］】]"   # [3-5]·[3, 4] — 엔진은 [n] 하나만 확실히 지운다
+                            r"|(?:frame|sheet|panel)\s*#?\s*\d+|\d+\s*(?:frame|sheet|panel)", re.IGNORECASE)
 _QUOTED_RE = re.compile(r"""'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』""")   # 엔진 risk_labels._QUOTED 와 같다
 
 
@@ -349,7 +352,8 @@ def _hits(job_id, scoring, frames=False) -> list:
         if len({h["item"] for h in hs}) != 1:
             raise ConversionError(f"{label}: 라벨 하나가 여러 항목")
         # 인물 추정(identity_guess)은 엔진이 이름을 지우고 사람 확인으로 돌린다 — 표식만 있어도 사람 확인
-        review = any(h.get("manual_review") is True or "identity_guess" in (h.get("flags") or ()) for h in hs)
+        review = any(h.get("manual_review") is True or (isinstance(h.get("flags"), list) and "identity_guess" in h["flags"])
+                     for h in hs)
         frame = any(h.get("location") == "frame" for h in hs)
         occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": h.get("location")} for h in hs),
                      key=lambda o: (o["start_sec"] is None, o["start_sec"] or 0))
@@ -381,7 +385,7 @@ def _visual(scoring, version) -> tuple:
         vu = v.get("visual_unchecked") if isinstance(v, dict) else None
         if vu is None:
             continue
-        if not (isinstance(vu, dict) and vu.get("reason") == expect and isinstance(vu.get("labels"), list) and vu["labels"]
+        if not (expect and isinstance(vu, dict) and vu.get("reason") == expect and isinstance(vu.get("labels"), list) and vu["labels"]
                 and all(isinstance(x, str) for x in vu["labels"])):
             raise ConversionError(f"{code}: visual_unchecked 가 화면 분석 상태와 맞지 않음")
         items.add(code)

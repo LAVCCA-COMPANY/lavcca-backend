@@ -359,3 +359,33 @@ def test_known_false_refusals_stay_refused(text):
     줄이려면 엔진이 번호를 근거 문장에 쓰지 않음을 보장해야 한다(엔진 요청)."""
     with pytest.raises(cr.ConversionError):
         _build(_frame_text(text))
+
+
+# ── 8차 독립 검수 반영 ─────────────────────────────────────────────
+@pytest.mark.parametrize("text", ["인물 [3-5] 칸에서 손짓", "인물 [3, 4] 손짓", "frame 3 에서 손짓", "Sheet#2 의 장면", "12 frame 에서 주먹질"])
+def test_bracket_ranges_lists_and_english_frame_numbers_are_refused(text):
+    with pytest.raises(cr.ConversionError):
+        _build(_frame_text(text))
+
+
+def test_odd_flags_value_does_not_crash():
+    c = copy.deepcopy(CASES["c02_visual_hits_with_subtitle"])
+    for h in c["report"]["risk_scoring"]["hits"]:
+        h["flags"] = 3
+    assert _frame_hits(_build(c))
+
+
+@pytest.mark.parametrize("mutate", ["unchecked_without_reason_visual_ok", "unchecked_without_visual", "frame_time_inf"])
+def test_more_inconsistent_visual_records_are_refused(mutate):
+    c = copy.deepcopy(CASES["c02_visual_hits_with_subtitle"])
+    s = c["report"]["risk_scoring"]
+    if mutate == "unchecked_without_reason_visual_ok":
+        s["items"]["A01"]["visual_unchecked"] = {"labels": ["A01L08"]}
+    elif mutate == "unchecked_without_visual":
+        c = copy.deepcopy(CASES["c08_visual_off"])
+        c["report"]["risk_scoring"]["items"]["A01"]["visual_unchecked"] = {"labels": ["A01L08"]}
+    else:
+        fh = next(h for h in s["hits"] if h.get("location") == "frame")
+        fh["start_sec"] = fh["end_sec"] = float("inf")
+    with pytest.raises(cr.ConversionError):
+        _build(c)
