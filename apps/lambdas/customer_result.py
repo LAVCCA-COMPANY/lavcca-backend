@@ -156,10 +156,12 @@ PUBLIC_HIT_KEYS = (HIT_KEYS - {"label_code", "item_code", "hit_score"}) | {"item
 #     내부 용어(가중치·계수·임계값), 내부 칸 이름(snake_case)
 #  알려진 한계: "B02 비타민", "2점을 넣은", "별점 1점을"처럼 영상 내용인데 같은 꼴이면 가려진다(안전한 쪽).
 #     "3점 슛", "10점 만점", "2점 차", 숫자 없는 "점수", 인용부호 안의 점수는 그대로 둔다
+#     영상이 AI 모델(GPT·Claude 등)이나 프롬프트를 다루면 그 근거 문장도 가려진다(안전한 쪽).
 #     막지 못하는 꼴: 한글로 쓴 수("점수 칠십삼"), 인용부호 안의 점수("점수 73"으로 판정)
 _INTERNAL_ANYWHERE_RE = re.compile(r"(?<![A-Za-z0-9])[A-CG][0-9]{2}L[0-9]{2}(?![0-9])"
                                    r"|risk-?labels|suggestion-?rules|(?<![A-Za-z0-9.])v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?![0-9])"
-                                   r"|(?<![A-Za-z])(?:gpt|claude|gemini|openai|anthropic|llm)(?![A-Za-z])", re.IGNORECASE)
+                                   r"|버전\s*[0-9]+\.[0-9]+|H\s*-?\s*(?:지수|index)|프롬프트"
+                                   r"|(?<![A-Za-z])(?:gpt|claude|sonnet|opus|haiku|gemini|openai|anthropic|llm)(?![A-Za-z])", re.IGNORECASE)
 _ITEM_CODE = "|".join(sorted({c[0] + "-?" + c[1:] for c in ITEMS}))
 _INTERNAL_WORD_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:" + _ITEM_CODE + r"|CM[0-9])(?![A-Za-z0-9])"
