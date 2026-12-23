@@ -1278,3 +1278,37 @@ def test_lost_screen_call_touches_only_the_items_it_was_for(key, status):
     assert by(both)["A01"][0] is None and by(both)["A05"] == base
     for bad in (_screen(None, "ok", ["visual"], key), _screen(None, status, ["visual", "stage1"], key)):   # 기록이 어긋나거나 범위를 모르는 단계가 섞임
         assert by(bad)["A05"] == (None, "undetermined")
+
+
+# ── PM 74차 3절: 등급은 SAFE 그대로, 낮은 위험은 따로 알린다 ─────────────────────────────
+def _noted(notes, **kw):
+    rep, jr = _engine(version="risk-labels/v2.4.2", **kw)
+    if notes is not None:
+        rep["risk_scoring"]["low_notes"] = notes
+    return cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+def _note(item="A06", kind="confirmed", **o):
+    return {"item": item, "kind": kind, "occurrences": [{"start_sec": 10.0, "end_sec": 12.5, "location": None, **o}]}
+
+
+def test_low_notes_add_only_their_own_key_and_keep_every_grade():
+    base = _noted(None)
+    assert "low_notes" not in base and _noted([]) == base   # v2.4.2 결과는 그대로
+    got = _noted([_note(), _note(kind="check", start_sec=None, end_sec=None, location="title"), _note("A07", start_sec=286.0, end_sec=287.4, location="frame")])
+    notes = got.pop("low_notes")
+    assert got == base   # 등급·상태·needs_review·히트 무변경
+    assert [(n["item_id"], n["kind"]) for n in notes] == [(cr.ITEM_ID["A06"], "confirmed"), (cr.ITEM_ID["A06"], "check"), (cr.ITEM_ID["A07"], "confirmed")]
+    assert all(set(n) == {"item_id", "kind", "message", "occurrences"} and n["message"] == cr.LOW_NOTE_MSG[n["kind"]] for n in notes)
+    assert "A06" not in str(notes) and "위험으로 판단하지 않았습니다" in notes[1]["message"]
+
+
+@pytest.mark.parametrize("bad", [
+    {}, "x", None, [1], [_note("Z99")], [_note(["A06"])], [_note(kind="danger")], [_note(kind=["check"])], [_note(), _note()],
+    [{**_note(), "occurrences": []}], [{**_note(), "label": "A06L01"}], [_note(score=3)], [_note(start_sec="1")], [_note(start_sec=float("nan"))],
+    [_note(location="title")], [_note(location=["frame"])], [_note(location="frame", start_sec=None)], [_note(location="frame", start_sec=9.0, end_sec=1.0)]])
+def test_malformed_low_notes_are_refused_not_dropped(bad):
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    rep["risk_scoring"]["low_notes"] = bad
+    with pytest.raises(cr.ConversionError):
+        cr.build(dict(_job("j1"), error=None), rep, jr)
