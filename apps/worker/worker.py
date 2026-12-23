@@ -366,18 +366,34 @@ def split_optional(meta: dict, key: str) -> tuple[list, list]:
     return good, [] if isinstance(raw, list) and len(good) == len(raw) else [{"stage": "other"}]
 
 
+_CODE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")   # 상태·이유·모델 이름 꼴. 문장(공백·한글)이면 엔진이 오류 원문을 넣은 것
+
+
+def _code(v):
+    """엔진이 쓴 값을 증거에 옮길 때: 코드 꼴만 그대로, 그 밖은 고정 값 — 오류 원문(고객 발화·서버 경로)을 결과 파일에 남기지 않는다."""
+    return str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) and _CODE_RE.match(str(v)) else "UNKNOWN_CODE"
+
+
 def casedb_search(meta: dict) -> dict | None:
     """엔진의 meta.similar_index → job_result.casedb.search. 작업 상태에는 반영하지 않고 증거만 남긴다(Proxy 는 예산 거부를 DB 에 남기지 않는다).
-    정해진 칸만 옮긴다. 옛 엔진처럼 검색 상태가 없으면 None — 성공이나 '사례 없음'으로 추정하지 않는다."""
+    정해진 칸만, 코드 꼴 값만 옮긴다. 옛 엔진처럼 검색 상태가 없으면 None — 성공이나 '사례 없음'으로 추정하지 않는다.
+    rejected = 선택 기능 실패로 믿지 않아 필수 실패로 되돌린 기록(어느 목록의 무엇이었는지 — 원인 추적용)."""
     idx = meta.get("similar_index")
     if not isinstance(idx, dict):
         return None
-    lists = {key: [{k: str(e[k])[:64] for k in ("stage", "scope", "reason", "model", "purpose") if e.get(k)} for e in split_optional(meta, key)[0]]
-             for key in ("llm_budget_exceeded", "llm_result_unknown")}
-    if not idx.get("status") and not any(lists.values()):
+    lists, rejected = {}, []
+    for key in ("llm_budget_exceeded", "llm_result_unknown"):
+        good = split_optional(meta, key)[0]
+        lists[key] = [{k: _code(e[k]) for k in ("stage", "scope", "reason", "model", "purpose") if e.get(k)} for e in good]
+        raw = idx.get(key)
+        for e in (raw if isinstance(raw, list) else [raw] if raw else []):
+            if not any(e is g for g in good):
+                rejected.append({"list": key, **({k: _code(e[k]) for k in ("stage", "purpose") if e.get(k)} if isinstance(e, dict) else {})})
+    if not idx.get("status") and not any(lists.values()) and not rejected:
         return None
-    text = {k: str(idx[k])[:64] if idx.get(k) else None for k in ("status", "reason")}
-    return {**text, "limits": [str(x)[:64] for x in idx["limits"]] if isinstance(idx.get("limits"), list) else [], **lists}
+    text = {k: _code(idx[k]) if idx.get(k) else None for k in ("status", "reason")}
+    return {**text, "limits": [_code(x) for x in idx["limits"][:16]] if isinstance(idx.get("limits"), list) else [], **lists,
+            "rejected": rejected[:16]}
 
 
 def quality_issues(report: dict) -> tuple[dict, list, list]:

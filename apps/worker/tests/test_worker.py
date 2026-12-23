@@ -788,12 +788,12 @@ def test_optional_failures(tmp_path, monkeypatch, budget, unknown, adj, want):
     if want == "ok":
         assert res.get("error") is None
         assert res["casedb"]["search"] == {"status": "search_failed", "reason": None, "limits": ["SUMMARY_FAILED"],
-                                           "llm_budget_exceeded": budget, "llm_result_unknown": unknown}
+                                           "llm_budget_exceeded": budget, "llm_result_unknown": unknown, "rejected": []}
 
 
 @pytest.mark.parametrize("idx,search,status", [
     (None, None, "ok"), ({"used": True, "count": 3}, None, "ok"),                     # 옛 엔진: 검색 상태 없음 → null, 상태 그대로
-    ({"status": "no_match"}, {"status": "no_match", "reason": None, "limits": [], "llm_budget_exceeded": [], "llm_result_unknown": []}, "ok"),
+    ({"status": "no_match"}, {"status": "no_match", "reason": None, "limits": [], "llm_budget_exceeded": [], "llm_result_unknown": [], "rejected": []}, "ok"),
     ("깨진 값", None, "partial")])
 def test_casedb_search_never_guesses(tmp_path, monkeypatch, idx, search, status):
     def analyze(out):
@@ -825,3 +825,17 @@ def test_optional_evidence_survives_report_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules["mvp_ver_1_9_3"], "finalize_reports", lambda *a, **k: 1 / 0)
     res = _run(tmp_path, monkeypatch)[1]
     assert res["status"] == "failed" and res["casedb"]["search"]["llm_result_unknown"] == [UNK_OPT]
+
+
+def test_casedb_search_keeps_codes_only_and_records_what_it_rejected():
+    """SESSION C 검수(PR #166): 엔진이 오류 원문을 넣어도 결과 파일에 남기지 않고, 필수 실패로 되돌린 기록은 무엇이었는지 남긴다."""
+    leak = "Traceback /srv/app/x.py: 고객이 한 말"
+    meta = {"similar_index": {"status": leak, "reason": "LOAD_ERROR", "limits": ["PARTIAL_INDEX", leak],
+                              "llm_budget_exceeded": [OPT, {**OPT, "purpose": "risk"}, "x"],
+                              "llm_result_unknown": [{**UNK_OPT, "reason": leak, "model": "gemini-2.5-flash"}]}}
+    out = worker.casedb_search(meta)
+    assert "고객" not in str(out) and "/srv" not in str(out)
+    assert (out["status"], out["reason"], out["limits"]) == ("UNKNOWN_CODE", "LOAD_ERROR", ["PARTIAL_INDEX", "UNKNOWN_CODE"])
+    assert out["llm_budget_exceeded"] == [OPT]
+    assert out["llm_result_unknown"][0]["reason"] == "UNKNOWN_CODE" and out["llm_result_unknown"][0]["model"] == "gemini-2.5-flash"
+    assert out["rejected"] == [{"list": "llm_budget_exceeded", "stage": "other", "purpose": "risk"}, {"list": "llm_budget_exceeded"}]
