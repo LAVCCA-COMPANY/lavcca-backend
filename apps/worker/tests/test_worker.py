@@ -890,3 +890,22 @@ def test_permanent_failure_does_not_get_the_exempt_wording(tmp_path, monkeypatch
 def test_all_judgments_failed_transiently_still_retries(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, natam="failed", natam_transient=True))
     assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 불명확·예산이 없으면 기존 정책 그대로
+
+
+# ── PM 59차: 보낸 뒤 응답을 잃으면(과금 여부 모름) 작업 전체를 다시 돌리지 않는다. 연결 전 실패는 전처럼 retry_later ─────
+@pytest.mark.parametrize("name,want", [
+    ("ReadTimeout", "failed"), ("WriteTimeout", "failed"), ("ReadError", "failed"), ("WriteError", "failed"),
+    ("CloseError", "failed"), ("RemoteProtocolError", "failed"),
+    ("ConnectError", "retry_later"), ("ConnectTimeout", "retry_later"), ("PoolTimeout", "retry_later")])
+def test_lost_response_is_not_rerun(tmp_path, monkeypatch, name, want):
+    lost = type(name, (Exception,), {"__module__": "httpx"})
+
+    def analyze(out):   # 엔진 _gemini_generate_retry 와 같은 모양
+        try:
+            raise lost("")
+        except Exception as e:
+            raise TransientAPIError("Gemini 전사 일시 장애: ", None) from e
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == want and code == (1 if want == "failed" else 75)
+    assert res["error"].startswith(worker.RESULT_UNKNOWN) is (want == "failed")
