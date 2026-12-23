@@ -330,8 +330,13 @@ def _copyright(job, report, job_result) -> dict:
     else:
         status = "failed"
     level = level if status == "ok" else None
-    return {"requested": requested, "status": status, "level": level,
-            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
+    out = {"requested": requested, "status": status, "level": level,
+           "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
+    # B18 분리(PM 62차): 음악 검사를 끈 채 나온 결과를 음악까지 안전하다고 읽지 않게 한다. false 만 싣는다 —
+    # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
+    if status == "ok" and cr.get("music_enabled") is False:
+        out["music_checked"] = False
+    return out
 
 
 def _suggest(rule, level, location, needs_review) -> dict:
