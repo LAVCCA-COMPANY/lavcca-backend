@@ -153,7 +153,30 @@ def test_public_steps_and_video_sec(pw):
     r = llm_proxy.handler(pev(path="/rest/v1/job_steps", body=[{"job_id": JOB, "name": "probe", "sec": 1.0}]))
     assert r["statusCode"] == 201 and db.fns() == ["lavcca_public_add_steps"]
     r = llm_proxy.handler(pev(path="/rest/v1/jobs", method="PATCH", query=JOBQ, body={"video_sec": 57}))
-    assert r["statusCode"] == 204 and db.fns() == ["lavcca_public_add_steps"]   # 공용은 길이 보고로 DB 를 부르지 않는다
+    assert r["statusCode"] == 204 and db.fns() == ["lavcca_public_add_steps"]   # 스위치가 꺼져 있으면 길이 보고로 DB 를 부르지 않는다
+
+
+@pytest.mark.parametrize("code,http", [("SET", 204), ("ALREADY_SET", 409), ("NOT_CURRENT_ATTEMPT", 403)])
+def test_public_video_sec_on_calls_public_function_only(pw, monkeypatch, code, http):
+    _, db, _ = pw
+    monkeypatch.setenv("LLM_STAGE_BUDGET", "true")
+    seen = []
+    monkeypatch.setattr(db, "call", lambda fn, *a: seen.append((fn, a)) or {"code": code})
+    r = llm_proxy.handler(pev(path="/rest/v1/jobs", method="PATCH", query=JOBQ, body={"video_sec": 1800.4}))
+    assert r["statusCode"] == http and seen == [("lavcca_public_set_video_sec", (JOB, PATT, 1800.4))]
+
+
+def test_public_default_output_cap_lets_transcription_fit_job_cap(pw, monkeypatch):
+    """엔진 전사는 maxOutputTokens 65536 을 요청한다. 공용 템플릿 기본값으로 잡는 최악값이 작업 상한($0.89433)·호출 상한($1)보다 작아야 한다."""
+    import re
+    t = (Path(__file__).resolve().parents[3] / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
+    cap = re.search(r"  LlmMaxOutputTokens:\n    Type: Number\n    Default: (\d+)", t).group(1)
+    monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", cap)
+    monkeypatch.setenv("LLM_PRICES_PER_1M", '{"gemini-3.8-flash": {"in": 1.5, "out": 7.5}}')
+    _, db, _ = pw
+    body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}], "generationConfig": {"maxOutputTokens": 65536}}
+    assert llm_proxy.handler(pev(body=body))["statusCode"] == 200
+    assert db.calls[1][1][4] < 0.3
 
 
 # ── dispatcher ─────────────────────────────────────────────────────

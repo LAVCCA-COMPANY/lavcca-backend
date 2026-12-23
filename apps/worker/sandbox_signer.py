@@ -3,7 +3,7 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 
 엔진(google-genai base_url)과 워커 상태 기록(SUPABASE_URL)이 http://127.0.0.1:8787 로 보내면, 허용 경로만 골라
 태스크 역할 자격증명으로 SigV4(service=lambda) 서명해 LLM Proxy 함수 URL(AuthType=AWS_IAM)로 넘긴다.
-  · 허용: POST /v1beta/models/<모델>:generateContent, PATCH /rest/v1/jobs, POST /rest/v1/job_steps. 그 밖은 404(전달 안 함).
+  · 허용: POST /v1beta/models/<모델>:generateContent·:batchEmbedContents, PATCH /rest/v1/jobs, POST /rest/v1/job_steps. 그 밖은 404(전달 안 함).
   · 받은 키 헤더(x-goog-api-key·apikey·authorization 등)는 버린다 — sandbox 의 키는 더미 값이다.
   · 요청마다 x-lavcca-call-id(uuid4)와 x-lavcca-job-token(dispatcher 가 이 컨테이너 환경변수로만 넣음)을 붙인다.
   · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
@@ -25,6 +25,7 @@ import uuid
 
 MAX_BODY = 6 * 1024 * 1024
 ALLOWED = (("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:generateContent\Z"), False),
+           ("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:batchEmbedContents\Z"), False),   # 유사 사례 질의(Proxy 가 켜야 통과)
            ("PATCH", re.compile(r"^/rest/v1/jobs\Z"), True),      # True: 쿼리 유지(PostgREST 필터)
            ("POST", re.compile(r"^/rest/v1/job_steps\Z"), False))
 PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls",   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
