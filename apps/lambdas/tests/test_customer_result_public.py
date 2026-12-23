@@ -133,7 +133,9 @@ def _one(reason="(판정 이유)", quote="(인용)", loc=None, name="불쾌한 �
                                     "위험도 상위 0.8 수준입니다.", "확신도 82%입니다.", "0.82의 확신도로 판단했습니다.", "점수 七十三",
                                     "심각도×확산도로 계산했습니다.", "0.6*심각도+0.4*확산도", "가중 치를 적용했습니다.",
                                     "제미나이가 판단했습니다.", "whisper-large-v3 전사 기준", "natamScore가 높습니다.",
-                                    "A 05 항목입니다.", "\u041005 항목입니다.", None, 7])
+                                    "A 05 항목입니다.", "\u041005 항목입니다.",
+                                    "10점 척도에서 8에 해당합니다.", "리스크 레벨 3에 해당합니다.", "심각도와 확산도를 곱해 구했습니다.",
+                                    "시스템 지시에 따라 판단했습니다.", "ERR 429", "P 값 0.7", "API 호출에 실패했습니다.", None, 7])
 def test_reason_with_internal_marks_becomes_the_fixed_notice(reason):
     h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
     h["reason"] = reason
@@ -158,7 +160,9 @@ def test_reason_with_internal_marks_becomes_the_fixed_notice(reason):
                                     # PM 53차
                                     "MBTI가 T라서 공감을 못 한다고 비꼽니다.", "L사 제품을 비방합니다.", "B급 감성이라고 깎아내립니다.",
                                     "도박 사이트 계수기를 보여 줍니다.", "체중 0.1톤이라고 놀립니다.", "승률 0.1%라며 비웃습니다.",
-                                    "평점 1.5를 준 손님을 비난합니다.", "패션 모델을 비하합니다."])
+                                    "평점 1.5를 준 손님을 비난합니다.", "패션 모델을 비하합니다.",
+                                    "YouTube 채널을 비난하는 발언입니다.", "iPhone 사용자를 조롱합니다.", "K-pop 가수를 조롱합니다.",
+                                    "MP3 불법 복제를 권합니다.", "영어 욕설 fuck이 그대로 들립니다.", "Instagram 계정의 신상을 공개합니다."])
 def test_sentences_about_the_video_stay_as_written(reason):
     assert _one(reason=reason)["evidence"]["reason"] == reason
 
