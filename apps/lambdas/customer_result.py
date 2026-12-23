@@ -493,6 +493,21 @@ def _genre(scoring):
     return {"code": g["code"], "name": g["name"]}
 
 
+OPTIONAL_PURPOSES = ("case_summary", "case_search")   # ai #51: 필수 판정 밖의 기능. worker.py 와 같아야 한다
+
+
+def split_optional(meta: dict, key: str) -> tuple[list, list]:
+    """meta.similar_index[key](PM 142차) → (선택 기능 실패, 필수로 되돌릴 기록). 허용한 용도이고 단계가 other 인 기록만 선택으로 믿는다 —
+    엔진이 필수 실패를 잘못 넣어도 정상으로 보이지 않게, 나머지는 영향 범위를 모르는 필수 실패(other)로 읽는다."""
+    idx = meta.get("similar_index")
+    raw = idx.get(key) if isinstance(idx, dict) else idx   # 칸 자체가 깨졌으면 아래에서 필수 실패로 읽는다
+    if not raw:
+        return [], []
+    good = [e for e in raw if isinstance(e, dict) and e.get("purpose") in OPTIONAL_PURPOSES
+            and e.get("stage") == "other"] if isinstance(raw, list) else []
+    return good, [] if isinstance(raw, list) and len(good) == len(raw) else [{"stage": "other"}]
+
+
 def _proven_stages(report, key, risk_marked, own_records=True):
     """미완료 단계 기록(meta[key] = [{stage, …}])의 단계 집합. 영향 범위를 아는 단계(교정 refine·Tier2·항목 판정 risk)뿐이고
     단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded,
@@ -564,6 +579,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     if not isinstance(report, dict) or not isinstance(job_result, dict):
         raise ConversionError("입력 형식")
     version = _check_version(report)
+    if isinstance(report.get("meta"), dict):   # 믿을 수 없는 선택 기록은 필수 기록으로 되돌린다(워커와 같은 규칙)
+        m = report["meta"]
+        back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
+        report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
     if scoring.get("evaluation_status") not in ("ok", "partial"):
         raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
