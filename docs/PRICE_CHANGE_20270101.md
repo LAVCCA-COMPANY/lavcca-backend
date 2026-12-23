@@ -33,7 +33,7 @@ Google 공식 가격표(2026-12-23 확인, Standard, 100만 토큰당 USD)
 ## 2. 바꿀 설정
 | 곳 | 지금 | 새 값 |
 |---|---|---|
-| DB `estimate_params` | 버전 1: `llm_a` 0.15, `llm_b` 0.000165 | 버전 2: 0.30, 0.00033 (`0023_estimate_params_2027.sql`) |
+| DB `estimate_params` | 버전 1: `llm_a` 0.15, `llm_b` 0.000165 | 버전 2: 0.30, 0.00033 (`0023_…sql`은 꺼진 채 넣기만 한다. 켜기는 `manual/0023_…_activate.sql`) |
 | Proxy `LlmPricesPer1M` | 적용 전에 조회해 적어 둔다 | `{"gemini-3.8-flash":{"in":1.5,"out":7.5},"gemini-3.6-flash":{"in":1.5,"out":7.5}}` |
 | 워커 `PricePer1kIn`, `PricePer1kOut` | 빈 값 | `0.0015`, `0.0075` (**1천 토큰당**이다) |
 
@@ -55,7 +55,7 @@ Google 공식 가격표(2026-12-23 확인, Standard, 100만 토큰당 USD)
 2. 지금 값을 적어 둔다: `estimate_params` 활성 행, 두 스택의 파라미터, `LlmMaxOutputTokens`, 정책 표 활성 여부.
 3. **`LlmMaxOutputTokens`가 16384인지 본다.** 65536이면 새 단가에서 긴 호출이 호출당 $1 제한에 걸려 거부된다.
 4. **`sandbox_llm_policy`·`public_llm_policy`에 활성 행이 있으면 멈춘다.** 두 정책은 상한을 따로 갖고 있어 0023으로 바뀌지 않는다. 두 배로 올리면 형식 검사의 절대 한도 $2를 넘으므로 PM이 새 상한을 정해야 한다.
-5. DB `0023` → Proxy 단가 → 워커 단가. 다른 파라미터는 모두 `UsePreviousValue`로 넘긴다. DB를 먼저 바꿔야 새 단가의 호출이 옛 상한에 막히지 않는다.
+5. DB 켜기(`manual/0023_…_activate.sql`, `0023`은 그 전에 미리 넣어 둘 수 있다) → Proxy 단가 → 워커 단가. 다른 파라미터는 모두 `UsePreviousValue`로 넘긴다. DB를 먼저 바꿔야 새 단가의 호출이 옛 상한에 막히지 않는다.
 6. 변경 세트에 단가 외 변경이 없는지 확인하고 적용한다. 제출을 다시 연다.
 
 ## 4. 되돌리기
@@ -71,5 +71,5 @@ Google 공식 가격표(2026-12-23 확인, Standard, 100만 토큰당 USD)
 - 확정 금액은 Google 청구서다.
 
 ## 7. 시험
-- `bash infra/supabase/tests/run_isolated_0023.sh`: 적용 전후 예약, 기존 원장·버전 1 보존, 이미 잡힌 예약의 옛 상한 유지, 되돌리기와 재적용
+- `bash infra/supabase/tests/run_isolated_0023.sh`: 넣기만으로 예약이 바뀌지 않음, 켜기 전후 예약, 기존 원장·버전 1 보존, 이미 잡힌 예약의 옛 상한 유지, 켜기 전·뒤 되돌리기, 순서가 틀린 실행 거부
 - `test_llm_proxy.py`: 새 설정에서 예약과 정산이 함께 두 배, 출력 상한 65536이면 거부
