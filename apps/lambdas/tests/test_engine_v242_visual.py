@@ -108,10 +108,16 @@ def test_fixture_engine_already_strips_frame_refs_and_identity_guess():
 
 
 # ── (a) 근거가 부족한 화면 결과는 변환 거부(PM 7차) ──────────────────────────
-def test_visual_hit_without_score_note_is_refused():
-    """c11: 화면 히트의 score_note 가 비었다 — reason 을 고객 문장으로 볼 근거가 없어 기존 거부 정책 그대로."""
-    with pytest.raises(cr.ConversionError):
-        _build(CASES["c11_visual_score_note_none"])
+def test_visual_hit_without_score_note_keeps_the_result():
+    """c11(J-06, PM 65차): 화면 히트의 score_note 가 비었다 — 이유 문장만 버리고 결과는 남긴다. 그 이유에 칸 번호가 있어도 같다."""
+    c = copy.deepcopy(CASES["c11_visual_score_note_none"])
+    blank = [h for h in c["report"]["risk_scoring"]["hits"] if h.get("location") == "frame" and not h["score_note"]]
+    for h in blank:
+        h["reason"] = "[3] S 0.8 내부 근거"
+    out = _build(c)
+    assert blank and "내부 근거" not in json.dumps(out, ensure_ascii=False)
+    items = {h["item"] for h in blank if h["status"] == "hit" and h["counted"]}
+    assert items and all(i["needs_review"] and i["level"] in cr.RISKY for i in out["items"] if i["code"] in items)
 
 
 @pytest.mark.parametrize("mutate", ["frame_on_v239", "frame_without_time", "frame_number_left", "unchecked_but_visual_ok",

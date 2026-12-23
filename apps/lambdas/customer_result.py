@@ -430,13 +430,14 @@ def _hits(job_id, scoring, frames=False) -> list:
             raise ConversionError(f"{label}: 히트 위치 형식")
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
+        # v2.3.9 는 판정 근거를 score_note 에 먼저 쓰게 한다. 비어 있으면 모델이 옛 형식으로 답한 것 — reason 이 내부 근거일 수 있다
+        # J-06(PM 65차): 그 이유 문장만 버리고 등급·인용은 남긴다. 빈 이유는 아래에서 사람 확인(needs_review)이 되고, 고객에게는 고정 안내가 나간다
+        if not (isinstance(h.get("score_note"), str) and h["score_note"].strip()):
+            h = dict(h, reason="")
         # E-2: 칸·시트 번호는 엔진이 지운다(strip_frame_refs). 인용부호 밖에 번호 표기가 남았으면 내부 번호일 수 있다 — 내보내지 않는다
         bare = _QUOTED_RE.sub("", h["evidence"] + "\n" + h["reason"]) if loc == "frame" else ""
         if bare and (_NUM_MARK_RE.search(bare) or _FRAME_WORD_RE.search(bare)):
             raise ConversionError(f"{label}: 화면 히트 근거에 번호 표기")
-        # v2.3.9 는 판정 근거를 score_note 에 먼저 쓰게 한다. 비어 있으면 모델이 옛 형식으로 답한 것 — reason 이 내부 근거일 수 있다
-        if not (isinstance(h.get("score_note"), str) and h["score_note"].strip()):
-            raise ConversionError(f"{label}: score_note 없음(reason 을 고객 문장으로 볼 수 없음)")
         by_label.setdefault(label, []).append(h)
     out = []
     for label, hs in by_label.items():
