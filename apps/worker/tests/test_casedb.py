@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import worker  # noqa: E402
+from test_attempt_isolation import DB, A as ATTEMPT  # noqa: E402
 from test_worker import _fake_engine, _report, _run  # noqa: E402
 
 FILES = {"casedb_manifest.json": b'{"count": 2}', "casedb_embeddings.npy": b"\x93NUMPY fake", "casedb_meta.jsonl": b"{}\n{}\n"}
@@ -151,6 +152,13 @@ def _contract_engine(monkeypatch, app, seen):
     _fake_engine(monkeypatch, analyze)
 
 
+def _managed(tmp_path, monkeypatch):
+    """dispatcher 가 띄운 실행처럼: 시도 번호 + 상태 기록 연결."""
+    db = DB(attempt_id=ATTEMPT)
+    monkeypatch.setattr(worker.JobStatus, "from_env", classmethod(lambda cls: cls("https://x.supabase.co", "sb_secret_TEST", session=db)))
+    return _run(tmp_path, monkeypatch, "--attempt-id", ATTEMPT)
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """워커가 놓인 폴더(이미지의 /app). 옛 사례집이 남아 있고, 이전 값이 환경변수에 남아 있다."""
@@ -209,7 +217,7 @@ def test_ok_and_not_configured_are_explicit(tmp_path, monkeypatch, app):
     res = _run(tmp_path, monkeypatch)[1]
     assert (res["status"], res["casedb"]["download"], res["casedb"]["search"]["status"]) == ("ok", {"status": "ok", "reason": None}, "no_match")
     monkeypatch.setenv("CASEDB_S3_URI", " ")
-    res = _run(tmp_path, monkeypatch)[1]
+    res = _managed(tmp_path, monkeypatch)[1]
     assert (res["status"], res["casedb"]["download"], res["casedb"]["search"]["status"]) == ("ok", {"status": "not_configured", "reason": None}, "not_used")
     assert seen == [("ok", None, True), ("not_configured", None, False)]         # 이전 값이 남지 않는다. 쓰지 않기로 했으면 남은 파일도 못 읽는다
     kept = {p.name: p.read_bytes() for p in app.glob(".casedb_unused_*/casedb/*")}
@@ -241,11 +249,22 @@ def test_early_exit_does_not_claim_a_download_result(tmp_path, monkeypatch, app)
     assert (res["status"], res["casedb"]) == ("retry_later", {"download": {"status": "failed", "reason": "DOWNLOAD_FAILED"}, "search": None})
 
 
+def test_direct_run_without_uri_leaves_the_users_index_alone(tmp_path, monkeypatch, app):
+    """직접 실행(시도 번호 없음)에서 사용자가 넣어 둔 사례집은 옮기지 않는다 — 폴더를 볼륨으로 연결해도 작업이 실패하지 않는다."""
+    seen = []
+    monkeypatch.delenv("CASEDB_S3_URI", raising=False)
+    monkeypatch.setattr(worker, "set_aside_casedb", lambda dest: pytest.fail("옮기면 안 됨"))
+    _contract_engine(monkeypatch, app, seen)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"], seen) == (0, "ok", [("not_configured", None, True)])
+    assert {p.name for p in (app / "casedb").iterdir()} == set(FILES)
+
+
 @pytest.mark.parametrize("uri", [URI, ""])
 def test_unmovable_old_index_stops_before_analysis(tmp_path, monkeypatch, app, uri):
     monkeypatch.setenv("CASEDB_S3_URI", uri)
     monkeypatch.setattr(worker, "install_casedb", lambda uri, dest: "casedb_meta.jsonl 해시 불일치")
     monkeypatch.setattr(worker, "set_aside_casedb", lambda dest: (_ for _ in ()).throw(PermissionError("x")))
     _fake_engine(monkeypatch, lambda out: pytest.fail("분석하면 안 됨"))
-    code, res = _run(tmp_path, monkeypatch)
+    code, res = _managed(tmp_path, monkeypatch)
     assert (code, res["status"]) == (1, "failed")

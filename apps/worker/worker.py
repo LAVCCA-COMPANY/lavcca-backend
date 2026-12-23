@@ -696,7 +696,7 @@ def run_job(args) -> dict:
         result["similar_cases_index"] = "not configured"
         set_casedb_download(result, "not_configured")   # 엔진 import(.env 로드) 뒤, 엔진 생성 전
         # 이미지의 /app = 엔진 루트 + worker.py → 엔진(similar_case_engine.DATA_DIR)이 읽는 casedb/ 와 같은 곳
-        dest = Path(__file__).resolve().parent / "casedb"
+        dest, outcome = Path(__file__).resolve().parent / "casedb", None
         if os.getenv("CASEDB_S3_URI", "").strip():
             set_casedb_download(result, "failed", "DOWNLOAD_FAILED")   # 끝까지 받아야 ok — 도중에 중지돼도 '사용 안 함'으로 남지 않는다
             try:
@@ -708,7 +708,9 @@ def run_job(args) -> dict:
             else:
                 set_casedb_download(result, "failed", casedb_failure(outcome))
             print(f"📚 유사 사례 인덱스: {result['similar_cases_index']}")
-        if result["casedb"]["download"]["status"] != "ok":   # 받지 못했거나 쓰지 않기로 한 작업
+        # 받지 못했거나, 관리형 실행(dispatcher 가 --attempt-id 를 준다)에서 쓰지 않기로 한 작업.
+        # 주소도 시도 번호도 없는 직접 실행은 사용자가 사례집을 넣어 둔 것일 수 있다 → 그대로 둔다
+        if result["casedb"]["download"]["status"] == "failed" or (outcome is None and args.attempt_id):
             set_aside_casedb(dest)
 
         if v193.run_logging is not None:
