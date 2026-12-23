@@ -336,6 +336,27 @@ def test_worker_secrets_only_via_secrets_manager():
     assert {"GEMINI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"} <= from_secret
 
 
+def test_worker_price_env_is_optional_and_per_1k():
+    """H-01: 단가를 안 주면 환경 변수 자체가 없다(엔진 기본값 그대로). 1천 토큰당 값만 받는다(100만 토큰당 0.75·1.50 을 넣는 실수 거부)."""
+    t = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
+    import yaml
+
+    class _Cfn(yaml.SafeLoader):
+        pass
+    _Cfn.add_multi_constructor("!", lambda ld, tag, n: {tag: ld.construct_scalar(n) if isinstance(n, yaml.ScalarNode)
+                                                        else ld.construct_sequence(n, deep=True)})
+    d = yaml.load(t, Loader=_Cfn)
+    boxes = d["Resources"]["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"]   # 첫 칸은 signer(!If)일 수 있다
+    envs = next(c for c in boxes if c.get("Name") == "worker")["Environment"]
+    for env_name, param in (("PRICE_PER_1K_IN", "PricePer1kIn"), ("PRICE_PER_1K_OUT", "PricePer1kOut")):
+        p = d["Parameters"][param]
+        assert p["Default"] == ""
+        assert {"If": ["HasPrices", {"Name": env_name, "Value": {"Ref": param}}, {"Ref": "AWS::NoValue"}]} in envs
+        assert all(re.match(p["AllowedPattern"], v) for v in ("", "0.00075", "0.0123"))
+        assert not any(re.match(p["AllowedPattern"], v) for v in ("0.75", "1.5", "7.50", "0", "0.0", "-0.001", "nan", "0,0015", " "))
+    assert "PricesTogether" in d["Rules"]
+
+
 def test_server_key_never_in_responses_or_messages(env):
     sqs = FakeSQS()
     api._clients = {"supa": FakeSupa(jobs={"j1": _job()}), "s3": FakeS3({"uploads/j1/a.mp4": 9}), "sqs": sqs}
