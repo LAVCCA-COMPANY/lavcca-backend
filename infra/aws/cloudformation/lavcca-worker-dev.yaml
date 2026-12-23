@@ -95,9 +95,19 @@ Parameters:
     Type: String
     Default: ""
     Description: 'Model allowlist and USD per 1M tokens (same format as the sandbox stack). Required when PublicLlmProxy=true.'
+  EmbedPricesPer1M:
+    Type: String
+    Default: "{}"
+    AllowedPattern: "^\\{.*\\}$"
+    Description: 'Embedding model allowlist and USD per 1M input tokens, e.g. {"gemini-embedding-2":0.2}. Default {} = embedding route denied.'
+  PublicLlmLengthBudget:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: true = public Proxy relays the measured video length to the DB (0022 length-based cap). Requires migration 0022.
   LlmMaxOutputTokens:
     Type: Number
-    Default: 65536
+    Default: 16384   # 배포된 Sandbox Proxy 와 같은 값. 65536 이면 전사 1건 최악값(x2)이 약 $0.98 → 작업 상한 $0.89433 을 넘어 첫 호출부터 거부
   LlmOutputReserveFactor:
     Type: String
     Default: "2"
@@ -532,6 +542,8 @@ Resources:
           LLM_PROXY_SECRET_ARN: !Ref PublicProxySecretArn
           JOB_TOKEN_SECRET_ARN: !Ref PublicJobTokenSecret
           LLM_PRICES_PER_1M: !Ref LlmPricesPer1M
+          EMBED_PRICES_PER_1M: !Ref EmbedPricesPer1M
+          LLM_STAGE_BUDGET: !Ref PublicLlmLengthBudget
           LLM_MAX_OUTPUT_TOKENS: !Ref LlmMaxOutputTokens
           LLM_OUTPUT_RESERVE_FACTOR: !Ref LlmOutputReserveFactor
           OUTPUT_BUCKET: !Ref OutputBucket

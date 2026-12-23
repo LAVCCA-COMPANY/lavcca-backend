@@ -64,6 +64,11 @@ Parameters:
     Type: String
     AllowedPattern: "^\\{.+\\}$"
     Description: 'Model allowlist and USD per 1M tokens, e.g. {"gemini-3.8-flash":{"in":0.75,"out":3.75}} (PM confirms prices).'
+  EmbedPricesPer1M:
+    Type: String
+    Default: "{}"
+    AllowedPattern: "^\\{.*\\}$"
+    Description: 'Embedding model allowlist and USD per 1M input tokens, e.g. {"gemini-embedding-2":0.2}. Default {} = embedding route denied.'
   LlmMaxOutputTokens:
     Type: Number
     Default: 65536
@@ -609,6 +614,7 @@ Resources:
           SANDBOX_CLUSTER: lavcca-sandbox
           SANDBOX_TASK_FAMILY: lavcca-sandbox-worker
           LLM_PRICES_PER_1M: !Ref LlmPricesPer1M
+          EMBED_PRICES_PER_1M: !Ref EmbedPricesPer1M
           LLM_MAX_OUTPUT_TOKENS: !Ref LlmMaxOutputTokens
           LLM_OUTPUT_RESERVE_FACTOR: !Ref LlmOutputReserveFactor
           LLM_GENERATE_ENABLED: !Ref LlmGenerateEnabled
