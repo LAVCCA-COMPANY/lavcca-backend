@@ -542,9 +542,16 @@ def split_optional(meta: dict, key: str) -> tuple[list, list]:
     return good, [] if isinstance(raw, list) and len(good) == len(raw) else [{"stage": "other"}]
 
 
+def tier2_held_entry(a) -> bool:
+    """판정이 끝나지 않은 Tier2 문장인가. worker.tier2_held_entry 와 같아야 한다."""
+    return isinstance(a, dict) and (a.get("adjudication") == "unverified" or (
+        a.get("adjudication") == "label_rejected" and a.get("severity") not in ("WARNING", "CAUTION", "NONE")))
+
+
 def _proven_stages(report, key, risk_marked, own_records=True):
     """미완료 단계 기록(meta[key] = [{stage, …}])의 단계 집합. 영향 범위를 아는 단계(교정 refine·Tier2·항목 판정 risk)뿐이고
-    단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded,
+    단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded
+    (응답 불명확은 보류된 문장. PM 61차: Tier2 응답이 불명확해도 확정된 위험 등급은 보존한다),
     risk: 그 사유가 붙은 항목(risk_marked). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름)."""
     meta = report.get("meta")
     events = meta.get(key) if isinstance(meta, dict) else None
@@ -558,8 +565,8 @@ def _proven_stages(report, key, risk_marked, own_records=True):
     two_tier = report.get("two_tier")
     held = (two_tier.get("adjudicated") if isinstance(two_tier, dict) else None) or []
     proof = {"refine": own_records and type(n) is int and n > 0, "risk": risk_marked,
-             "tier2": own_records and isinstance(held, list)
-             and any(isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" for a in held)}
+             "tier2": isinstance(held, list) and any(
+                 isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" if own_records else tier2_held_entry(a) for a in held)}
     return stages if all(proof[s] for s in stages) else None
 
 
@@ -708,17 +715,18 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
             st = _proven_stages(report, key, marked, own)
             checks[kind] = (st is not None and ("risk" in st) == marked, marked)
     budget, unknown = "budget" in checks, "unknown" in checks
-    budget_only = not unknown and checks.get("budget") == (True, False) and scoring["evaluation_status"] == "ok"
+    # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
+    side_only = bool(checks) and all(c == (True, False) for c in checks.values()) and scoring["evaluation_status"] == "ok"
     # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
     two_tier = report.get("two_tier")
     adjudicated = two_tier.get("adjudicated") if isinstance(two_tier, dict) else None
     held_only = (err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and isinstance(adjudicated, list)
-                 and any(isinstance(a, dict) and a.get("adjudication") == "unverified" for a in adjudicated))
-    hidden = (not budget_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
-    scoped = bool(checks) and not hidden and not budget_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
+                 and any(tier2_held_entry(a) for a in adjudicated))
+    hidden = (not side_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
+    scoped = bool(checks) and not hidden and not side_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
                            or scoring["evaluation_status"] == "partial" or checks or visual_unscoped) else "ok"
-    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not held_only and not scoped))
+    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not side_only and not held_only and not scoped))
     if unexplained:
         # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
         # B03 은 저작권 탐지기 결과(위에서 저작권 status=ok 와 맞춰 봄) — 판정 단계와 별개로 끝난 것이 확인된 항목이라 그대로
@@ -753,7 +761,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         "reference_c": {"name": "참고 기록", "items": ["C01", "C02"]},
         "items": items, "hits": hits, "copyright": copyright_,
         # 검사하지 못한 항목이 없는데 있다고 안내하지 않는다(N-2)
-        "error": (dict(error_obj(primary), message=GRADES_KEPT_MSG) if (budget_only or held_only) and not reasons
+        "error": (dict(error_obj(primary), message=GRADES_KEPT_MSG) if (side_only or held_only) and not reasons
                   else error_obj(primary) if primary else None),
         "error_details": [{"code": c, "items": reasons[c]} for c in order if c in reasons and c != primary],
     }
