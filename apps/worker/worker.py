@@ -490,14 +490,19 @@ RISKY_LEVELS = ("CARE", "ALERT", "DANGER", "CRITICAL")
 
 def has_valid_judgment(report: dict) -> bool:
     """A·B 축에 유효한 판정이 하나라도 있나 — 검사 완료 + 등급('위험 없음'도 유효), 또는 일부 구간을 못 봤어도(UNCERTAIN) 확정 히트로 나온 CARE 이상 등급.
-    C 축 기록과 저작권 결과(B03 = copyright_detector)는 필수 판정이 아니므로 세지 않는다. 항목 정보가 없으면 False(추정하지 않는다)."""
+    C 축 기록과 저작권 결과(B03 = copyright_detector)는 필수 판정이 아니므로 세지 않는다. 항목 정보가 없으면 False(추정하지 않는다).
+    PM 64차: 장르 분류만 실패하면 항목은 판정 불가(UNCERTAIN)로 적히지만 기본 라벨 검사는 끝났다 — 엔진이 genre_status.judged_items 에 적은 항목은 유효하다."""
     if (report.get("meta") or {}).get("natam_evaluation_status") not in ("ok", "partial"):
         return False
     scoring = report.get("risk_scoring")
     items = scoring.get("items") if isinstance(scoring, dict) else None
+    genre = scoring.get("genre_status") if isinstance(scoring, dict) else None
+    done = genre.get("judged_items") if isinstance(genre, dict) else None
+    done = [c for c in done if isinstance(c, str)] if isinstance(done, list) else []
     return isinstance(items, dict) and any(
         code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status_reason") != "copyright_detector"
-        and v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
+        and (v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
+             or code in done and v.get("status") == "UNCERTAIN" and not v.get("hold_count"))
         for code, v in items.items())
 
 
