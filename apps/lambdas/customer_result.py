@@ -26,8 +26,13 @@ MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 �
 # 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
 # E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
 # v2.4.2 = ai main 8798c8a(PR #37 병합, PM 8차 — 7차 잠정 기준 49b56a9 와 트리 동일). 합성 입력으로만 검증 — 실제 엔진 출력 검증은 미완료
-SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2))
+# v2.4.10 = ai PR #40 head 7140f9e(미병합·HOLD, 엔진 쪽 결과 형식 미확정) 기준 후보 — 합성 입력으로만 검증(DEF-BE-CONV-V248)
+SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2), (2, 4, 10))
 VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
+# v2.4.3 이후: 화면 호출이 소리도 듣는다. 히트의 location 은 그대로 "frame" 이고 실제로 본 곳은 evidence_media 에 있다
+# → 고객 occurrences.location: 화면·화면 표기·외부 자료 = "frame", 소리 = "audio", 값이 없거나 모르는 값 = "unspecified"(추정하지 않는다)
+EVIDENCE_WHERE = {"frames": "frame", "on_screen_text": "frame", "external_material": "frame", "audio": "audio"}
+DESCRIBED = ("frame", "audio", "unspecified")   # 인용이 고객의 말이 아니라 모델이 쓴 묘사인 위치
 VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)
 VISUAL_FAILED = ("no_frames", "failed", "budget_exceeded")   # 화면 라벨을 보지 못한 상태 — 영향 항목에 visual_unchecked 가 붙는다
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -71,6 +76,8 @@ COPYRIGHT_SUGGESTION = ("mute_or_replace", ("해당 음원·영상을 삭제하�
 # E-5(PM 6차): 화면 히트(location frame)의 제안 — "발언"을 쓰지 않는다. 문구는 PM 12차 승인. 동작(action) 값은 같다
 _DEFAULT_FRAME_SUGGESTION = ("rephrase", ("해당 장면을 삭제하거나 가림·편집 처리하세요", "해당 장면의 편집을 권장합니다",
                                           "장면이 오해를 부르지 않는지 검토하세요"))
+# 소리 근거·근거 위치 불명: "장면"·"발언"을 단정하지 않는다. 문구 후보 — PM 승인 전(DEF-BE-CONV-V248)
+_UNSEEN_SUGGESTION = ("rephrase", ("해당 구간을 삭제하거나 편집하세요", "해당 구간의 편집을 권장합니다", "해당 구간이 오해를 부르지 않는지 검토하세요"))
 FRAME_SUGGESTION = {
     "B02": ("remove", ("해당 장면 구간 삭제를 강력히 권고합니다", "삭제 또는 재편집을 권장합니다", "맥락 설명 추가를 검토하세요")),
     "B05": SUGGESTION["B05"],
@@ -376,9 +383,16 @@ def screen_quote(text, first, last) -> tuple:
     return (rest, False) if ok else (text, True)
 
 
-def _hits(job_id, scoring, frames=False) -> list:
+def _where(h, split) -> str | None:
+    loc, media = h.get("location"), h.get("evidence_media")
+    if loc != "frame" or not split:
+        return loc
+    return EVIDENCE_WHERE.get(media, "unspecified") if isinstance(media, str) else "unspecified"
+
+
+def _hits(job_id, scoring, frames=False, split=False) -> list:
     """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트.
-    frames = 화면 히트(location frame)를 받는 판(E-2)."""
+    frames = 화면 히트(location frame)를 받는 판(E-2). split = 화면 히트의 근거 위치를 evidence_media 로 가르는 판(v2.4.3 이후)."""
     by_label = {}
     for h in scoring.get("hits") or []:
         if not isinstance(h, dict) or h.get("status") != "hit" or h.get("counted") is not True or h.get("level") not in RISKY:
@@ -410,9 +424,10 @@ def _hits(job_id, scoring, frames=False) -> list:
         # 인물 추정(identity_guess)은 엔진이 이름을 지우고 사람 확인으로 돌린다 — 표식만 있어도 사람 확인
         review = any(h.get("manual_review") is True or (isinstance(h.get("flags"), list) and "identity_guess" in h["flags"])
                      for h in hs)
-        frame = any(h.get("location") == "frame" for h in hs)
-        occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": h.get("location")} for h in hs),
+        occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": _where(h, split)} for h in hs),
                      key=lambda o: (o["start_sec"] is None, o["start_sec"] or 0))
+        where = {o["location"] for o in occ}
+        frame = "frame" in where
         item = best["item"]
         out.append({
             "hit_id": f"{job_id}-{label}", "label_code": label, "label_name": best["label_name"],
@@ -421,10 +436,15 @@ def _hits(job_id, scoring, frames=False) -> list:
             "hit_level": best["level"], "occurrences": occ,
             "evidence": {"quote": best["evidence"], "reason": best["reason"]},
             "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
+                           else _suggest(_UNSEEN_SUGGESTION, best["level"], None, review) if where & set(DESCRIBED)
                            else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
             "needs_review": review,
         })
     return out
+
+
+def _vnum(version) -> tuple:
+    return tuple(int(x) for x in VERSION_RE.match(version).groups())   # _check_version 을 지난 값만 온다
 
 
 def _visual(scoring, version) -> tuple:
@@ -433,7 +453,7 @@ def _visual(scoring, version) -> tuple:
     항목 코드가 계약 15개 밖이면 어느 항목인지 모른다 → 영향 범위 모름(E-4 보수 판정)."""
     visual = scoring.get("visual")
     status = visual.get("status") if isinstance(visual, dict) else None
-    if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
+    if visual is not None and (_vnum(version) < VISUAL_VERSION or status not in VISUAL_STATUS):
         raise ConversionError("visual 형식")
     expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames"}.get(status)
     items = set()
@@ -541,7 +561,7 @@ def _public(out: dict) -> dict:
 
     hits = []
     for n, h in enumerate(out["hits"], 1):
-        frame = any(o["location"] == "frame" for o in h["occurrences"])   # 화면 히트의 인용은 모델이 쓴 장면 설명이다
+        frame = any(o["location"] in DESCRIBED for o in h["occurrences"])   # 화면·소리 히트의 인용은 모델이 쓴 묘사다
         quote, reason = h["evidence"]["quote"], h["evidence"]["reason"]
         hits.append({
             "hit_id": f"hit-{n}", "item_id": ITEM_ID[h["item_code"]], "axis": h["axis"], "hit_level": h["hit_level"],
@@ -597,7 +617,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     _, vis_items, visual_unscoped = _visual(scoring, version)
-    hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
+    hits = _hits(job["id"], scoring, _vnum(version) >= VISUAL_VERSION, _vnum(version) > VISUAL_VERSION)
 
     items = []
     for code, (axis, name) in ITEMS.items():
