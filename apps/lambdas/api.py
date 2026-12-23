@@ -19,7 +19,8 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
   GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
                             예전 작업은 ai-output/{id}/ 또는 null). 같은 폴더의 _internal/ 은 내부용이라 주지 않는다
-  모든 고객 경로: 로그인 + app_metadata.lavcca_beta=true(아니면 403 BETA_NOT_ALLOWED). GET /jobs 목록은 없다.
+  GET  /me                  베타 권한과 오늘 사용량(PM 58차 마이페이지). 베타 승인 전 사용자도 200(beta_allowed false, usage null)
+  그 밖의 모든 고객 경로: 로그인 + app_metadata.lavcca_beta=true(아니면 403 BETA_NOT_ALLOWED).
 
 상태 조회는 GET /jobs/{id}. Supabase 직접 조회는 0017 적용 뒤 고객 허용 열만(RLS: 자기 것만).
 
@@ -305,6 +306,28 @@ def create_job(user, body, idem_key=None):
     if created is not True:
         raise SupabaseError("lavcca_create_job: 예상 밖 응답")
     return _upload_created(job_id, key, name)
+
+
+def me(user):
+    """PM 58차 마이페이지: 서버가 아는 베타 권한과 오늘 사용량. 읽기만 한다. 이메일 등 계정 정보는 로그인 토큰에 있어 다시 내지 않는다.
+    세는 기준은 작업 생성(0005·0019 함수)과 같아야 한다 — KST 오늘 만든 작업 전부(미제출·취소 포함), 면제 스위치가 켜져 있으면
+    서버 귀책 실패를 정해진 수까지 뺀다. 표시용이라 잠금은 없다(최종 판정은 POST /jobs 의 429)."""
+    if (user.get("app_metadata") or {}).get("lavcca_beta") is not True:
+        return _resp(200, {"beta_allowed": False, "usage": None})
+    limit = int(_env("DAILY_JOB_LIMIT", "5"))
+    day = datetime.now(timezone(timedelta(hours=9))).replace(hour=0, minute=0, second=0, microsecond=0)   # KST 자정
+    rows = supabase().select("jobs", {"user_id": f"eq.{user['id']}", "select": "id,status,error", "limit": "200",
+                                      "created_at": f"gte.{day.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"})
+    exempt_max = customer_result.fault_exempt_max()
+    exempt = sum(j["status"] == "retry_later" or (j["status"] == "failed" and (j.get("error") or "").startswith(customer_result.SYSTEM_FAULT_PREFIXES))
+                 for j in rows) if exempt_max else 0
+    if exempt_max and len(rows) - min(exempt, exempt_max) >= limit:   # 생성과 같은 순서: 한도에 걸릴 때만 변환 불가 작업을 찾는다(S3 읽기)
+        lost = set(_unconvertible_recent(user["id"]))
+        exempt += sum(j["status"] in ("ok", "partial") and j["id"] in lost for j in rows)
+    used = len(rows) - min(exempt, exempt_max)
+    return _resp(200, {"beta_allowed": True, "usage": {
+        "daily_limit": limit, "used_today": used, "remaining": max(0, limit - used),
+        "resets_at": (day + timedelta(days=1)).isoformat()}})
 
 
 def _keyed_result(res):
@@ -840,6 +863,8 @@ def _route(event):
         return _err(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
     # 초대·베타 승인 사용자만(P0-02). app_metadata 는 service_role 만 쓰는 칸 — 사용자가 고치는 user_metadata 는 보지 않는다.
     # /auth/v1/user 가 요청마다 DB 의 현재 값을 주므로 회수는 다음 호출부터 바로 적용된다. 문구는 PD-04 승인 대상
+    if method == "GET" and path == "/me":   # 베타 승인 전 사용자도 자기 상태는 본다(PM 58차) — 다른 경로는 아래에서 403
+        return me(user)
     if (user.get("app_metadata") or {}).get("lavcca_beta") is not True:
         return _err(403, "BETA_NOT_ALLOWED", "베타 이용 승인이 필요합니다.")
 
