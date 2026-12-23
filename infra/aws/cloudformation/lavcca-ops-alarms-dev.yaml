@@ -8,6 +8,7 @@ Description: >-
 # LLM 결과 불명확 알람 2개(R-4e 1단계, 2026-12-18: Proxy UPSTREAM_ERROR · signer SIGNER_UPSTREAM)가 12·13번째.
 # DB 연결 실패 알람(DEF-PROXY-DB-NOALARM, 2026-12-23)이 14번째: 월 최대 $0.40 추가(위 합계에 넣지 않음).
 # 비정상 종료·정산 이상·정산 Lambda 오류 알람 3개 + 지표 2개(PM 69차): 월 최대 $0.90 추가(위 합계에 넣지 않음).
+# 정리 Lambda 멈춤 알람 2개(PM 70차)·원장 불일치·원장 점검 실패 알람 2개 + 지표 2개(PM 71차, 0025 적용 뒤에만 움직임): 월 최대 $1.00 추가.
 # 증분: 알람 2 x $0.10 = $0.20 + 지표 2개(무료 범위 안이면 $0, 넘으면 $0.60) → 월 $0.20~$0.80.
 # 로그 문구는 코드에 맞춘다(바꾸면 같이 고칠 것):
 #   apps/lambdas/dispatcher.py  "retry_later: {job}" / "미룸({n}회): {job}"
@@ -246,6 +247,30 @@ Resources:
       LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
       FilterPattern: '"budget sweep" -"fullcharged\": 0,"'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
+  LedgerCheckDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-reconciler
+      FilterPattern: '"원장 불일치:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LedgerMismatch, MetricValue: "1" }]
+  LedgerCheckSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
+      FilterPattern: '"원장 불일치:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LedgerMismatch, MetricValue: "1" }]
+  LedgerCheckFailedDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-reconciler
+      FilterPattern: '"원장 점검 못 함:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LedgerCheckFailed, MetricValue: "1" }]
+  LedgerCheckFailedSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
+      FilterPattern: '"원장 점검 못 함:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LedgerCheckFailed, MetricValue: "1" }]
 
   # ── 알람 10개 ──
   DevDlqAlarm:
@@ -487,6 +512,64 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  LedgerMismatchAlarm:   # SettleFault 와 나눈다: 하루 동안 남는 불일치가 그사이 새로 난 정산 사고를 가리지 않게
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-ledger-mismatch
+      AlarmDescription: 원장 점검(0025)이 불일치를 찾음(오래 열린 예약, 정산 없는 해제, 해제 없는 정산, 허용 범위를 넘은 정산). 원장 행을 고치지 말고 OPS-CHECK SQL 4~8번부터 본다.
+      Namespace: Lavcca/Ops
+      MetricName: LedgerMismatch
+      Statistic: Sum
+      Period: 1800   # 점검은 10분마다 돈다. 300초면 같은 불일치가 이어지는 동안 알람이 꺼졌다 켜지며 메일이 되풀이된다
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  LedgerCheckFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-ledger-check-failed
+      AlarmDescription: 원장 점검(0025)이 한 시간에 3번 이상 실패 — 그동안 원장 불일치를 알 수 없다. 정리 Lambda 로그의 "원장 점검 못 함" 줄 확인.
+      Namespace: Lavcca/Ops
+      MetricName: LedgerCheckFailed
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  ReconcilerSilentDevAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-dev-reconciler-silent
+      AlarmDescription: 정리 Lambda(10분 주기)가 30분 동안 한 번도 실행되지 않음 — 정체 작업과 정산 누락이 정리되지 않는다. EventBridge 규칙 확인.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions: [{ Name: FunctionName, Value: lavcca-dev-reconciler }]
+      Statistic: Sum
+      Period: 1800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref OpsTopic]
+  ReconcilerSilentSandboxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-sandbox-reconciler-silent
+      AlarmDescription: 정리 Lambda(10분 주기)가 30분 동안 한 번도 실행되지 않음 — 정체 작업과 정산 누락이 정리되지 않는다. EventBridge 규칙 확인.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions: [{ Name: FunctionName, Value: lavcca-sandbox-reconciler }]
+      Statistic: Sum
+      Period: 1800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
       AlarmActions: [!Ref OpsTopic]
   SettleLambdaErrorsAlarm:
     Type: AWS::CloudWatch::Alarm

@@ -156,6 +156,7 @@ declare
     'lavcca_budget_status(text)',
     'lavcca_budget_submit(text, text, uuid, bigint)',
     'lavcca_budget_sweep()',
+    'lavcca_ledger_check()',                                   -- 0025
     'lavcca_create_internal_job(text, text, text, text, boolean)',
     'lavcca_create_job(text, uuid, text, text, boolean, integer)',
     'lavcca_create_job_keyed(text, uuid, text, text, boolean, integer, text, text, integer, text[], text[])',
