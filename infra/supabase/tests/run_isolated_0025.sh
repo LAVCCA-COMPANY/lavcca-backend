@@ -43,14 +43,32 @@ q "update public.jobs set status = 'running' where id = 'l25_open'" >/dev/null
 check "실행 중이면 세지 않음" same "$(chk)" "0 1 0 0"
 mk l25_over "$(at 5)" bind; step l25_over; end l25_over ok
 svc "select public.lavcca_budget_settle('l25_over', '$(at 5)', 600, 0.1, null)" >/dev/null
+force "update public.cost_ledger s set amount_usd = 1.1 * (select r.amount_usd from public.cost_ledger r where r.job_id = s.job_id and r.kind = 'reserve') where job_id = 'l25_over' and kind = 'settle'"
+check "정산이 예약의 1.1배(허용 범위 1.2배 안) → 0" same "$(chk)" "0 1 0 0"
 force "update public.cost_ledger set amount_usd = 99 where job_id = 'l25_over' and kind = 'settle'"
-check "정산이 예약보다 큼 → over 1" same "$(chk)" "0 1 0 1"
+check "정산이 허용 범위를 넘음 → over 1" same "$(chk)" "0 1 0 1"
 force "delete from public.cost_ledger where job_id = 'l25_over' and kind = 'release'"
 check "정산만 있고 해제 없음 → settled_not_released 1" same "$(chk)" "0 1 1 1"
+force "delete from public.cost_ledger where job_id = 'l25_over'"   # 일부러 망가뜨린 행은 여기까지
 force "update public.cost_ledger set created_at = created_at - interval '25 hours' where job_id like 'l25_%'"
-check "24시간이 지나면 알람을 붙잡지 않음 → 0" same "$(chk)" "0 0 0 0"
+check "닫힌 것은 24시간이 지나면 알람을 붙잡지 않고, 열린 예약은 실행 중이어도 하루가 넘으면 셈 → open 1" same "$(chk)" "1 0 0 0"
+q "update public.jobs set status = 'failed', finished_at = now() - interval '90 days' where id = 'l25_open'" >/dev/null
+force "update public.cost_ledger set created_at = created_at - interval '90 days' where job_id = 'l25_open'"
+check "석 달 묵은 미정산 예약도 빠지지 않음 → open 1" same "$(chk)" "1 0 0 0"
+svc "select public.lavcca_budget_sweep()" >/dev/null
+check "정리가 닫으면 사라짐 → 0" same "$(chk)" "0 0 0 0"
 L0="$(q "select md5(string_agg(l::text, ',' order by id)) from public.cost_ledger l")"; chk >/dev/null
 check "점검은 원장을 바꾸지 않음" same "$(q "select md5(string_agg(l::text, ',' order by id)) from public.cost_ledger l")" "$L0"
+# 장기 운영: 끝난 작업 20만 건(원장 80만 행) + 열린 예약 1건. Lambda 는 DB 응답을 10초 기다린다
+force "insert into public.jobs (id, owner_principal, input_key, input_name, status, created_at, finished_at) select 'big_' || g, 'minkyu', 'x', 'x', 'ok', now() - g * interval '1 minute', now() - g * interval '1 minute' from generate_series(1, 200000) g" &&
+force "insert into public.cost_ledger (month, pool, bucket, principal_id, job_id, seq, attempt_id, kind, amount_usd, basis, created_at)
+  select date_trunc('month', now() - g * interval '1 minute')::date, 'internal', 'pm', 'minkyu', 'big_' || g, 1, case when k = 'bind' then gen_random_uuid()::text end, k,
+         case k when 'reserve' then 1 when 'settle' then 0.5 else 0 end, case k when 'reserve' then 'estimate_reserve' when 'settle' then 'settle_measured' else k end, now() - g * interval '1 minute'
+  from generate_series(1, 200000) g, unnest(array['reserve', 'bind', 'settle', 'release']) k where not (g = 150000 and k in ('settle', 'release'))"
+same "$(q "select count(*) from public.cost_ledger where job_id like 'big_%'")" 799998 || { echo "FAIL 대량 자료 준비"; fail=$((fail + 1)); }
+sql supabase_admin -c "vacuum analyze public.cost_ledger" -c "analyze public.jobs" >/dev/null
+check "80만 행에서도 5초 안에 묵은 예약 1건을 찾음" same "$(sql postgres -c "set statement_timeout = '5s'" -c "set role service_role" -c "select r->>'open_too_long' from public.lavcca_ledger_check() r")" 1
+echo "  80만 행 실행 시간: $(q "explain (analyze, timing off) select public.lavcca_ledger_check()" | grep 'Execution Time')"
 check "거부: 고객 실행" expect_fail sql postgres -c "set role authenticated" -c "select public.lavcca_ledger_check()"
 check "거부: anon 실행" expect_fail sql postgres -c "set role anon" -c "select public.lavcca_ledger_check()"
 check "되돌리기" sql postgres < "$SB/rollback/0025_ledger_check_down.sql"

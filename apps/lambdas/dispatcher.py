@@ -652,12 +652,14 @@ def reconcile(event=None, context=None):
         print(f"budget sweep: {json.dumps(supabase().rpc('lavcca_budget_sweep', {}), ensure_ascii=False)}")
     except Exception as e:
         print(f"budget sweep 실패: {type(e).__name__}")
-    try:   # 0025: 로그에 남지 않는 원장 불일치(PM 70차 5절). 문구는 알람 필터(LedgerCheck*)와 같아야 한다. 0025 적용 전에는 함수가 없어 "못 함"만 남는다
+        return out   # 정리 실패는 위 줄로 이미 알린다 — 같은 원인(DB 장애, 닫지 못한 예약)을 아래 점검이 또 알리지 않게
+    try:   # 0025: 로그에 남지 않는 원장 불일치(PM 70차 5절). 문구는 알람 필터(LedgerCheck*·LedgerCheckFailed*)와 같아야 한다
         r = supabase().rpc("lavcca_ledger_check", {})
         if any(r.values()):
             print(f"원장 불일치: {json.dumps(r)}")
     except Exception as e:
-        print(f"원장 점검 못 함: {type(e).__name__}")
+        # 함수가 없음(404) = 0025 적용 전이거나 되돌린 뒤 — 고장이 아니라 알람을 울리지 않는 문구로 남긴다
+        print("원장 점검 안 함: 0025 미적용" if getattr(e, "status", 0) == 404 else f"원장 점검 못 함: {type(e).__name__}")
     return out
 
 

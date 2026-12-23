@@ -61,11 +61,11 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 20 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
-                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault"}
+    assert len(alarms) == 22 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault", "LedgerMismatch", "LedgerCheckFailed"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 20 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 22 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -77,8 +77,8 @@ def test_existing_eleven_alarms_preserved():
     assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable",
                                                       "lavcca-dev-public-llm-proxy-errors-or-throttles",
                                                       "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors",
-                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent"}
-    assert len(names) == len(set(names)) == 20
+                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent", "lavcca-ledger-mismatch", "lavcca-ledger-check-failed"}
+    assert len(names) == len(set(names)) == 22
 
 
 def test_public_proxy_alarms_off_by_default_and_match_sandbox():
@@ -100,6 +100,11 @@ def test_public_proxy_alarms_off_by_default_and_match_sandbox():
         assert new[pub] == {**on[sb]["Properties"], "LogGroupName": group}
     worker = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
     assert "LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy" in worker and "FunctionName: lavcca-dev-public-llm-proxy" in worker
+
+
+def test_a_lasting_mismatch_sends_one_notice_not_one_every_run():
+    """점검은 10분마다 돈다: 알람 기간이 그보다 길어야 불일치가 이어지는 동안 켜진 채로 있다."""
+    assert int(re.search(r"  LedgerMismatchAlarm:.*?Period: (\d+)", T, re.S)[1]) >= 2 * 600
 
 
 def _terms_hit(resource: str, line: str) -> bool:
@@ -155,13 +160,20 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
         lines = capsys.readouterr().out.splitlines()
         assert (n("SweepFaultDev", lines), n("ReconcileFailedDev", lines)) == (want, 0), lines
     db.sweep = {"released": 0, "fullcharged": 0, "program_hold_set": False}
-    for ledger, want in ((db.ledger, 0), ({"open_too_long": 0, "ran_not_settled": 2}, 1), (OSError("0025 적용 전"), 0), (None, 0)):
+    missing = OSError("rpc lavcca_ledger_check: HTTP 404")
+    missing.status = 404   # 0025 적용 전 — 고장이 아니다
+    for ledger, want, broken in ((db.ledger, 0, 0), ({"open_too_long": 0, "ran_not_settled": 2}, 1, 0), (missing, 0, 0),
+                                 (OSError("장애"), 0, 1), (None, 0, 1)):
         db.ledger = ledger
         out = dispatcher.reconcile()                  # 점검이 실패해도 정리 결과는 그대로
         lines = capsys.readouterr().out.splitlines()
-        assert (n("LedgerCheckDev", lines), n("SweepFaultDev", lines), out["failed"]) == (want, 0, []), lines
+        assert (n("LedgerCheckDev", lines), n("LedgerCheckFailedDev", lines), n("SweepFaultDev", lines), out["failed"]) == (want, broken, 0, []), lines
+    db.sweep = OSError("장애")                        # 정리가 실패한 회차: 알림은 정리 실패 한 줄뿐
+    dispatcher.reconcile()
+    lines = capsys.readouterr().out.splitlines()
+    assert (n("SweepFaultDev", lines), n("LedgerCheckDev", lines), n("LedgerCheckFailedDev", lines)) == (1, 0, 0), lines
     assert _terms_hit("ReconcileFailedDev", 'reconcile: {"requeued": 0, "failed": 2, "stopped": 0, "retried": 0}')
     assert 'f"제한 시간 {self.timeout_sec}초 초과"' in WORKER and 'print(f"⛔ {e.reason} → {e.status}")' in WORKER
-    for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault", "LedgerCheck"):   # 두 lane 이 같은 문구를 본다
+    for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault", "LedgerCheck", "LedgerCheckFailed"):   # 두 lane 이 같은 문구를 본다
         a, b = (re.search(rf"  {res}{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
         assert a == b
