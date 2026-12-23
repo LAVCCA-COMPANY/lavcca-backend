@@ -158,7 +158,7 @@ aws cloudformation describe-change-set --stack-name lavcca-worker-dev --change-s
 # 그 외 변경(특히 GitHubEcrPushRole·WorkerExecutionRole)이 보이면 실행하지 말고 delete-change-set
 ```
 `--parameters` 에 빠진 파라미터는 기존 값이 아니라 **템플릿 기본값**으로 돌아간다(예: `GitHubBranch` 기본값 `main` →
-푸시 역할 신뢰 정책이 바뀌어 다음 이미지 푸시가 거부됨). 그래서 `ImageTag` 외 14개 파라미터를 전부 `UsePreviousValue=true` 로 넘긴다. `PricePer1k*` 를 빠뜨리면 단가가 엔진 기본값(2026년)으로 돌아간다.
+푸시 역할 신뢰 정책이 바뀌어 다음 이미지 푸시가 거부됨). 그래서 `ImageTag` 외 14개 파라미터를 전부 `UsePreviousValue=true` 로 넘긴다. `PricePer1k*` 를 빠뜨리면 단가가 엔진 기본값(2026년)으로 돌아간다. 2027-01-01 단가 변경은 `docs/PRICE_CHANGE_20270101.md`.
 템플릿에 파라미터를 추가하면 이 목록에도 추가한다.
 
 ### 6. 실행 (영상 1개)
