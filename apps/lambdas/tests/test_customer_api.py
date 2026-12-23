@@ -1,8 +1,9 @@
 """
-P0-03 고객 API: GET /jobs/{id}(작업 객체 r3.4 §2-1)·GET /jobs/{id}/result(lavcca.result/v1). 가짜 S3·Supabase.
+P0-03 고객 API: GET /jobs/{id}(작업 객체 r3.4 §2-1)·GET /jobs/{id}/result(lavcca.result/v2). 가짜 S3·Supabase.
 """
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def test_job_object_shape_and_display_status(status, display):
     assert code == 200 and set(body) == JOB_KEYS
     # M2(PM 2026-12-21 4차): 다시 돌지 않는 retry_later 고객 작업은 최종 실패로 보인다
     assert (body["status"], body["display_status"], body["source_id"]) == ("failed" if status == "retry_later" else status, display, None)
-    assert body["risk_model"] == ("risk-labels/v2.3.9" if status in ("ok", "partial") else None)
+    assert body["risk_model"] is None   # ai#49: 엔진·라벨 버전은 고객에게 내보내지 않는다(키는 웹 검증 때문에 남긴다)
     if status == "canceled":
         code, body = _call(status, error=None)
     if status in ("partial", "failed", "retry_later"):   # §2-1: 이 상태들에서 error non-null
@@ -143,7 +144,8 @@ def test_canceled_job_has_no_result_and_is_not_waiting(route):
 
 def test_result_ok_and_partial():
     code, body = _call("ok", route="/result")
-    assert code == 200 and body["schema"] == "lavcca.result/v1" and body["status"] == "ok" and len(body["items"]) == 15
+    assert code == 200 and body["schema"] == "lavcca.result/v2" and body["status"] == "ok" and len(body["items"]) == 15
+    assert "engine" not in body and not re.search(r"risk-labels|label_code|hit_score|[A-CG][0-9]{2}L[0-9]{2}", json.dumps(body, ensure_ascii=False))
     code, body = _call("partial", "partial_b_failed", route="/result")
     assert code == 200 and body["status"] == "partial" and body["axes"]["B"]["level"] is None
 
@@ -229,7 +231,7 @@ def test_job_object_reads_only_customer_columns():
                                                        "submitted_at", "started_at", "finished_at", "error", "report_prefix"}
     assert api.CUSTOMER_FILES == () and "_internal/report.json" in api.INTERNAL_FILES
     assert set(api.DISPLAY_STATUS) == {"uploading", "queued", "running", "ok", "partial", "failed", "retry_later", "canceled"}
-    assert cr.SCHEMA == "lavcca.result/v1"
+    assert cr.SCHEMA == "lavcca.result/v2"
 
 
 @pytest.mark.parametrize("status, msg", [("running", "아직 결과가 준비되지 않았습니다."), ("failed", "결과 파일이 없습니다."),

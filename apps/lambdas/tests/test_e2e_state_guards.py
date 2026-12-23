@@ -147,7 +147,7 @@ def routes(**over):
         SUBMIT: [(202, {"job_id": "j1", "status": "queued"}), (409, {"error": "again", "code": "ALREADY_SUBMITTED"})],
         POLL: [(200, [{"status": "queued"}]), (200, [{"status": "running"}]), (200, [{"status": "ok"}])],
         FILES: [(200, {"files": []})],
-        RESULT: [(200, {"schema": "lavcca.result/v1", "status": "ok"})],
+        RESULT: [(200, {"schema": "lavcca.result/v2", "status": "ok"})],
     }
     base.update(over)
     return base
@@ -354,11 +354,11 @@ def test_poll_reads_only_granted_columns_and_result_is_checked(tmp_path):
     code, out = _run(tmp_path, stub)
     polls = [u for u in stub.urls if "/rest/v1/jobs" in u]
     _check(code == 0 and polls and all(u.endswith("select=status") for u in polls), f"poll query: {polls[:1]}")
-    _expect_line(out, "PASS  result lavcca.result/v1")
+    _expect_line(out, "PASS  result lavcca.result/v2")
     stub = StubHttp(routes() | {RESULT: [(500, {"code": "INTERNAL"})]})
     code, out = _run(tmp_path, stub)
     _check(code == 1, "unbuildable result must exit 1")
-    _expect_line(out, "FAIL  result lavcca.result/v1  HTTP 500 ")
+    _expect_line(out, "FAIL  result lavcca.result/v2  HTTP 500 ")
 
 
 # ---------- main(): 입력 검증과 stdout/stderr 비노출 ----------
