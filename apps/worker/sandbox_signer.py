@@ -7,6 +7,8 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
   · 받은 키 헤더(x-goog-api-key·apikey·authorization 등)는 버린다 — sandbox 의 키는 더미 값이다.
   · 요청마다 x-lavcca-call-id(uuid4)와 x-lavcca-job-token(dispatcher 가 이 컨테이너 환경변수로만 넣음)을 붙인다.
   · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
+    예외: Lambda 자리 부족으로 거절되면(proxy_full — Proxy 코드가 돌지 않아 과금·기록이 없다) 부른 쪽이 기다리는 동안 자리를 다시 묻는다(PM 70차 4절).
+    엔진의 재시도는 20초 남짓이라, 작업이 둘 이상이면 화면은 미검사, 필수 판정은 실패가 됐다.
   · 엔진이 붙인 x-lavcca-request-id(논리 호출, 재시도 내내 같음)·x-lavcca-request-attempt(1~16)는 그대로 넘긴다(Proxy 는 로그만, R-4e 1단계).
   · Proxy 에 못 닿거나 응답을 못 받으면 502 + ErrorInfo(domain=lavcca-proxy, reason=SIGNER_UPSTREAM) = "과금 모름"
     (요청이 이미 Proxy·Gemini 에 닿았을 수 있다). 엔진은 이 표시로 대체 모델 전환을 하지 않는다.
@@ -15,12 +17,16 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 """
 import contextlib
 import http.server
+import itertools
+import json
 import os
+import random
 import re
 import signal
 import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,6 +40,7 @@ ALLOWED = (("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:genera
            ("POST", re.compile(r"^/rest/v1/job_steps\Z"), False))
 # Vision 은 한 번에 2개만 넘긴다: 공용 Proxy 동시 실행 6 = LLM 4 + 2. 넘치면 Lambda 가 429 로 막아 그 화면이 미검사가 된다
 VISION_SLOTS = threading.BoundedSemaphore(2)
+VISION_TIMEOUT_SEC = 60   # Proxy 는 DB 확인 20초 + 공급자 12초 + DB 기록 20초 안에 답한다. 답을 잃은 요청이 자리 2개 중 하나를 900초 잡지 않게 한다
 PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls",   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
             "x-lavcca-request-id", "x-lavcca-request-attempt")                    # R-4e 1단계: 논리 호출·시도 번호(Proxy 가 형식 검사 뒤 로그만)
 PASS_RESP = ("content-type", "content-range")
@@ -68,6 +75,15 @@ def forward(method: str, path_qs: str, headers: dict, body: bytes, *, url: str, 
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items() if k.lower() in PASS_RESP}, e.read() or b""
 
 
+def proxy_full(code: int, data: bytes) -> bool:
+    """AWS 가 Proxy 를 실행하지 않고 거절했는가(동시 실행 자리 부족). Proxy 와 공급자의 오류 본문에는 늘 error 가 있어 이 모양과 겹치지 않는다."""
+    try:
+        d = json.loads(data) if code == 429 else None
+    except ValueError:
+        return False
+    return isinstance(d, dict) and "error" not in d and str(d.get("Reason") or "").endswith("LimitExceeded")
+
+
 def caller_gone(conn) -> bool:
     """본문을 다 읽은 뒤 상대가 연결을 닫았는지."""
     try:
@@ -76,6 +92,41 @@ def caller_gone(conn) -> bool:
         return False
     except OSError:
         return True
+
+
+VISION_YIELD_SEC = 120   # Vision 은 자기보다 이만큼 늦게 온 필수 판정까지만 먼저 보낸다 — 끝없이 양보하면 엔진 제한(900초)을 넘겨 화면이 미검사가 된다(PM 72차)
+
+
+class Line:
+    """자리가 없어 거절된 요청의 줄(작업마다 하나). 저마다 다시 물으면 방금 끝난 요청의 다음 것이 빈자리를 먼저 채워, 필수 판정 하나가
+    수십 분 기다릴 수 있다(PM 71차 7절 모의). 맨 앞 하나만 묻는다: 필수 판정·상태 기록이 Vision 보다 먼저(VISION_YIELD_SEC 까지만), 같은 종류는 온 순서대로.
+    shortcut: 다른 작업의 줄은 모른다(묻는 간격이 같아 고르게 얻는다), 작업별 몫을 정하려면 DB 나 대기열이 필요하다"""
+
+    def __init__(self):
+        self.lock, self.waiting, self.next_ask = threading.Lock(), set(), 0.0
+
+    def my_turn(self, me) -> bool:
+        with self.lock:
+            now = time.monotonic()
+            if now < self.next_ask or any(w < me for w in self.waiting):
+                self.waiting.add(me)
+                return False
+            if self.waiting:   # 거절은 바로 온다 — 0.3초 안에 안 오면 들어간 것으로 보고 다음 요청이 묻는다
+                self.waiting.discard(me)
+                self.next_ask = now + 0.3
+            return True
+
+    def refused(self, me):
+        with self.lock:
+            self.waiting.add(me)
+            self.next_ask = time.monotonic() + random.uniform(0.3, 1)   # 작업끼리 같은 때에 몰리지 않게 흩는다
+
+    def leave(self, me):
+        with self.lock:
+            self.waiting.discard(me)
+
+
+LINE, ARRIVAL = Line(), itertools.count()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -104,15 +155,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._reply(413, {"content-type": "application/json"}, b'{"error":{"code":413,"status":"INVALID_ARGUMENT"}}')
         body = self.rfile.read(n) if n else b""
         c = self.cfg
-        slot = VISION_SLOTS if path_qs.startswith("/v1/") else contextlib.nullcontext()
+        vision = path_qs.startswith("/v1/")
         try:
-            with slot:
-                if path_qs.startswith("/v1/") and caller_gone(self.connection):   # 엔진이 15초를 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다
-                    sys.stderr.write("signer vision dropped: caller gone\n")
-                    self.close_connection = True
-                    return
-                code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
-                                        creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
+            with VISION_SLOTS if vision else contextlib.nullcontext():
+                me = (time.monotonic() + (VISION_YIELD_SEC if vision else 0), next(ARRIVAL))
+                try:
+                    while True:
+                        if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
+                            sys.stderr.write("signer dropped: caller gone\n")
+                            self.close_connection = True
+                            return
+                        if not LINE.my_turn(me):
+                            time.sleep(0.1)
+                            continue
+                        code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
+                                                creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"], **({"timeout": VISION_TIMEOUT_SEC} if vision else {}))
+                        if not proxy_full(code, data):
+                            break
+                        LINE.refused(me)
+                finally:
+                    LINE.leave(me)
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
             kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1") else "db"

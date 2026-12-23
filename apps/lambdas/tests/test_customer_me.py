@@ -80,6 +80,14 @@ def test_server_fault_failures_are_exempt_only_when_the_switch_is_on(env, monkey
     assert _me(jobs)[1]["usage"]["used_today"] == 5
 
 
+def test_repeated_lost_responses_do_not_pass_the_daily_cap(env, monkeypatch):
+    """PM 72차: 응답 유실로 전체가 실패해도 면제는 하루 상한까지만. 실행 중 한도 도달은 면제하지 않는다."""
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
+    lost, limit = ("failed", "LLM_RESULT_UNKNOWN: LLM 결과 불명확(과금 여부 모름) — x"), ("failed", "LLM_BUDGET_EXCEEDED: x")
+    assert [_me(_jobs(*[lost] * n))[1]["usage"]["used_today"] for n in (1, 3, 4, 8)] == [0, 0, 1, 5]
+    assert _me(_jobs(*[limit] * 2))[1]["usage"]["used_today"] == 2
+
+
 def test_unconvertible_finished_jobs_are_looked_up_only_at_the_limit(env, monkeypatch):
     monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "2")
     seen = []

@@ -1111,9 +1111,9 @@ def test_pdf_not_reached_is_none(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("msg,cause,exempt", [
     ("503 UNAVAILABLE", None, True), ("429 RESOURCE_EXHAUSTED", None, True),
-    ("lavcca-proxy: UPSTREAM_ERROR", None, False), ("timed out", "ReadTimeout", False)])
+    ("lavcca-proxy: UPSTREAM_ERROR", None, True), ("timed out", "ReadTimeout", True), ("lavcca-proxy: LLM_BUDGET_EXCEEDED", None, False)])
 def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, monkeypatch, msg, cause, exempt):
-    """PM 62차: 전사가 일시 장애로 실패하면 다시 돌리지 않되, retry_later 이던 때의 한도 면제 자격은 잇는다. 응답을 잃은 것은 차감(PM 60차 A안)."""
+    """PM 62차: 전사가 일시 장애로 실패하면 다시 돌리지 않되, retry_later 이던 때의 한도 면제 자격은 잇는다. 응답을 잃은 것도 면제 후보(PM 72차), 한도 도달은 차감."""
     import ast
     src = (Path(__file__).parents[2] / "lambdas" / "customer_result.py").read_text(encoding="utf-8")
     kept = next(ast.literal_eval(n.value) for n in ast.parse(src).body
@@ -1125,7 +1125,7 @@ def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, m
         raise TransientAPIError(f"Gemini 전사 일시 장애: {msg}", 30.0) from lost
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
-    assert code != 75 and res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: ")
+    assert code != 75 and res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: " if exempt else "LLM_BUDGET_EXCEEDED: ")
     assert res["error"].startswith(kept) is exempt
 
 
@@ -1159,3 +1159,77 @@ def test_refusal_before_send_is_not_rerun_when_the_job_already_spent(tmp_path, m
     assert (res["status"], code) == (want, 75 if want == "retry_later" else 1)
     if want == "failed":
         assert res["error"].startswith("LLM_RESULT_UNKNOWN: 전 항목 미판정")   # 재투입 금지, 한도 면제 자격은 유지
+
+
+# ── PM 70차 3절: 저작권 검사가 늦어도 끝난 위험 분석은 남긴다 ─────────────────────────────
+def _copyright_run(tmp_path, monkeypatch, runner_cls, timeout="1000"):
+    import json
+    _fake_engine(monkeypatch, _report)
+    sys.modules["mvp_ver_1_9_3"].CopyrightRunner = runner_cls
+    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "GOOGLE_CREDENTIALS_JSON"):
+        monkeypatch.delenv(k, raising=False)
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    code = worker.main(["--job-id", "j1", "--input", str(video), "--output-dir", str(tmp_path / "out"), "--timeout-sec", timeout])
+    return code, json.loads((tmp_path / "out" / "job_result.json").read_text(encoding="utf-8"))
+
+
+def test_late_copyright_check_keeps_the_finished_risk_analysis(tmp_path, monkeypatch):
+    import time
+    seen = []
+
+    class Runner:
+        started, fail_reason = True, "timeout"
+
+        def __init__(self, job_id=None, stop_at=None):
+            seen.append(stop_at - time.time())
+
+        def start(self, path):
+            pass
+
+        def result(self):
+            return None
+    code, res = _copyright_run(tmp_path, monkeypatch, Runner)
+    assert (code, res["status"], res.get("error"), res["copyright_ok"], res["copyright_fail_reason"]) == (0, "partial", None, False, "timeout")
+    assert 1000 - worker.HARD_GRACE_SEC - 30 < seen[0] <= 1000 - worker.HARD_GRACE_SEC   # 리포트를 쓰고 올릴 시간을 남긴다
+
+
+def test_report_step_gets_the_copyright_reason_when_the_engine_takes_it(tmp_path, monkeypatch):
+    class Runner:
+        started, fail_reason = True, "timeout"
+
+        def __init__(self, job_id=None, stop_at=None):
+            pass
+
+        def start(self, path):
+            pass
+
+        def result(self):
+            return None
+    _fake_engine(monkeypatch, _report)
+    fake, seen = sys.modules["mvp_ver_1_9_3"], []
+    old = fake.finalize_reports
+
+    def finalize(report, json_path, copyright_results, include_copyright, report_dir, copyright_fail_reason=None):
+        seen.append(copyright_fail_reason)
+        return old(report, json_path, copyright_results, include_copyright, report_dir)
+    monkeypatch.setattr(sys.modules[__name__], "_fake_engine", lambda *a: monkeypatch.setattr(fake, "finalize_reports", finalize))
+    code, res = _copyright_run(tmp_path, monkeypatch, Runner)
+    assert (code, res["status"], seen) == (0, "partial", ["timeout"])
+
+
+@pytest.mark.parametrize("answer,status", [({"summary": {}}, "ok"), (None, "partial")])
+def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answer, status):
+    class Old:
+        started = True
+
+        def __init__(self, force=False, job_id=None):
+            pass
+
+        def start(self, path):
+            pass
+
+        def result(self):
+            return answer
+    code, res = _copyright_run(tmp_path, monkeypatch, Old)
+    assert (code, res["status"], res["copyright_fail_reason"]) == (0, status, None)   # 까닭을 모르면 추정하지 않는다

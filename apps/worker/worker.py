@@ -42,6 +42,7 @@ job_result.json 의 similar_cases_index(not configured / ok / 실패 사유)에 
 """
 import argparse
 import hashlib
+import inspect
 import json
 import math
 import mimetypes
@@ -622,6 +623,7 @@ class Deadline:
 
     def __init__(self, timeout_sec: int):
         self.timeout_sec = timeout_sec
+        self.ends = time.time() + timeout_sec if timeout_sec > 0 else None   # epoch 초
         self.interrupted = False
         self._old = {}
         self._hard = None
@@ -667,6 +669,15 @@ class Deadline:
         self._old.clear()
         if self._hard is not None:
             self._hard.cancel()
+
+
+def copyright_runner(v193, job_id: str, deadline: Deadline | None):
+    """저작권 검사는 제한 시간 전에 리포트를 쓰고 올릴 시간(HARD_GRACE_SEC)을 남기고 끝낸다 — 전에는 검사가 늦으면 제한 시간에 걸려
+    이미 끝난 위험 분석까지 버렸다(PM 70차 3절). stop_at 을 받지 않는 엔진은 전처럼 끝까지 기다린다."""
+    stop = {}
+    if deadline and deadline.ends and "stop_at" in inspect.signature(v193.CopyrightRunner).parameters:
+        stop["stop_at"] = deadline.ends - HARD_GRACE_SEC
+    return v193.CopyrightRunner(job_id=job_id, **stop)
 
 
 # ── 실행 ────────────────────────────────────────────────────────────
@@ -816,7 +827,7 @@ def run_job(args) -> dict:
         engine_started = True
         system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
 
-        runner = v193.CopyrightRunner(job_id=args.job_id) if do_copyright else None
+        runner = copyright_runner(v193, args.job_id, _last_deadline) if do_copyright else None
         report, json_path = steps.run(
             "analyze", v193.analyze_only, system, str(video),
             on_video_ready=runner.start if runner else None,
@@ -830,10 +841,15 @@ def run_job(args) -> dict:
         copyright_results = steps.run("copyright_wait", runner.result) if runner else None
         if runner:
             result["copyright_ok"] = copyright_results is not None
+            # 검사가 덜 끝난 까닭(엔진 기록, 없으면 None = 모름). 고객 문구와 일일 한도는 customer_result 가 이 값으로 정한다
+            result["copyright_fail_reason"] = getattr(runner, "fail_reason", None)
 
+        # MD·PDF 도 저작권 제한 시간 초과를 말할 수 있게 까닭을 넘긴다(이 인자가 없는 옛 엔진에는 넘기지 않는다)
+        why = ({"copyright_fail_reason": result["copyright_fail_reason"]} if result.get("copyright_fail_reason")
+               and "copyright_fail_reason" in inspect.signature(v193.finalize_reports).parameters else {})
         md_path, pdf_path = steps.run(
             "finalize", v193.finalize_reports, report, json_path, copyright_results,
-            include_copyright=do_copyright, report_dir=str(out))
+            include_copyright=do_copyright, report_dir=str(out), **why)
 
         # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
         result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))
@@ -919,7 +935,7 @@ def run_job(args) -> dict:
         unknown = (result_unknown(e) or (is_transient and (spent or not not_billed(e)))) and BUDGET_EXCEEDED not in str(e)
         if unknown:
             # 일시 장애로 끝난 것은 PM 61차 전까지 retry_later 라 일일 한도에서 빠졌다 → failed 가 돼도 자격만 잇는다(앞머리는
-            # customer_result.KEPT_EXEMPT_PREFIXES). 응답을 잃은 것(result_unknown)은 PM 60차 확정(A안)대로 차감한다
+            # customer_result.KEPT_EXEMPT_PREFIXES). 응답을 잃은 것(result_unknown)도 PM 72차부터 면제 후보다
             what = "LLM 결과 불명확" if result_unknown(e) else "전 항목 미판정"
             result["error"] = f"{RESULT_UNKNOWN}: {what}(과금 여부 모름) — 자동 재실행 안 함. {result['error']}"[:500]
         if is_transient and BUDGET_EXCEEDED not in str(e) and not unknown:

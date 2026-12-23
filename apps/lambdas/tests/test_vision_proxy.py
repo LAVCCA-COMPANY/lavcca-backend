@@ -169,3 +169,67 @@ def test_worker_stops_when_engine_cannot_use_proxy(monkeypatch, tmp_path):
         worker.check_vision_route(tmp_path)
     f.write_text('VISION_API_URL = os.getenv("VISION_API_URL", "https://vision.googleapis.com/v1/images:annotate")')
     worker.check_vision_route(tmp_path)
+
+
+FULL = json.dumps({"Reason": "ReservedFunctionConcurrentInvocationLimitExceeded", "Type": "User", "message": "Rate Exceeded."}).encode()
+VISION, LLM = "/v1/images:annotate", "/v1beta/models/gemini-2.5-flash:generateContent"
+
+
+def _through_signer(monkeypatch, answers, path=VISION, on_sleep=lambda n: None):
+    """signer 에 요청 하나를 보낸다 → (보낸 횟수, 엔진이 받은 코드 목록)."""
+    a, b = socket.socketpair()
+    sent, codes, naps = [], [], []
+    monkeypatch.setattr(sandbox_signer, "forward", lambda *_, **__: sent.append(1) or answers[min(len(sent), len(answers)) - 1])
+    monkeypatch.setattr(sandbox_signer, "time", types.SimpleNamespace(sleep=lambda s: naps.append(s) or on_sleep(b), monotonic=lambda: 1 + sum(naps)))
+    monkeypatch.setattr(sandbox_signer, "LINE", sandbox_signer.Line())
+    h = sandbox_signer.Handler.__new__(sandbox_signer.Handler)
+    h.path, h.headers, h.rfile, h.connection = path, {"content-length": "2"}, io.BytesIO(b"{}"), a
+    h.cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(
+        get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
+    h._reply = lambda code, *_: codes.append(code)
+    h._handle("POST")
+    a.close(), b.close()
+    refused = len(sent) - len(codes)
+    assert not sandbox_signer.LINE.waiting and (sum(naps) >= 0.3 * refused if codes else naps == [0.1])   # 거절 뒤에는 쉬었다 묻고, 줄에 남지 않는다
+    assert refused or not naps                   # 거절이 없으면 기다리지 않는다
+    return len(sent), codes
+
+
+@pytest.mark.parametrize("path", [VISION, LLM, "/rest/v1/job_steps"])
+def test_request_waits_for_a_proxy_seat(monkeypatch, path):
+    """PM 70차 4절: Lambda 자리가 없어 거절된 요청을 버리지 않고 기다렸다 보낸다. Proxy 가 돌지 않았으므로 과금·예약·기록은 없다."""
+    assert _through_signer(monkeypatch, [(429, {}, FULL), (429, {}, FULL), (200, {}, b"{}")], path=path) == (3, [200])
+    assert _through_signer(monkeypatch, [(429, {}, FULL)], path=path, on_sleep=lambda s: s.close()) == (1, [])   # 부른 쪽이 포기하면 보내지 않는다
+
+
+@pytest.mark.parametrize("code,body", [
+    (429, json.dumps(llm_proxy._err(429, "VISION_HTTP_ERROR")).encode()), (429, llm_proxy._err(429, "VISION_HTTP_ERROR")["body"].encode()),
+    (429, b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"},"Reason":"XLimitExceeded"}'), (429, b""), (429, b"<html>"), (429, b"[]"),
+    (429, b'{"Reason":null}'), (403, FULL), (500, FULL), (502, sandbox_signer.UPSTREAM_502), (504, b"{}")])
+@pytest.mark.parametrize("path", [VISION, LLM])
+def test_request_is_not_resent_unless_the_proxy_never_ran(monkeypatch, code, body, path):
+    """보냈을 수 있는 요청은 다시 보내지 않는다(이중 과금 방지)."""
+    assert _through_signer(monkeypatch, [(code, {}, body)], path=path) == (1, [code])
+
+
+def test_waiting_line_puts_required_calls_first_then_oldest(monkeypatch):
+    """PM 71차 7절: 빈자리를 방금 온 요청이 가로채지 않는다. 필수 판정이 Vision 보다(120초까지만), 같은 종류는 온 순서대로."""
+    now = [100.0]
+    monkeypatch.setattr(sandbox_signer, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    line = sandbox_signer.Line()
+    at = lambda sec, n, vision=False: (100 + sec + (sandbox_signer.VISION_YIELD_SEC if vision else 0), n)
+    old_vision, llm, new_vision, late_llm = at(0, 1, True), at(1, 2), at(2, 3, True), at(3, 4)
+    assert line.my_turn(old_vision) and line.my_turn(new_vision)   # 거절이 없으면 줄이 없다
+    line.refused(old_vision), line.refused(llm)
+    assert not line.my_turn(late_llm) and not line.my_turn(new_vision)   # 묻는 간격 안에는 아무도 묻지 않고, 새 요청은 줄 뒤에 선다
+    order = []
+    while line.waiting:
+        now[0] += 1.1
+        order += [next(m for m in (new_vision, late_llm, old_vision, llm) if m in line.waiting and line.my_turn(m))]
+        assert not any(line.my_turn(m) for m in list(line.waiting))      # 한 번에 하나만 묻는다
+    assert order == [llm, late_llm, old_vision, new_vision]
+    assert at(119, 6) < at(0, 5, True) < at(121, 7)                       # 필수 판정이 계속 들어와도 Vision 은 끝내 보내진다(PM 72차)
+    line.refused(llm)
+    line.leave(llm)                                                       # 부른 쪽이 포기한 요청이 줄을 막지 않는다
+    now[0] += 1.1
+    assert line.my_turn(new_vision)
