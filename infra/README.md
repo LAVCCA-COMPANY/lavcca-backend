@@ -43,7 +43,7 @@
 | `infra/supabase/migrations/0010_internal_create_job.sql` | 내부 작업 생성 함수 `lavcca_create_internal_job`(1인 하루 3건·KST, 한도는 함수 안 상수, service_role 전용). 테이블 변경 없음 | **dev 적용 2026-12-07**(실 DB 확인 9/9). 검증 `tests/0010_verify.sql`·`0010_test.sql`, 되돌리기 `rollback/0010_…_down.sql`, 격리 `tests/run_isolated_0010.sh`(dev 상태 0001~0007·0009 위) |
 | `infra/supabase/migrations/0011_cost_ledger.sql` | 비용 예약·정산 원장(Phase 5): 버킷·풀·프로그램 한도, 중단·보류 플래그, 추정 파라미터, 추가 전용 원장·외부 청구 스냅숏, RPC 7개(SECURITY DEFINER, service_role 전용) | **미적용**(P5-5 PM 승인 필요). 검증 `tests/0011_verify.sql`·`0011_test.sql`, 되돌리기 `rollback/0011_…_down.sql`(원장 CSV 보관 뒤), 격리 `tests/run_isolated_0011.sh`(25 검사, 복원·체크섬 포함). 운영 `docs/COST_CONTROL_RUNBOOK.md` |
 | `infra/supabase/tests/run_isolated.sh` | 일회용 `supabase/postgres` 컨테이너에서 0001~0004 적용·재실행·데이터 보존·RLS·되돌리기·백업/복원 검증(원격 접속 없음) | 44/44 PASS(2026-11-30, 실제 dev `rls_auto_enable` 정의) |
-| `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30) |
+| `infra/supabase/tests/verify_backup.sh` | dev 논리 백업(`pg_dump`)을 일회용 컨테이너에 복원해 판정(함수 md5·post_restore·검증 8/8·RLS) | 실제 dev 백업 7/7 PASS(2026-11-30), 21/0(2026-12-22 백업, 함수 권한 허용 목록 검사 포함) |
 | `apps/lambdas/api.py` | 업로드·제출·다운로드 API (T5) | 단위 테스트(가짜 S3/SQS/Supabase) |
 | `apps/lambdas/dispatcher.py` | SQS → ECS RunTask, 동시 실행 제한, 죽은 태스크 처리 (T5) | 단위 테스트(가짜 ECS/SQS) |
 | `apps/lambdas/internal_auth.py` | 내부 팀원 API(`/internal/v1/*`) 신원 확인: API GW AWS_IAM 문맥의 SSO 역할 ARN → `internal_principals` (헤더·본문 사용자 정보 무시) | 단위·보안 회귀 테스트 `tests/test_internal_auth.py` |

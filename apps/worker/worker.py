@@ -176,6 +176,32 @@ def install_casedb(uri: str, dest: Path, s3=None) -> str:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+CASEDB_ENV = ("CASEDB_DOWNLOAD_STATUS", "CASEDB_DOWNLOAD_REASON")   # ai #51: 엔진이 '사용 안 함'과 '받지 못함'을 가르는 값
+
+
+def set_casedb_download(result: dict, status: str, reason: str | None = None) -> None:
+    """내려받기 결과(not_configured·ok·failed)를 엔진(환경변수)과 job_result.json(casedb.download)에 같은 값으로 남긴다."""
+    for k, v in zip(CASEDB_ENV, (status, reason)):
+        os.environ.pop(k, None) if v is None else os.environ.update({k: v})
+    result["casedb"]["download"] = {"status": status, "reason": reason}
+
+
+def casedb_failure(outcome) -> str:
+    """install_casedb 의 실패(사유 문구 또는 예외) → 계약의 이유 코드. S3 목록 권한이 없으면 없는 파일도 403 이라 DOWNLOAD_FAILED 가 된다."""
+    if isinstance(outcome, str):
+        return "HASH_MISMATCH" if outcome.endswith("해시 불일치") else "FILE_MISSING"
+    aws = getattr(outcome, "response", None)
+    code = (aws.get("Error") or {}).get("Code") if isinstance(aws, dict) else None
+    return "FILE_MISSING" if code in ("404", "NoSuchKey") else "DOWNLOAD_FAILED"
+
+
+def set_aside_casedb(dest: Path) -> None:
+    """이번 작업에서 받은 것이 아니면 남아 있던 사례집을 엔진이 읽는 자리에서 치운다(옛 엔진은 환경변수를 모른다). 지우지 않고 옆 폴더로 옮긴다.
+    못 옮기면 예외 → 분석(과금) 전에 failed: 옛 사례집으로 분석하는 것보다 낫다."""
+    if dest.exists():
+        os.replace(dest, Path(tempfile.mkdtemp(prefix=".casedb_unused_", dir=dest.parent)) / dest.name)
+
+
 CUSTOMER_NAMES = {"pdf": "report.pdf", "md": "report.md", "json": "_internal/report.json"}
 
 
@@ -351,6 +377,51 @@ def transient_error(e: BaseException) -> tuple[bool, float | None]:
     return False, None
 
 
+OPTIONAL_PURPOSES = ("case_summary", "case_search")   # ai #51: 필수 판정 밖의 기능. customer_result.py 와 같아야 한다
+
+
+def split_optional(meta: dict, key: str) -> tuple[list, list]:
+    """meta.similar_index[key](PM 142차) → (선택 기능 실패, 필수로 되돌릴 기록). 허용한 용도이고 단계가 other 인 기록만 선택으로 믿는다 —
+    엔진이 필수 실패를 잘못 넣어도 정상으로 보이지 않게, 나머지는 영향 범위를 모르는 필수 실패(other)로 읽는다."""
+    idx = meta.get("similar_index")
+    raw = idx.get(key) if isinstance(idx, dict) else idx   # 칸 자체가 깨졌으면 아래에서 필수 실패로 읽는다
+    if not raw:
+        return [], []
+    good = [e for e in raw if isinstance(e, dict) and e.get("purpose") in OPTIONAL_PURPOSES
+            and e.get("stage") == "other"] if isinstance(raw, list) else []
+    return good, [] if isinstance(raw, list) and len(good) == len(raw) else [{"stage": "other"}]
+
+
+_CODE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")   # 상태·이유·모델 이름 꼴. 문장(공백·한글)이면 엔진이 오류 원문을 넣은 것
+
+
+def _code(v):
+    """엔진이 쓴 값을 증거에 옮길 때: 코드 꼴만 그대로, 그 밖은 고정 값 — 오류 원문(고객 발화·서버 경로)을 결과 파일에 남기지 않는다."""
+    return str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) and _CODE_RE.match(str(v)) else "UNKNOWN_CODE"
+
+
+def casedb_search(meta: dict) -> dict | None:
+    """엔진의 meta.similar_index → job_result.casedb.search. 작업 상태에는 반영하지 않고 증거만 남긴다(Proxy 는 예산 거부를 DB 에 남기지 않는다).
+    정해진 칸만, 코드 꼴 값만 옮긴다. 옛 엔진처럼 검색 상태가 없으면 None — 성공이나 '사례 없음'으로 추정하지 않는다.
+    rejected = 선택 기능 실패로 믿지 않아 필수 실패로 되돌린 기록(어느 목록의 무엇이었는지 — 원인 추적용)."""
+    idx = meta.get("similar_index")
+    if not isinstance(idx, dict):
+        return None
+    lists, rejected = {}, []
+    for key in ("llm_budget_exceeded", "llm_result_unknown"):
+        good = split_optional(meta, key)[0]
+        lists[key] = [{k: _code(e[k]) for k in ("stage", "scope", "reason", "model", "purpose") if e.get(k)} for e in good]
+        raw = idx.get(key)
+        for e in (raw if isinstance(raw, list) else [raw] if raw else []):
+            if not any(e is g for g in good):
+                rejected.append({"list": key, **({k: _code(e[k]) for k in ("stage", "purpose") if e.get(k)} if isinstance(e, dict) else {})})
+    if not idx.get("status") and not any(lists.values()) and not rejected:
+        return None
+    text = {k: _code(idx[k]) if idx.get(k) else None for k in ("status", "reason")}
+    return {**text, "limits": [_code(x) for x in idx["limits"][:16]] if isinstance(idx.get("limits"), list) else [], **lists,
+            "rejected": rejected[:16]}
+
+
 def quality_issues(report: dict) -> tuple[dict, list, list]:
     """(기록용 요약, retry_later 사유, failed 사유).
 
@@ -364,6 +435,8 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
     permanent_n = len(unverified) - transient_n - budget_n
+    _, bad_budget = split_optional(meta, "llm_budget_exceeded")
+    _, bad_unknown = split_optional(meta, "llm_result_unknown")
     retry, fail = [], []
     if natam == "failed":
         (retry if meta.get("natam_transient") else fail).append(
@@ -383,10 +456,10 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
         "tier2_budget_held": budget_n,
-        "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_budget_exceeded") or [])
+        "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in [*(meta.get("llm_budget_exceeded") or []), *bad_budget]
                                        if isinstance(e, dict)}),
         # R-4e(PM R-D4): 엔진이 결과 불명확 재시도 상한(논리 호출당 2번)을 다 쓴 단계. 엔진이 아직 안 내보내면 빈 목록
-        "llm_result_unknown": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_result_unknown") or [])
+        "llm_result_unknown": sorted({str(e.get("stage") or "other") for e in [*(meta.get("llm_result_unknown") or []), *bad_unknown]
                                       if isinstance(e, dict)}),
     }, retry, fail
 
@@ -609,6 +682,7 @@ def run_job(args) -> dict:
         "genre_requested": args.genre,
         "copyright_ok": None,
         "outputs": {},
+        "casedb": {"download": None, "search": None},   # None = 거기까지 가지 못함('사용 안 함'·'성공'으로 추정하지 않는다)
         "steps": [],
         "started_at": _now(),
     }
@@ -616,6 +690,8 @@ def run_job(args) -> dict:
     system = None
     tmp = None
     try:
+        for k in CASEDB_ENV:   # 물려받은 값이 이번 결과로 읽히지 않게
+            os.environ.pop(k, None)
         # 엔진이 import 시점에 읽으므로 그 전에: Transcribe 임시 오디오를 transcribe-tmp/{job_id}/ 아래로
         scope_transcribe_prefix(args.job_id)
         # 무거운 import(whisper·torch·faiss·cv2)는 인자 검사 뒤에
@@ -623,14 +699,24 @@ def run_job(args) -> dict:
         mvp = v193.mvp
         require_env(REQUIRED_ENV)   # .env 로드(엔진 import) 뒤, 다운로드·분석 전
         result["similar_cases_index"] = "not configured"
+        set_casedb_download(result, "not_configured")   # 엔진 import(.env 로드) 뒤, 엔진 생성 전
+        # 이미지의 /app = 엔진 루트 + worker.py → 엔진(similar_case_engine.DATA_DIR)이 읽는 casedb/ 와 같은 곳
+        dest, outcome = Path(__file__).resolve().parent / "casedb", None
         if os.getenv("CASEDB_S3_URI", "").strip():
-            # 이미지의 /app = 엔진 루트 + worker.py → 엔진(similar_case_engine.DATA_DIR)이 읽는 casedb/ 와 같은 곳
+            set_casedb_download(result, "failed", "DOWNLOAD_FAILED")   # 끝까지 받아야 ok — 도중에 중지돼도 '사용 안 함'으로 남지 않는다
             try:
-                result["similar_cases_index"] = steps.run(
-                    "casedb", install_casedb, os.environ["CASEDB_S3_URI"].strip(), Path(__file__).resolve().parent / "casedb")
+                outcome = result["similar_cases_index"] = steps.run("casedb", install_casedb, os.environ["CASEDB_S3_URI"].strip(), dest)
             except Exception as e:   # 인덱스 없이도 분석은 된다(유사 사례만 빠짐) — 작업을 실패시키지 않는다
-                result["similar_cases_index"] = f"error: {type(e).__name__}"
+                outcome, result["similar_cases_index"] = e, f"error: {type(e).__name__}"
+            if outcome == "ok":
+                set_casedb_download(result, "ok")
+            else:
+                set_casedb_download(result, "failed", casedb_failure(outcome))
             print(f"📚 유사 사례 인덱스: {result['similar_cases_index']}")
+        # 받지 못했거나, 관리형 실행(dispatcher 가 --attempt-id 를 준다)에서 쓰지 않기로 한 작업.
+        # 주소도 시도 번호도 없는 직접 실행은 사용자가 사례집을 넣어 둔 것일 수 있다 → 그대로 둔다
+        if result["casedb"]["download"]["status"] == "failed" or (outcome is None and args.attempt_id):
+            set_aside_casedb(dest)
 
         if v193.run_logging is not None:
             log_path = v193.run_logging.setup(log_dir=str(out / "logs"), prefix="worker")
@@ -659,6 +745,10 @@ def run_job(args) -> dict:
             on_video_ready=runner.start if runner else None,
             transcript_dir=str(out / "transcripts"),
             **({"genre": args.genre} if args.genre else {}))   # 안 골랐으면 인자를 안 넘긴다(장르 인자 없는 엔진과도 동작)
+        search = casedb_search((report or {}).get("meta") or {})
+        result["casedb"]["search"] = search   # 리포트 생성이 실패해도 증거는 남게 분석 직후에
+        result["outputs"]["json"] = json_path   # 생성이 예외로 끝나도 원본은 _internal/report.json 이름으로 올라간다
+        result["quality"] = quality_issues(report or {})[0]   # 필수 실패로 읽은 사실. 저작권 결과를 합친 뒤 아래에서 다시 계산한다
 
         copyright_results = steps.run("copyright_wait", runner.result) if runner else None
         if runner:
@@ -672,6 +762,11 @@ def run_job(args) -> dict:
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
         q = result["quality"]
         q["axis_completeness"] = axis_completeness(report or {})
+        # 전 항목 미판정이면 보여 줄 결과가 없다 → partial 이 아니라 failed(partial 이면 변환기가 거부해 고객 /result 가 500)
+        all_lost = q["natam_evaluation_status"] == "failed" and not fail_reasons   # 일시 장애로만 전부 실패
+        ended = "failed" if fail_reasons or all_lost else "partial"
+        # 이 문구는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다 — 전에 partial(변환 불가)로 받던 일일 한도 면제 자격을 잇는다
+        gap = "전 항목 미판정" if all_lost else None
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         unknown_hit = bool(q["llm_result_unknown"]) and bool(retry_reasons or fail_reasons)
         if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
@@ -681,16 +776,22 @@ def run_job(args) -> dict:
             # 예산과 무관한 영구 실패가 있으면 failed, 아니면 유효한 결과가 있으므로 partial. 미판정은 SAFE 가 아니다
             what = "·".join(q["llm_budget_exceeded"]) or "tier2"
             held = f", Tier2 보류 {q['tier2_budget_held']}건" if q["tier2_budget_held"] else ""
-            result["status"] = "failed" if fail_reasons else "partial"
-            result["error"] = (f"{BUDGET_EXCEEDED}: 분석 예산 한도로 일부 미판정(단계 {what}{held}) — SAFE 로 읽지 말 것"
+            result["status"] = ended
+            result["error"] = (f"{BUDGET_EXCEEDED}: {gap or '분석 예산 한도로 일부 미판정'}(단계 {what}{held}) — SAFE 로 읽지 말 것"
                                + (". " + ", ".join(fail_reasons + retry_reasons) if fail_reasons or retry_reasons else ""))[:500]
         elif unknown_hit:
             # PM R-D4: 결과 불명확 상한 소진 → 다시 돌리지 않는다. 유효한 결과가 있으면 partial, 영구 실패가 있으면 failed
-            result["status"] = "failed" if fail_reasons else "partial"
-            result["error"] = (f"{RESULT_UNKNOWN}: LLM 결과 불명확으로 일부 미판정(단계 {'·'.join(q['llm_result_unknown'])}) — "
+            result["status"] = ended
+            result["error"] = (f"{RESULT_UNKNOWN}: {gap or 'LLM 결과 불명확으로 일부 미판정'}(단계 {'·'.join(q['llm_result_unknown'])}) — "
                                "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(fail_reasons + retry_reasons))[:500]
         elif fail_reasons:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
+        elif retry_reasons and search and (search["llm_budget_exceeded"] or search["llm_result_unknown"]):
+            # PM 136차·155차(12-23 확정): 선택 기능이라도 예산 소진이나 과금 불명확이 있었으면 다시 돌리지 않는다(전체 재분석은 새 과금)
+            # 앞머리에 LLM_BUDGET_EXCEEDED·LLM_RESULT_UNKNOWN 을 쓰지 않는다 — 정산 표시와 고객 등급이 필수 실패로 읽는다
+            # 전 항목 미판정이면 보여 줄 결과가 없다 → failed(partial 이면 변환기가 거부해 고객 /result 가 500)
+            result["status"] = "failed" if q["natam_evaluation_status"] == "failed" else "partial"
+            result["error"] = ("판정 누락: " + ", ".join(retry_reasons) + " — 선택 기능의 예산 초과·결과 불명확이 겹쳐 자동 재실행 안 함, SAFE 로 읽지 말 것")[:500]
         elif retry_reasons:
             result["status"] = "retry_later"
             result["error"] = "Gemini 일시 장애로 판정 누락: " + ", ".join(retry_reasons)

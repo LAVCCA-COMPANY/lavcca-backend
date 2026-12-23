@@ -1,24 +1,18 @@
 {
  "note": "합성 결과(실제 영상·엔진 출력 아님). customer_result 가 engine_v239_synthetic.json 으로 만든 출력 그대로 — test_contract_examples.py",
- "schema": "lavcca.result/v1",
- "engine": "risk-labels/v2.3.9",
+ "schema": "lavcca.result/v2",
  "results": {
   "ok_with_risk": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000001",
    "status": "ok",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
@@ -35,8 +29,8 @@
      "incomplete_items": [],
      "excluded_items": [],
      "driving_items": [
-      "A01",
-      "A05"
+      "item-01",
+      "item-05"
      ]
     },
     "B": {
@@ -46,178 +40,176 @@
      "incomplete_items": [],
      "excluded_items": [],
      "driving_items": [
-      "B01"
+      "item-09"
      ]
     }
    },
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "CARE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": true,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "CARE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "ALERT",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": "CARE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "CARE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [
     {
-     "hit_id": "00000000000000000000000000000001-G02L03",
-     "label_code": "G02L03",
-     "label_name": "유저 일반화 비하",
-     "item_code": "B01",
+     "hit_id": "hit-1",
+     "item_id": "item-09",
      "axis": "B",
-     "hit_score": 71.0,
      "hit_level": "ALERT",
+     "label_name": "유저 일반화 비하",
      "occurrences": [
       {
        "start_sec": 40.0,
@@ -232,7 +224,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 4)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -241,13 +233,11 @@
      "needs_review": false
     },
     {
-     "hit_id": "00000000000000000000000000000001-A05L01",
-     "label_code": "A05L01",
-     "label_name": "대립 구도 형성 표현",
-     "item_code": "A05",
+     "hit_id": "hit-2",
+     "item_id": "item-05",
      "axis": "A",
-     "hit_score": 50.0,
      "hit_level": "ALERT",
+     "label_name": "대립 구도 형성 표현",
      "occurrences": [
       {
        "start_sec": 200.0,
@@ -257,7 +247,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 20)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -266,13 +256,11 @@
      "needs_review": false
     },
     {
-     "hit_id": "00000000000000000000000000000001-C01L01",
-     "label_code": "C01L01",
-     "label_name": "단독 소비 가능 위험 발언",
-     "item_code": "C01",
+     "hit_id": "hit-3",
+     "item_id": "item-14",
      "axis": "C",
-     "hit_score": 39.0,
      "hit_level": "CARE",
+     "label_name": "단독 소비 가능 위험 발언",
      "occurrences": [
       {
        "start_sec": 300.0,
@@ -282,7 +270,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 30)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "add_context",
@@ -291,13 +279,11 @@
      "needs_review": false
     },
     {
-     "hit_id": "00000000000000000000000000000001-A01L09",
-     "label_code": "A01L09",
-     "label_name": "정치 프레이밍 표기",
-     "item_code": "A01",
+     "hit_id": "hit-4",
+     "item_id": "item-01",
      "axis": "A",
-     "hit_score": 61.0,
      "hit_level": "ALERT",
+     "label_name": "정치 프레이밍 표기",
      "occurrences": [
       {
        "start_sec": null,
@@ -306,8 +292,8 @@
       }
      ],
      "evidence": {
-      "quote": "(가상 제목)",
-      "reason": "(판정 이유)"
+      "quote": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요.",
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -329,14 +315,10 @@
    "error_details": []
   },
   "ok_copyright_not_requested": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000002",
    "status": "ok",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
@@ -349,7 +331,7 @@
     "reference_incomplete_items": [],
     "excluded_items": [
      {
-      "code": "B03",
+      "item_id": "item-11",
       "check_status": "not_requested"
      }
     ]
@@ -369,7 +351,7 @@
      "check_status": "complete",
      "incomplete_items": [],
      "excluded_items": [
-      "B03"
+      "item-11"
      ],
      "driving_items": []
     }
@@ -377,160 +359,160 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": null,
      "check_status": "not_requested",
      "check_reason": "copyright_not_requested",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [],
@@ -544,48 +526,43 @@
    "error_details": []
   },
   "partial_items_failed": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000003",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
     "status": "partial",
     "incomplete_items": [
      {
-      "code": "A03",
+      "item_id": "item-03",
       "check_status": "pending_review"
      },
      {
-      "code": "A07",
+      "item_id": "item-07",
       "check_status": "undetermined"
      },
      {
-      "code": "B01",
+      "item_id": "item-09",
       "check_status": "failed"
      },
      {
-      "code": "B02",
+      "item_id": "item-10",
       "check_status": "failed"
      },
      {
-      "code": "B04",
+      "item_id": "item-12",
       "check_status": "failed"
      },
      {
-      "code": "B05",
+      "item_id": "item-13",
       "check_status": "failed"
      }
     ],
@@ -598,12 +575,12 @@
      "level": "ALERT",
      "check_status": "incomplete",
      "incomplete_items": [
-      "A03",
-      "A07"
+      "item-03",
+      "item-07"
      ],
      "excluded_items": [],
      "driving_items": [
-      "A07"
+      "item-07"
      ]
     },
     "B": {
@@ -611,10 +588,10 @@
      "level": null,
      "check_status": "incomplete",
      "incomplete_items": [
-      "B01",
-      "B02",
-      "B04",
-      "B05"
+      "item-09",
+      "item-10",
+      "item-12",
+      "item-13"
      ],
      "excluded_items": [],
      "driving_items": []
@@ -623,171 +600,169 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": null,
      "check_status": "pending_review",
      "check_reason": "pending_review",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "ALERT",
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "evaluation_failed",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "evaluation_failed",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "evaluation_failed",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "evaluation_failed",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [
     {
-     "hit_id": "00000000000000000000000000000003-A07L02",
-     "label_code": "A07L02",
-     "label_name": "고성·격한 어조",
-     "item_code": "A07",
+     "hit_id": "hit-1",
+     "item_id": "item-07",
      "axis": "A",
-     "hit_score": 61.0,
      "hit_level": "ALERT",
+     "label_name": "고성·격한 어조",
      "occurrences": [
       {
        "start_sec": 80.0,
@@ -797,7 +772,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 8)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -821,34 +796,29 @@
    "error_details": []
   },
   "partial_copyright_failed_and_reference": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000004",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
     "status": "partial",
     "incomplete_items": [
      {
-      "code": "B03",
+      "item_id": "item-11",
       "check_status": "failed"
      }
     ],
     "reference_incomplete_items": [
      {
-      "code": "C02",
+      "item_id": "item-15",
       "check_status": "undetermined"
      }
     ],
@@ -868,7 +838,7 @@
      "level": null,
      "check_status": "incomplete",
      "incomplete_items": [
-      "B03"
+      "item-11"
      ],
      "excluded_items": [],
      "driving_items": []
@@ -877,160 +847,160 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "copyright_failed",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [],
@@ -1050,27 +1020,22 @@
     {
      "code": "REFERENCE_INCOMPLETE",
      "items": [
-      "C02"
+      "item-15"
      ]
     }
    ]
   },
   "partial_reference_only": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000005",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
@@ -1078,7 +1043,7 @@
     "incomplete_items": [],
     "reference_incomplete_items": [
      {
-      "code": "C02",
+      "item_id": "item-15",
       "check_status": "undetermined"
      }
     ],
@@ -1105,160 +1070,160 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [],
@@ -1277,82 +1242,77 @@
    "error_details": []
   },
   "partial_transcript_gaps": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000006",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
     "status": "partial",
     "incomplete_items": [
      {
-      "code": "A01",
+      "item_id": "item-01",
       "check_status": "undetermined"
      },
      {
-      "code": "A02",
+      "item_id": "item-02",
       "check_status": "undetermined"
      },
      {
-      "code": "A03",
+      "item_id": "item-03",
       "check_status": "undetermined"
      },
      {
-      "code": "A04",
+      "item_id": "item-04",
       "check_status": "undetermined"
      },
      {
-      "code": "A05",
+      "item_id": "item-05",
       "check_status": "undetermined"
      },
      {
-      "code": "A06",
+      "item_id": "item-06",
       "check_status": "undetermined"
      },
      {
-      "code": "A07",
+      "item_id": "item-07",
       "check_status": "undetermined"
      },
      {
-      "code": "A08",
+      "item_id": "item-08",
       "check_status": "undetermined"
      },
      {
-      "code": "B01",
+      "item_id": "item-09",
       "check_status": "undetermined"
      },
      {
-      "code": "B02",
+      "item_id": "item-10",
       "check_status": "undetermined"
      },
      {
-      "code": "B04",
+      "item_id": "item-12",
       "check_status": "undetermined"
      },
      {
-      "code": "B05",
+      "item_id": "item-13",
       "check_status": "undetermined"
      }
     ],
     "reference_incomplete_items": [
      {
-      "code": "C01",
+      "item_id": "item-14",
       "check_status": "undetermined"
      },
      {
-      "code": "C02",
+      "item_id": "item-15",
       "check_status": "undetermined"
      }
     ],
@@ -1364,14 +1324,14 @@
      "level": null,
      "check_status": "incomplete",
      "incomplete_items": [
-      "A01",
-      "A02",
-      "A03",
-      "A04",
-      "A05",
-      "A06",
-      "A07",
-      "A08"
+      "item-01",
+      "item-02",
+      "item-03",
+      "item-04",
+      "item-05",
+      "item-06",
+      "item-07",
+      "item-08"
      ],
      "excluded_items": [],
      "driving_items": []
@@ -1381,10 +1341,10 @@
      "level": null,
      "check_status": "incomplete",
      "incomplete_items": [
-      "B01",
-      "B02",
-      "B04",
-      "B05"
+      "item-09",
+      "item-10",
+      "item-12",
+      "item-13"
      ],
      "excluded_items": [],
      "driving_items": []
@@ -1393,160 +1353,160 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "transcript_incomplete",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [],
@@ -1566,47 +1526,42 @@
     {
      "code": "REFERENCE_INCOMPLETE",
      "items": [
-      "C01",
-      "C02"
+      "item-14",
+      "item-15"
      ]
     }
    ]
   },
   "partial_limit_reached_scoped": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000007",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
     "status": "partial",
     "incomplete_items": [
      {
-      "code": "B01",
+      "item_id": "item-09",
       "check_status": "failed"
      },
      {
-      "code": "B02",
+      "item_id": "item-10",
       "check_status": "failed"
      },
      {
-      "code": "B04",
+      "item_id": "item-12",
       "check_status": "failed"
      },
      {
-      "code": "B05",
+      "item_id": "item-13",
       "check_status": "failed"
      }
     ],
@@ -1621,7 +1576,7 @@
      "incomplete_items": [],
      "excluded_items": [],
      "driving_items": [
-      "A05"
+      "item-05"
      ]
     },
     "B": {
@@ -1629,10 +1584,10 @@
      "level": null,
      "check_status": "incomplete",
      "incomplete_items": [
-      "B01",
-      "B02",
-      "B04",
-      "B05"
+      "item-09",
+      "item-10",
+      "item-12",
+      "item-13"
      ],
      "excluded_items": [],
      "driving_items": []
@@ -1641,171 +1596,169 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "CARE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "limit_reached",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "limit_reached",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "limit_reached",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": null,
      "check_status": "failed",
      "check_reason": "limit_reached",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [
     {
-     "hit_id": "00000000000000000000000000000007-A05L01",
-     "label_code": "A05L01",
-     "label_name": "대립 구도 형성 표현",
-     "item_code": "A05",
+     "hit_id": "hit-1",
+     "item_id": "item-05",
      "axis": "A",
-     "hit_score": 61.0,
      "hit_level": "ALERT",
+     "label_name": "대립 구도 형성 표현",
      "occurrences": [
       {
        "start_sec": 30.0,
@@ -1815,7 +1768,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 3)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -1839,14 +1792,10 @@
    "error_details": []
   },
   "partial_limit_reached_reference_only": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000008",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
@@ -1858,17 +1807,17 @@
     "incomplete_items": [],
     "reference_incomplete_items": [
      {
-      "code": "C01",
+      "item_id": "item-14",
       "check_status": "failed"
      },
      {
-      "code": "C02",
+      "item_id": "item-15",
       "check_status": "failed"
      }
     ],
     "excluded_items": [
      {
-      "code": "B03",
+      "item_id": "item-11",
       "check_status": "not_requested"
      }
     ]
@@ -1888,7 +1837,7 @@
      "check_status": "complete",
      "incomplete_items": [],
      "excluded_items": [
-      "B03"
+      "item-11"
      ],
      "driving_items": []
     }
@@ -1896,160 +1845,160 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": null,
      "check_status": "not_requested",
      "check_reason": "copyright_not_requested",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": null,
      "check_status": "failed",
      "check_reason": "limit_reached",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": null,
      "check_status": "failed",
      "check_reason": "limit_reached",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [],
@@ -2069,21 +2018,17 @@
     {
      "code": "REFERENCE_INCOMPLETE",
      "items": [
-      "C01",
-      "C02"
+      "item-14",
+      "item-15"
      ]
     }
    ]
   },
   "partial_grades_kept": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "00000000000000000000000000000009",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
@@ -2096,7 +2041,7 @@
     "reference_incomplete_items": [],
     "excluded_items": [
      {
-      "code": "B03",
+      "item_id": "item-11",
       "check_status": "not_requested"
      }
     ]
@@ -2116,7 +2061,7 @@
      "check_status": "complete",
      "incomplete_items": [],
      "excluded_items": [
-      "B03"
+      "item-11"
      ],
      "driving_items": []
     }
@@ -2124,160 +2069,160 @@
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": null,
      "check_status": "not_requested",
      "check_reason": "copyright_not_requested",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": "SAFE",
      "check_status": "partially_checked",
      "check_reason": "media_not_supported",
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [],
@@ -2296,82 +2241,77 @@
    "error_details": []
   },
   "partial_scope_unknown": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "0000000000000000000000000000000a",
    "status": "partial",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": "risk-labels/v2.3.9",
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": 287.0,
     "source_id": null
    },
    "genre": {
-    "code": "G02",
     "name": "게임"
    },
    "coverage": {
     "status": "partial",
     "incomplete_items": [
      {
-      "code": "A01",
+      "item_id": "item-01",
       "check_status": "undetermined"
      },
      {
-      "code": "A02",
+      "item_id": "item-02",
       "check_status": "undetermined"
      },
      {
-      "code": "A03",
+      "item_id": "item-03",
       "check_status": "undetermined"
      },
      {
-      "code": "A04",
+      "item_id": "item-04",
       "check_status": "undetermined"
      },
      {
-      "code": "A05",
+      "item_id": "item-05",
       "check_status": "undetermined"
      },
      {
-      "code": "A06",
+      "item_id": "item-06",
       "check_status": "undetermined"
      },
      {
-      "code": "A07",
+      "item_id": "item-07",
       "check_status": "undetermined"
      },
      {
-      "code": "A08",
+      "item_id": "item-08",
       "check_status": "undetermined"
      },
      {
-      "code": "B01",
+      "item_id": "item-09",
       "check_status": "undetermined"
      },
      {
-      "code": "B02",
+      "item_id": "item-10",
       "check_status": "undetermined"
      },
      {
-      "code": "B04",
+      "item_id": "item-12",
       "check_status": "undetermined"
      },
      {
-      "code": "B05",
+      "item_id": "item-13",
       "check_status": "undetermined"
      }
     ],
     "reference_incomplete_items": [
      {
-      "code": "C01",
+      "item_id": "item-14",
       "check_status": "undetermined"
      },
      {
-      "code": "C02",
+      "item_id": "item-15",
       "check_status": "undetermined"
      }
     ],
@@ -2383,19 +2323,19 @@
      "level": "CARE",
      "check_status": "incomplete",
      "incomplete_items": [
-      "A01",
-      "A02",
-      "A03",
-      "A04",
-      "A05",
-      "A06",
-      "A07",
-      "A08"
+      "item-01",
+      "item-02",
+      "item-03",
+      "item-04",
+      "item-05",
+      "item-06",
+      "item-07",
+      "item-08"
      ],
      "excluded_items": [],
      "driving_items": [
-      "A01",
-      "A05"
+      "item-01",
+      "item-05"
      ]
     },
     "B": {
@@ -2403,185 +2343,183 @@
      "level": "ALERT",
      "check_status": "incomplete",
      "incomplete_items": [
-      "B01",
-      "B02",
-      "B04",
-      "B05"
+      "item-09",
+      "item-10",
+      "item-12",
+      "item-13"
      ],
      "excluded_items": [],
      "driving_items": [
-      "B01"
+      "item-09"
      ]
     }
    },
    "reference_c": {
     "name": "참고 기록",
     "items": [
-     "C01",
-     "C02"
+     "item-14",
+     "item-15"
     ]
    },
    "items": [
     {
-     "code": "A01",
      "name": "정치 이념 리스크",
      "axis": "A",
      "level": "CARE",
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-01"
     },
     {
-     "code": "A02",
      "name": "특정 인물·집단 낙인 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-02"
     },
     {
-     "code": "A03",
      "name": "사생활 윤리 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-03"
     },
     {
-     "code": "A04",
      "name": "이미지 역반전 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-04"
     },
     {
-     "code": "A05",
      "name": "갈등 증폭 리스크",
      "axis": "A",
      "level": "CARE",
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-05"
     },
     {
-     "code": "A06",
      "name": "밈화·조롱 소비 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-06"
     },
     {
-     "code": "A07",
      "name": "감정 선동 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-07"
     },
     {
-     "code": "A08",
      "name": "기존 논란 결합 리스크",
      "axis": "A",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-08"
     },
     {
-     "code": "B01",
      "name": "괴롭힘·혐오 차별 표현 리스크",
      "axis": "B",
      "level": "ALERT",
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-09"
     },
     {
-     "code": "B02",
      "name": "폭력·위협·불법행위 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-10"
     },
     {
-     "code": "B03",
      "name": "저작권 리스크",
      "axis": "B",
      "level": "CARE",
      "check_status": "checked",
      "check_reason": null,
      "needs_review": false,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-11"
     },
     {
-     "code": "B04",
      "name": "성적 표현 및 성적 대상화 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-12"
     },
     {
-     "code": "B05",
      "name": "광고친화성 정책 리스크",
      "axis": "B",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-13"
     },
     {
-     "code": "C01",
      "name": "맥락 절단·클립화 리스크",
      "axis": "C",
      "level": "CARE",
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 1
+     "hit_count": 1,
+     "item_id": "item-14"
     },
     {
-     "code": "C02",
      "name": "광고주 비친화성 리스크",
      "axis": "C",
      "level": null,
      "check_status": "undetermined",
      "check_reason": "undetermined",
      "needs_review": true,
-     "hit_count": 0
+     "hit_count": 0,
+     "item_id": "item-15"
     }
    ],
    "hits": [
     {
-     "hit_id": "0000000000000000000000000000000a-G02L03",
-     "label_code": "G02L03",
-     "label_name": "유저 일반화 비하",
-     "item_code": "B01",
+     "hit_id": "hit-1",
+     "item_id": "item-09",
      "axis": "B",
-     "hit_score": 71.0,
      "hit_level": "ALERT",
+     "label_name": "유저 일반화 비하",
      "occurrences": [
       {
        "start_sec": 40.0,
@@ -2596,7 +2534,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 4)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -2605,13 +2543,11 @@
      "needs_review": false
     },
     {
-     "hit_id": "0000000000000000000000000000000a-A05L01",
-     "label_code": "A05L01",
-     "label_name": "대립 구도 형성 표현",
-     "item_code": "A05",
+     "hit_id": "hit-2",
+     "item_id": "item-05",
      "axis": "A",
-     "hit_score": 50.0,
      "hit_level": "ALERT",
+     "label_name": "대립 구도 형성 표현",
      "occurrences": [
       {
        "start_sec": 200.0,
@@ -2621,7 +2557,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 20)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -2630,13 +2566,11 @@
      "needs_review": false
     },
     {
-     "hit_id": "0000000000000000000000000000000a-C01L01",
-     "label_code": "C01L01",
-     "label_name": "단독 소비 가능 위험 발언",
-     "item_code": "C01",
+     "hit_id": "hit-3",
+     "item_id": "item-14",
      "axis": "C",
-     "hit_score": 39.0,
      "hit_level": "CARE",
+     "label_name": "단독 소비 가능 위험 발언",
      "occurrences": [
       {
        "start_sec": 300.0,
@@ -2646,7 +2580,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 30)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "add_context",
@@ -2655,13 +2589,11 @@
      "needs_review": false
     },
     {
-     "hit_id": "0000000000000000000000000000000a-A01L09",
-     "label_code": "A01L09",
-     "label_name": "정치 프레이밍 표기",
-     "item_code": "A01",
+     "hit_id": "hit-4",
+     "item_id": "item-01",
      "axis": "A",
-     "hit_score": 61.0,
      "hit_level": "ALERT",
+     "label_name": "정치 프레이밍 표기",
      "occurrences": [
       {
        "start_sec": null,
@@ -2670,8 +2602,8 @@
       }
      ],
      "evidence": {
-      "quote": "(가상 제목)",
-      "reason": "(판정 이유)"
+      "quote": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요.",
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -2699,21 +2631,17 @@
     {
      "code": "REFERENCE_INCOMPLETE",
      "items": [
-      "C01",
-      "C02"
+      "item-14",
+      "item-15"
      ]
     }
    ]
   },
   "failed_no_speech": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "0000000000000000000000000000000b",
    "status": "failed",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": null,
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": null,
@@ -2745,14 +2673,10 @@
    "error_details": []
   },
   "failed_limit_reached": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "0000000000000000000000000000000c",
    "status": "failed",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": null,
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": null,
@@ -2784,14 +2708,10 @@
    "error_details": []
   },
   "failed_retry_later_upstream": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "0000000000000000000000000000000d",
    "status": "failed",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": null,
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": null,
@@ -2823,14 +2743,10 @@
    "error_details": []
   },
   "failed_retry_later_interrupted": {
-   "schema": "lavcca.result/v1",
+   "schema": "lavcca.result/v2",
    "job_id": "0000000000000000000000000000000e",
    "status": "failed",
    "generated_at": "2026-12-21T10:00:00+09:00",
-   "engine": {
-    "risk_model": null,
-    "suggestion_rules": "suggestion-rules/v1"
-   },
    "video": {
     "input_name": "sample.mp4",
     "duration_sec": null,

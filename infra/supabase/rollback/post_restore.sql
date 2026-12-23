@@ -5,8 +5,9 @@
 --   (격리 테스트 run_isolated.sh 6단계에서 재현: 0001_jobs_verify 의 권한 검사 실패, anon 이 jobs 를 읽음).
 --   또 이벤트 트리거는 클러스터 객체라 `pg_dump -n public` 에 없다 → RLS 자동 활성화가 조용히 사라진다.
 -- 내용: 0001·0002·0003·0004·0005·0009·0010·0011·0017 의 권한 부분을 다시 실행하고, rls_auto_enable() 이 있는데 이벤트 트리거가 없으면 만든다
+--   끝에서 public 함수 전체의 실행 권한을 허용 목록으로 맞춘다(0012 이후 함수 포함 — 맨 아래 블록).
 --   (데이터·테이블 구조 변경 없음). 몇 번 실행해도 결과가 같다. postgres 로 실행(SQL Editor).
--- 다음: tests/0001_jobs_verify.sql 8/8(0017 표식이 있으면 + tests/0017_verify.sql 전부 ok), tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
+-- 다음: tests/fn_acl_verify.sql 전부 t, tests/0001_jobs_verify.sql 8/8(0017 표식이 있으면 + tests/0017_verify.sql 전부 ok), tests/0003_0004_verify.sql 전부 ok 를 확인한 뒤에만 서비스를 다시 연다.
 --
 -- 고객(authenticated)의 jobs·copyright_matches 조회 권한(I4): 근거는 0017 표식(jobs 표 주석)뿐이다.
 --   열 권한(ACL)은 권한 없는 덤프(pg_dump -x·--no-privileges)에서 사라지므로 근거로 쓰지 않는다.
@@ -135,4 +136,82 @@ begin
     public.lavcca_budget_bind(text, text), public.lavcca_budget_settle(text, text, integer, numeric, jsonb),
     public.lavcca_budget_release(text, text), public.lavcca_budget_sweep(), public.lavcca_budget_status(text)
     to service_role;
+end $$;
+
+-- 함수 실행 권한 전체(0003~0021): 허용 목록 방식. 위 블록들은 0001~0011 의 함수만 닫아서, 0012 이후 함수(SECURITY DEFINER 포함)는
+--   복원 대상 기본 권한 때문에 anon/authenticated 가 실행할 수 있는 채로 남았다(2026-12-22 격리 복원에서 재현: 20개).
+--   → public 스키마의 모든 함수(확장 소유 제외)에서 PUBLIC·anon·authenticated·service_role·lavcca_llm_proxy·lavcca_llm_proxy_public 의 EXECUTE 를 거두고,
+--     아래 목록(마이그레이션이 준 권한과 같다)만 다시 준다. 목록에 없는 함수(새 마이그레이션)는 닫힌 채로 남고 tests/fn_acl_verify.sql 이 실패한다
+--     = 새 함수를 만들면 이 목록과 fn_acl_verify.sql 을 함께 고친다(apps/lambdas/tests/test_restore_fn_acl.py 가 새 함수 이름·grant 구문과의 어긋남을 잡는다).
+--   service_role 은 dev 와 같게 목록의 함수만(트리거 함수의 service_role 실행도 거둔다 — dev 에 없고, 트리거 동작과 무관).
+--   public 에 마이그레이션 밖에서 만든 함수가 있으면 그것도 닫힌다(의도 — 열려면 마이그레이션과 목록에 넣는다).
+--   0019·0020 함수는 있을 때만 적용된다(없으면 건너뜀). 키 = 함수이름(인자 타입) — search_path 와 무관.
+do $$
+declare
+  sr constant text[] := array[
+    'lavcca_budget_bind(text, text)',
+    'lavcca_budget_prepare_run(text, text)',
+    'lavcca_budget_release(text, text)',
+    'lavcca_budget_settle(text, text, integer, numeric, jsonb)',
+    'lavcca_budget_status(text)',
+    'lavcca_budget_submit(text, text, uuid, bigint)',
+    'lavcca_budget_sweep()',
+    'lavcca_create_internal_job(text, text, text, text, boolean)',
+    'lavcca_create_job(text, uuid, text, text, boolean, integer)',
+    'lavcca_create_job_keyed(text, uuid, text, text, boolean, integer, text, text, integer, text[], text[])',
+    'lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[], text[])',
+    'lavcca_create_sandbox_job(text, text, text, text)',
+    'lavcca_llm_job_summary(text)',
+    'lavcca_public_settle(text, text, integer, jsonb)',
+    'lavcca_sandbox_settle(text, text, integer, jsonb)'
+  ];
+  px constant text[] := array[
+    'lavcca_llm_gate(text, text, text, text, numeric)',
+    'lavcca_llm_gate_v2(text, text, text, text, numeric, text, integer)',
+    'lavcca_llm_record(text, text, numeric, integer, integer, jsonb)',
+    'lavcca_sandbox_add_steps(text, text, jsonb)',
+    'lavcca_sandbox_authorize(text, text, boolean, numeric)',
+    'lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text)',
+    'lavcca_sandbox_job_update(text, text, jsonb)',
+    'lavcca_sandbox_set_video_sec(text, text, numeric)'
+  ];
+  pp constant text[] := array[   -- 0018: 공용 Proxy 전용 역할
+    'lavcca_public_add_steps(text, text, jsonb)',
+    'lavcca_public_authorize(text, text, boolean, numeric, text)',
+    'lavcca_public_job_update(text, text, jsonb)',
+    'lavcca_public_llm_gate(text, text, text, text, numeric, text)',
+    'lavcca_public_llm_record(text, text, numeric, integer, integer, jsonb)'
+  ];
+  has_pp constant boolean := exists (select 1 from pg_roles where rolname = 'lavcca_llm_proxy_public');
+  has_px constant boolean := exists (select 1 from pg_roles where rolname = 'lavcca_llm_proxy');
+  f record;
+begin
+  if not has_px and exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
+                             and p.proname || '(' || oidvectortypes(p.proargtypes) || ')' = any (px)) then
+    raise warning 'post_restore: lavcca_llm_proxy 역할이 없다 — Proxy 함수 실행 권한을 주지 못했다. 역할을 만든 뒤 다시 실행할 것(fn_acl_verify 가 실패한다 = 서비스 재개 금지)';
+  end if;
+  if not has_pp and exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
+                             and p.proname || '(' || oidvectortypes(p.proargtypes) || ')' = any (pp)) then
+    raise warning 'post_restore: lavcca_llm_proxy_public 역할이 없다 — 공용 Proxy 함수 실행 권한을 주지 못했다. 역할을 만든 뒤 다시 실행할 것(fn_acl_verify 가 실패한다 = 서비스 재개 금지)';
+  end if;
+  for f in select p.oid::regprocedure as fn, p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as sig
+             from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+  loop
+    execute format('revoke execute on routine %s from public, anon, authenticated, service_role', f.fn);
+    if has_px then
+      execute format('revoke execute on routine %s from lavcca_llm_proxy', f.fn);
+    end if;
+    if has_pp then
+      execute format('revoke execute on routine %s from lavcca_llm_proxy_public', f.fn);
+    end if;
+    if f.sig = any (sr) then
+      execute format('grant execute on routine %s to service_role', f.fn);
+    elsif has_px and f.sig = any (px) then
+      execute format('grant execute on routine %s to lavcca_llm_proxy', f.fn);
+    elsif has_pp and f.sig = any (pp) then
+      execute format('grant execute on routine %s to lavcca_llm_proxy_public', f.fn);
+    end if;
+  end loop;
 end $$;
