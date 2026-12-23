@@ -305,6 +305,8 @@ def _budget_info(code: str, r) -> list:
     """예산 거부의 기계용 표시(엔진 연동 계약): ErrorInfo.reason = 코드, metadata 값은 문자열(google.rpc 규약)."""
     r = r if isinstance(r, dict) else {}
     meta = {"scope": str(r.get("scope") or "job_cap"), "stage": str(r.get("stage") or "other")}
+    if code == "LLM_BUDGET_EXCEEDED":   # 관문이 행을 만들기 전에 끝낸 거부(중복 call_id 는 먼저 DUPLICATE) → 생성 요청도 예약도 없다. 엔진은 이 두 칸으로만 추가 화면을 뺀 1회 요청을 정한다
+        meta |= {"provider_sent": "false", "reserved": "false"}
     return [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "lavcca-proxy", "metadata": meta}]
 
 

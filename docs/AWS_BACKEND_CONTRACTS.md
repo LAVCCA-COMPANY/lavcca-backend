@@ -344,6 +344,9 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | **502 SIGNER_UPSTREAM** | signer(Proxy 응답 못 받음) | 0회 또는 1회 | **모름** | Proxy 에 닿았으면 그쪽 기록(done 실비 가능), 아니면 행 없음 |
 | Lambda 함수 URL 자체 오류(스로틀 429·런타임 5xx, ErrorInfo 없음) | AWS | 모름 | 모름(관측 0건) | 진행 중이던 행은 pending → 최악값 |
 
+**전송 전 예산 거부의 증거(PM 73차 2절, 로컬 후보):** `LLM_BUDGET_EXCEEDED` 403의 `ErrorInfo.metadata`에만 `provider_sent: "false"`(생성 요청을 보내지 않음, 무료 countTokens 는 있었을 수 있음)와 `reserved: "false"`(그 call_id 의 `llm_calls` 행 없음)를 넣는다.
+엔진은 403 · `domain=lavcca-proxy` · `reason=LLM_BUDGET_EXCEEDED` · 두 값 모두 `"false"` 일 때만, 추가 화면을 뺀 기존 화면으로 **한 번** 더 요청한다(새 call_id, 같은 상한). 하나라도 없으면 재요청하지 않는다. BUSY·502·504·시간 초과·연결 끊김·공급자 오류에는 넣지 않는다 — 기존 자동 재전송 금지 그대로.
+
 규칙: **결과 불명확은 과금 없음으로 처리하지 않는다.** 원장은 최악값(0012 `greatest(cost, max_usd)`)으로 세므로 작업 상한은 넘지 않는다.
 "내부 이중 정산 방지"(같은 call_id 409, 최악값 정산)와 "공급자 중복 비용 방지"는 다르다 — 1단계는 후자를 막지 못한다(응답 유실 뒤 재시도 = 공급자 과금 2번, `test_response_lost_after_provider_charged_is_duplicate_cost_on_retry`).
 

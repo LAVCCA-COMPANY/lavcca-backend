@@ -25,6 +25,14 @@ check "예산 판단이 단계 이름과 무관하게 같음(금액 5 × 단계 
 check "visual 요청 자체도 risk 와 같은 판단(보호 몫을 쓸 수 있음)" same \
   "$(q "select string_agg((public.lavcca_llm_budget_check('v26_old', '$(at 0)', 1::smallint, 0.89433, u, 'visual') - 'stage')::text, ' ' order by u) from unnest(array[0.1, 0.6, 0.8, 0.9]) u")" \
   "$(q "select string_agg((public.lavcca_llm_budget_check('v26_old', '$(at 0)', 1::smallint, 0.89433, u, 'risk') - 'stage')::text, ' ' order by u) from unnest(array[0.1, 0.6, 0.8, 0.9]) u")"
+# PM 73차 2절: 관문에서 거부된 요청은 행도 예약도 없다 → 추가 화면을 뺀 한 번의 새 요청이 중복 없이 예약된다
+q "update public.jobs set created_at = created_at - interval '2 days' where id = 'v26_old'" >/dev/null   # 하루 3건 한도
+mkrun v26_fill "$(at 3)" >/dev/null && q "select public.lavcca_sandbox_set_video_sec('v26_fill', '$(at 3)', 57)" >/dev/null   # 상한 0.89433
+rows() { q "select count(*) || ' ' || coalesce(sum(max_usd), 0) from public.llm_calls where job_id = 'v26_fill'"; }
+check "상한을 넘는 요청은 EXCEEDED, 행·예약 0" same "$(gate v26_fill "$(at 3)" 301 0.95 risk) $(rows)" "LLM_BUDGET_EXCEEDED/risk 0 0"
+for i in 302 303 304; do gate v26_fill "$(at 3)" "$i" 0.6 risk > "$WORK/g$i" & done; wait
+check "동시에 3개가 와도 상한 안의 1개만 예약" same "$(cat "$WORK"/g30[234] | sort | tr '\n' ' ')$(rows)" "GRANTED/risk LLM_BUDGET_BUSY/risk LLM_BUDGET_BUSY/risk 1 0.600000"
+check "두 번째도 상한을 넘으면 거부, 행 그대로" same "$(gate v26_fill "$(at 3)" 305 0.95 risk) $(rows)" "LLM_BUDGET_EXCEEDED/risk 1 0.600000"
 check "모르는 단계는 여전히 other" same "$(q "select public.lavcca_llm_stage('screen') || public.lavcca_llm_stage(null) || public.lavcca_llm_stage('visual')")" otherothervisual
 check "함수 권한 무변경" same "$(q "select has_function_privilege('authenticated', 'public.lavcca_llm_budget_check(text,text,smallint,numeric,numeric,text)', 'execute')")" "$(q "select has_function_privilege('authenticated', 'public.lavcca_llm_spent(text,smallint)', 'execute')")"
 check "visual 행이 있는 채 되돌리기" sql postgres < "$DOWN"
