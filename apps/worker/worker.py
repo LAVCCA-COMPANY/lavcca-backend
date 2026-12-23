@@ -844,9 +844,12 @@ def run_job(args) -> dict:
             # 검사가 덜 끝난 까닭(엔진 기록, 없으면 None = 모름). 고객 문구와 일일 한도는 customer_result 가 이 값으로 정한다
             result["copyright_fail_reason"] = getattr(runner, "fail_reason", None)
 
+        # MD·PDF 도 저작권 제한 시간 초과를 말할 수 있게 까닭을 넘긴다(이 인자가 없는 옛 엔진에는 넘기지 않는다)
+        why = ({"copyright_fail_reason": result["copyright_fail_reason"]} if result.get("copyright_fail_reason")
+               and "copyright_fail_reason" in inspect.signature(v193.finalize_reports).parameters else {})
         md_path, pdf_path = steps.run(
             "finalize", v193.finalize_reports, report, json_path, copyright_results,
-            include_copyright=do_copyright, report_dir=str(out))
+            include_copyright=do_copyright, report_dir=str(out), **why)
 
         # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
         result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))

@@ -1201,14 +1201,31 @@ def test_late_copyright_keeps_grades_and_says_why():
     ("timeout", "NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것", None, True),
     ("timeout", "NATAM 일부 미검사: 판정 불가 항목 있음. Tier2 판정 보류: x", None, False),
     ("timeout", "Tier2 판정 보류: x", None, False), ("timeout", "LLM_BUDGET_EXCEEDED: x(단계 risk)", None, False),
-    ("timeout", "LLM_RESULT_UNKNOWN: x(단계 risk)", None, False),
+    ("timeout", "LLM_RESULT_UNKNOWN: x(단계 risk)", None, True),   # PM 71차 3절
+    ("limit", "LLM_RESULT_UNKNOWN: x(단계 risk)", None, False),    # 저작권을 못 끝낸 까닭이 시스템이 아니다
     ("timeout", None, {"A01": _item("UNCERTAIN", None, None)}, False), ("timeout", None, {"C01": _item("UNCERTAIN", None, None)}, False)])
 def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error, items, want):
     job, out, jr = _late(reason, items, error)
-    assert cr.system_partial(job, out, jr) is want
+    assert cr.system_partial(job, out, jr, {}) is want
+
+
+@pytest.mark.parametrize("error,more,status,want", [
+    ("LLM_RESULT_UNKNOWN: LLM 결과 불명확으로 일부 미판정(단계 risk) — x", {}, "partial", True),
+    ("NATAM 일부 미검사: A축 판정 실패 — SAFE 로 읽지 말 것", {}, "partial", True),   # 엔진이 첫 유실에서 멈추면 이 문구로 끝난다
+    (None, {}, "ok", True),                                                          # 워커는 ok, 고객에게는 부분 분석(장르 응답 유실)
+    ("NATAM 일부 미검사: A축 판정 실패 — SAFE 로 읽지 말 것", {"llm_result_unknown": []}, "partial", False),   # 유실 기록 없음 = 보통의 부분 분석
+    ("LLM_BUDGET_EXCEEDED: x(단계 risk)", {}, "partial", False),
+    ("NATAM 일부 미검사: x", {"llm_budget_exceeded": [{"stage": "risk"}]}, "partial", False)])
+def test_partial_result_from_a_lost_provider_answer_can_skip_the_daily_limit(error, more, status, want):
+    rep, jr = _engine(items={"A05": _item(level="ALERT"), "A01": _item("NOT_CHECKED", "evaluation_failed", None)})
+    rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": "risk", "reason": "UPSTREAM_ERROR"}], **more}
+    job = dict(_job("j1", status=status), error=error)
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A05"])["level"] == "ALERT"   # 찾은 위험은 남는다
+    assert cr.system_partial(job, out, jr, rep) is want
 
 
 def test_complete_result_never_skips_the_daily_limit():
     rep, jr = _engine()
     job = dict(_job("j1"), error=None)
-    assert cr.system_partial(job, cr.build(job, rep, jr), dict(jr, copyright_fail_reason="timeout")) is False
+    assert cr.system_partial(job, cr.build(job, rep, jr), dict(jr, copyright_fail_reason="timeout"), rep) is False

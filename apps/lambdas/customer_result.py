@@ -130,8 +130,8 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 TIER2_HELD = "Tier2 판정 보류: "
 
 # S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
-# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)은
-# 서버 귀책을 가르는 기록이 없어 넣지 않는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
+# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)의
+# 전체 실패는 넣지 않는다(PM 60차. 응답 유실로 생긴 부분 분석만 PM 71차부터 면제 후보 — system_partial). "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
 # 필수 분석이 일시 장애로 전부 실패: 전에는 partial(변환 불가)로 면제 후보였다 → failed 로 바뀐 뒤에도 자격만 잇는다(PM 2026-12-23).
 # 워커 문구와 글자가 같아야 한다. 그 밖의 LLM_* 실패는 전처럼 차감
 KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: 전 항목 미판정", "LLM_RESULT_UNKNOWN: 전 항목 미판정")
@@ -632,12 +632,21 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
-def system_partial(job: dict, out: dict, job_result: dict) -> bool:
-    """build 가 낸 부분 분석(out)이 저작권 검사의 시스템 원인만으로 미완료인가. 다른 항목도 덜 끝났으면 False(보통의 부분 분석 — 차감)."""
-    err, cov = str(job.get("error") or ""), out["coverage"]
-    return (job_result.get("copyright_fail_reason") in SYSTEM_COPYRIGHT_REASONS and out["status"] == "partial"
-            and [i["item_id"] for i in cov["incomplete_items"]] == [ITEM_ID["B03"]] and not cov["reference_incomplete_items"]
-            # 항목에 드러나지 않는 미완료(예산·응답 불명확·Tier2 보류)는 워커 문구에만 있다. B03 하나가 판정 불가일 때의 문구만 받는다
+def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool:
+    """build 가 낸 부분 분석(out)이 시스템 원인으로 미완료인가 — 공급자 응답 유실, 또는 저작권 검사만 시스템 원인으로 못 끝냄.
+    한도 도달과 입력 문제가 섞였거나, 못 끝낸 까닭을 모르면 False(보통의 부분 분석 — 차감)."""
+    if out["status"] != "partial":
+        return False
+    err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
+    cov = out["coverage"]
+    missing = [i["item_id"] for i in cov["incomplete_items"]]
+    if ITEM_ID["B03"] in missing and why not in SYSTEM_COPYRIGHT_REASONS:
+        return False
+    # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
+    if err.startswith("LLM_RESULT_UNKNOWN") or meta.get("llm_result_unknown"):
+        return not (err.startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded"))
+    return (missing == [ITEM_ID["B03"]] and not cov["reference_incomplete_items"]
+            # 항목에 드러나지 않는 미완료(예산·Tier2 보류)는 워커 문구에만 있다. B03 하나가 판정 불가일 때의 문구만 받는다
             and (not err or err.startswith("NATAM 일부 미검사")) and TIER2_HELD not in err)
 
 

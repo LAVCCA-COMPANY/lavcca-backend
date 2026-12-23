@@ -1194,6 +1194,30 @@ def test_late_copyright_check_keeps_the_finished_risk_analysis(tmp_path, monkeyp
     assert 1000 - worker.HARD_GRACE_SEC - 30 < seen[0] <= 1000 - worker.HARD_GRACE_SEC   # 리포트를 쓰고 올릴 시간을 남긴다
 
 
+def test_report_step_gets_the_copyright_reason_when_the_engine_takes_it(tmp_path, monkeypatch):
+    class Runner:
+        started, fail_reason = True, "timeout"
+
+        def __init__(self, job_id=None, stop_at=None):
+            pass
+
+        def start(self, path):
+            pass
+
+        def result(self):
+            return None
+    _fake_engine(monkeypatch, _report)
+    fake, seen = sys.modules["mvp_ver_1_9_3"], []
+    old = fake.finalize_reports
+
+    def finalize(report, json_path, copyright_results, include_copyright, report_dir, copyright_fail_reason=None):
+        seen.append(copyright_fail_reason)
+        return old(report, json_path, copyright_results, include_copyright, report_dir)
+    monkeypatch.setattr(sys.modules[__name__], "_fake_engine", lambda *a: monkeypatch.setattr(fake, "finalize_reports", finalize))
+    code, res = _copyright_run(tmp_path, monkeypatch, Runner)
+    assert (code, res["status"], seen) == (0, "partial", ["timeout"])
+
+
 @pytest.mark.parametrize("answer,status", [({"summary": {}}, "ok"), (None, "partial")])
 def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answer, status):
     class Old:
