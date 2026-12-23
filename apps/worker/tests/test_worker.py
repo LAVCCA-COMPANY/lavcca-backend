@@ -411,10 +411,10 @@ def test_quality_issues_partial_axis():
     assert worker.quality_issues({"meta": meta})[1:] == ([], [])   # 영구 미검사는 재시도 안 함 → partial
 
 
-def test_run_partial_transient_axis_keeps_result(tmp_path, monkeypatch):
+def test_run_partial_transient_axis_without_valid_judgment_is_failed(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
     code, res = _run(tmp_path, monkeypatch)
-    assert (code, res["status"]) == (0, "partial")
+    assert (code, res["status"]) == (1, "failed")
     assert res["error"].startswith("LLM_RESULT_UNKNOWN: ") and "B" in res["error"] and "SAFE" in res["error"]
 
 
@@ -611,6 +611,86 @@ def _budget_report(out, natam="ok", adjudicated=(HELD,), events=EVT, failed_axes
     return rep, p
 
 
+# ── G-05(PM 58차): Tier2 보류가 유효한 다른 판정을 버리지 않는다 ─────────────────
+PERM = {"adjudication": "unverified", "transient": False, "hold_reason": None}
+TRANS = {"adjudication": "unverified", "transient": True}
+UNKNOWN_EVT = [{"stage": "tier2", "reason": "UPSTREAM_ERROR", "model": "gemini-3.8-flash"}]
+
+
+def _judged(**levels):
+    """항목 → 등급. None = 미검사, "UNKNOWN" = 보류만 남음. 저작권 항목 B03 은 탐지기 결과로 적는다."""
+    def item(code, lv):
+        if lv is None:
+            return {"status": "NOT_CHECKED", "status_reason": "evaluation_failed", "level": "UNKNOWN"}
+        return {"status": "CHECKED", "status_reason": "copyright_detector" if code == "B03" else None, "level": lv,
+                "hold_count": 1 if lv == "UNKNOWN" else 0}
+    return {"items": {k: item(k, v) for k, v in levels.items()}}
+
+
+def _partly_seen(level, code="B01"):
+    """일부 구간을 못 본 항목 하나와 미검사 항목만 있는 결과. 확정 히트가 있으면 CARE 이상, 없으면 엔진이 UNKNOWN 으로 적는다."""
+    s = _judged(A01=None, **{code: None})
+    s["items"][code] = {"status": "UNCERTAIN", "status_reason": "evaluation_failed", "level": level, "hit_count": int(level != "UNKNOWN")}
+    return s
+
+
+def _held_run(tmp_path, monkeypatch, adjudicated, scoring, natam="ok", **meta):
+    def analyze(out):
+        rep, p = _report(out, natam=natam, adjudicated=adjudicated)
+        rep["risk_scoring"] = scoring
+        rep["meta"].update(meta)
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    return _run(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("name,adjudicated,scoring,natam,meta,want", [
+    ("정상 완료, 위험 없음", [], _judged(A01="SAFE", B01="SAFE"), "ok", {}, (0, "ok", None)),
+    ("보류 + 위험 없음", [PERM], _judged(A01="SAFE", B01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: Tier2 판정 보류 1건")),
+    ("보류 + 위험 있음", [PERM, {"is_controversy": True}], _judged(A01="DANGER"), "ok", {}, (0, "partial", "Tier2 판정 보류: ")),
+    ("보류 + 일시 장애", [PERM, TRANS], _judged(A01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: Tier2 일시 장애 1건, Tier2 판정 보류 1건")),
+    ("일시 장애만", [TRANS], _judged(A01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: Tier2 일시 장애 1건")),   # PM 60차: 재실행 없이 결과를 남긴다
+    ("일시 장애만 + 0건", [TRANS], _judged(A01=None, B01=None), "partial", {}, (1, "failed", "LLM_RESULT_UNKNOWN: ")),
+    ("축 일시 장애만", [], _judged(A01="SAFE", B01=None), "partial", {"natam_failed_axes": ["B"], "natam_transient": True},
+     (0, "partial", "NATAM 일부 미검사: B축")),
+    ("보류 + 축 일부 미검사", [PERM], _judged(A01="SAFE", B01=None), "partial", {"natam_failed_axes": ["B"]}, (0, "partial", "NATAM 일부 미검사: B축")),
+    ("보류 + 축 일시 장애", [PERM], _judged(A01="SAFE", B01=None), "partial",
+     {"natam_failed_axes": ["B"], "natam_transient": True}, (0, "partial", "NATAM 일부 미검사: B축")),
+    ("보류 + C 축 기록만", [PERM], _judged(A01=None, B01=None, C01="CARE"), "partial", {"natam_failed_axes": ["A", "B"]}, (1, "failed", "판정 누락: ")),
+    ("보류 + 저작권만 유효", [PERM], _judged(A01=None, B01=None, B03="DANGER"), "partial", {"natam_failed_axes": ["A", "B"]}, (1, "failed", "판정 누락: ")),
+    ("보류 + 위험 히트도 전부 보류", [PERM], _judged(A01="UNKNOWN", B01=None), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 일부 구간 미검사, 확정 위험 있음", [PERM], _partly_seen("DANGER"), "partial", {}, (0, "partial", "NATAM 일부 미검사: ")),
+    ("보류 + 일부 구간 미검사, 확정 위험 없음", [PERM], _partly_seen("UNKNOWN"), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 일부 구간 미검사인데 SAFE(형식 밖)", [PERM], _partly_seen("SAFE"), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + C 축만 일부 구간 확정", [PERM], _partly_seen("CARE", "C01"), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 필수 판정 0건", [PERM], _judged(A01=None, B01=None), "failed", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 항목 정보 없음(추정하지 않는다)", [PERM], None, "ok", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 예산 소진", [PERM, HELD], _judged(A01="SAFE"), "ok", {"llm_budget_exceeded": EVT}, (0, "partial", "LLM_BUDGET_EXCEEDED: ")),
+    ("보류 + 예산 소진 + 0건", [PERM, HELD], _judged(A01=None), "failed", {"llm_budget_exceeded": EVT}, (1, "failed", "LLM_BUDGET_EXCEEDED: ")),
+    ("보류 + 결과 불명확", [PERM, TRANS], _judged(A01="SAFE"), "ok", {"llm_result_unknown": UNKNOWN_EVT}, (0, "partial", "LLM_RESULT_UNKNOWN: ")),
+    ("보류 + 결과 불명확 + 0건", [PERM], _judged(A01=None), "failed", {"llm_result_unknown": UNKNOWN_EVT}, (1, "failed", "LLM_RESULT_UNKNOWN: ")),
+])
+def test_tier2_hold_keeps_other_valid_judgments(tmp_path, monkeypatch, name, adjudicated, scoring, natam, meta, want):
+    code, res = _held_run(tmp_path, monkeypatch, adjudicated, scoring, natam, **meta)
+    assert (code, res["status"]) == want[:2]
+    assert not res.get("error") if want[2] is None else res["error"].startswith(want[2])
+    if PERM in adjudicated:   # 보류 기록은 어느 앞머리로 끝나든 남고, 자동 재실행은 없다
+        assert "Tier2 판정 보류 1건" in res["error"] and "retry_after_sec" not in res
+        assert res["quality"]["tier2_unverified"] == len([a for a in adjudicated if a.get("adjudication") == "unverified"])
+        assert res["outputs"]["pdf"]
+    if meta.get("llm_result_unknown"):
+        assert res["quality"]["llm_result_unknown"] == ["tier2"]   # 과금 불명확 기록 보존
+
+
+def test_record_only_gap_keeps_its_marker_when_tier2_is_held(tmp_path, monkeypatch):
+    """C 축만 판정 불가 + 보류: 앞머리 PARTIAL_RECORD_ONLY 가 남아야 변환기가 A·B 를 완전으로 읽는다."""
+    scoring = dict(_judged(A01="SAFE", B01="SAFE", C01=None), axes={
+        "A": {}, "B": {}, "C": {"incomplete": True, "record_only": True, "incomplete_items": ["C01"]}})
+    code, res = _held_run(tmp_path, monkeypatch, [PERM], scoring, "partial")
+    assert (code, res["status"]) == (0, "partial")
+    assert res["error"].startswith("PARTIAL_RECORD_ONLY: ") and "Tier2 판정 보류 1건" in res["error"]
+
+
 def test_budget_hold_with_valid_judgment_is_partial_not_failed_nor_retry(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(HELD, HELD, {"is_controversy": True})))
     code, res = _run(tmp_path, monkeypatch)
@@ -755,7 +835,7 @@ def test_meta_result_unknown_without_gap_keeps_status(tmp_path, monkeypatch):
 
 def test_engine_without_unknown_meta_is_not_rerun(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
-    assert _run(tmp_path, monkeypatch)[1]["status"] == "partial"     # 옛 엔진도 같다
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "failed"     # 옛 엔진도 재실행 없음(유효한 판정 정보가 없는 결과)
 
 
 # ── ai #51(PM 136차): 선택 기능(사례 검색·요약) 실패는 작업 상태에 반영하지 않고 job_result.json 에 증거만 남긴다 ─────
@@ -768,7 +848,7 @@ T2 = [{"is_controversy": False, "adjudication": "unverified", "transient": True}
     ([OPT], [], [], "ok"),                       # 단독 실패 → 재투입 없음
     ([], [UNK_OPT], [], "ok"),
     ([OPT], [UNK_OPT], [], "ok"),
-    ([], [], T2, "partial"),                     # PM 60차: 미과금을 입증하지 못한 일시 장애 → 재투입 안 함
+    ([], [], T2, "failed"),                     # PM 60차: 미과금을 입증하지 못한 일시 장애 → 재투입 안 함
     ([], [UNK_OPT], T2, "partial"),              # 과금 불명확 동반 → 재투입 안 함(PM 12-23)
     ([OPT], [], T2, "partial"),                  # 예산 초과 동반 → 재투입 안 함
     ([OPT], [UNK_OPT], T2, "partial"),
