@@ -1100,3 +1100,29 @@ def test_empty_evidence_or_reason_becomes_notice_and_review(empty):
     (out,) = cr.build(_job("j1"), rep, jr)["hits"]
     assert out["evidence"] == {"quote": cr.REASON_HIDDEN_MSG, "reason": cr.REASON_HIDDEN_MSG}
     assert out["needs_review"] is True
+
+
+# ── B18 분리(PM 62차): 음악을 검사하지 않은 저작권 결과 ─────────────────────────────
+@pytest.mark.parametrize("cr_level", ["SAFE", "HIGH"])
+def test_music_not_checked_is_told_without_changing_anything_else(cr_level):
+    rep, jr = _engine(cr_level=cr_level)
+    before = cr.build(_job("j1"), rep, jr)
+    rep["copyright"]["music_enabled"] = False
+    out = cr.build(_job("j1"), rep, jr)
+    assert "music_checked" not in before["copyright"]                     # 기록이 없는 기존 결과는 그대로
+    assert out["copyright"].pop("music_checked") is False
+    assert {**out, "generated_at": None} == {**before, "generated_at": None}
+
+
+@pytest.mark.parametrize("value", [True, None, "false", 0])
+def test_music_checked_is_never_claimed_from_a_setting(value):
+    rep, jr = _engine(cr_level="SAFE")
+    rep["copyright"]["music_enabled"] = value
+    assert "music_checked" not in cr.build(_job("j1"), rep, jr)["copyright"]
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_music_checked_is_absent_without_a_copyright_result(requested):
+    rep, jr = _engine(requested=requested, cr_ok=False)
+    rep["copyright"] = {"music_enabled": False}   # 미요청·검사 실패인데 기록만 남은 경우
+    assert "music_checked" not in cr.build(dict(_job("j1"), include_copyright=requested), rep, jr)["copyright"]
