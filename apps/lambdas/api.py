@@ -54,6 +54,7 @@ import os
 import re
 import unicodedata
 import uuid
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 import customer_result
@@ -316,9 +317,10 @@ def _keyed_result(res):
 
 # 목록(S-8, PM 2026-12-21). 결과 상태(완료·부분)는 요청 시점 변환으로만 알 수 있다(S3 2회) — 목록은 작업마다 S3 를 읽지 않는다.
 # 그래서 끝난 작업(ok·partial)은 성공·완전 분석을 뜻하지 않는 "finished" 로만 보이고, 완료·부분은 GET /jobs/{id} 가 답한다.
-LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes"   # error·경로·비용·user_id 없음
+LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes,report_prefix"   # error·비용·user_id 없음. report_prefix 는 미판정 확인에만 쓰고 내보내지 않는다
 LIST_DISPLAY = dict(DISPLAY_STATUS, ok="finished", partial="finished")
 LIST_DEFAULT, LIST_MAX = 20, 50
+LIST_CHECK_SEC = 3   # 목록의 미판정 확인에 쓰는 전체 시간 상한(함수 제한 15초 안). 넘긴 행은 단정하지 않는다
 CURSOR_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(\+00:00|Z)\Z")
 JOB_ID_ONLY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
@@ -348,9 +350,18 @@ def list_jobs(user, query):
     rows = supabase().select("jobs", params)
     page, more = rows[:limit], len(rows) > limit
     last = page[-1] if page else None
+    # PM 55차: 필수 분석이 전부 미판정인 과거 partial 은 목록에서도 실패(상세·/result·/files 와 같은 뜻). partial 행만 원본을 읽는다
+    old = [j for j in page if j["status"] == "partial"]
+    if old:
+        s3()   # 스레드보다 먼저 만든다
+        ex = ThreadPoolExecutor(8)
+        futs = {ex.submit(_nothing_judged, j): j["id"] for j in old}
+        lost = {futs[f] for f in wait(futs, timeout=LIST_CHECK_SEC).done if f.result()}
+        # shortcut: 멈춘 읽기는 boto 제한 시간까지 스레드에 남는다(응답은 기다리지 않는다), 자주 생기면 읽기 제한이 짧은 전용 클라이언트로 바꾼다
+        ex.shutdown(wait=False, cancel_futures=True)
     return _resp(200, {
-        "jobs": [{"job_id": j["id"], "display_status": LIST_DISPLAY[j["status"]], "input_name": j.get("input_name"),
-                  "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
+        "jobs": [{"job_id": j["id"], "display_status": "failed" if old and j["id"] in lost else LIST_DISPLAY[j["status"]],
+                  "input_name": j.get("input_name"), "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
                   "submitted_at": j.get("submitted_at"), "finished_at": j.get("finished_at"),
                   "size_bytes": j.get("input_bytes")} for j in page],   # 영상 길이는 작업 행에 없다 — 내지 않는다
         "next_cursor": base64.urlsafe_b64encode(json.dumps([last["created_at"], last["id"]]).encode()).decode().rstrip("=")
