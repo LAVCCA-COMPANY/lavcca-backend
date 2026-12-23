@@ -346,6 +346,7 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 
 **전송 전 예산 거부의 증거(PM 73차 2절, 로컬 후보):** `LLM_BUDGET_EXCEEDED` 403의 `ErrorInfo.metadata`에만 `provider_sent: "false"`(생성 요청을 보내지 않음, 무료 countTokens 는 있었을 수 있음)와 `reserved: "false"`(그 call_id 의 `llm_calls` 행 없음)를 넣는다.
 엔진은 403 · `domain=lavcca-proxy` · `reason=LLM_BUDGET_EXCEEDED` · 두 값 모두 `"false"` 일 때만, 추가 화면을 뺀 기존 화면으로 **한 번** 더 요청한다(새 call_id, 같은 상한). 하나라도 없으면 재요청하지 않는다. BUSY·502·504·시간 초과·연결 끊김·공급자 오류에는 넣지 않는다 — 기존 자동 재전송 금지 그대로.
+**배포 순서(필수): 이 Proxy 가 먼저, 화면을 채우는 엔진(fix72 이후)이 나중.** 옛 Proxy 에 새 엔진이면 상한 직전 영상에서 채운 요청이 거부되고 보호가 켜지지 않아 화면 판정을 모두 잃는다(fix71 은 같은 예산에서 정상). 되돌릴 때는 엔진을 먼저 되돌린다.
 
 규칙: **결과 불명확은 과금 없음으로 처리하지 않는다.** 원장은 최악값(0012 `greatest(cost, max_usd)`)으로 세므로 작업 상한은 넘지 않는다.
 "내부 이중 정산 방지"(같은 call_id 409, 최악값 정산)와 "공급자 중복 비용 방지"는 다르다 — 1단계는 후자를 막지 못한다(응답 유실 뒤 재시도 = 공급자 과금 2번, `test_response_lost_after_provider_charged_is_duplicate_cost_on_retry`).
