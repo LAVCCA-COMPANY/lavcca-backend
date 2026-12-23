@@ -328,8 +328,9 @@ def test_lambda_roles_are_separated():
 def test_worker_secrets_only_via_secrets_manager():
     """태스크 정의 Environment(평문)에 비밀 이름이 없고, 비밀은 Secrets(ValueFrom) 로만."""
     t = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
-    env_names = re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*Value:", t)
-    assert env_names and not [n for n in env_names if re.search(r"KEY|SECRET|TOKEN|PASSWORD", n)]
+    env = re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*Value:\s*([^ },]+)", t)
+    # 예외는 공용 Proxy 모드(AI-06)의 고정 더미뿐 — signer 가 버리는 값이라 비밀이 아니다
+    assert env and not [n for n, v in env if re.search(r"KEY|SECRET|TOKEN|PASSWORD", n) and v != "public-proxy-dummy"]
     from_secret = set(re.findall(r"\{\s*Name:\s*([A-Z0-9_]+),\s*ValueFrom:", t))
     # 워커가 jobs 를 갱신하려면 Supabase 두 값이 필요하다(없으면 상태 기록을 건너뛴다 — worker.JobStatus)
     assert {"GEMINI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"} <= from_secret
