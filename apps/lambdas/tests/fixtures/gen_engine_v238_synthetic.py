@@ -1,6 +1,8 @@
 """Generate synthetic engine outputs with the pinned engine (ai ae0711e, risk-labels v2.3.8) pure functions.
 No LLM / network. All text is virtual. Usage: python gen_fixtures.py <ai repo> <out dir>"""
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -8,6 +10,8 @@ ai, out = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(ai))
 import risk_labels as r  # noqa: E402
 
+VER = tuple(int(x) for x in re.search(r"v(\d+)\.(\d+)\.(\d+)", r.VERSION).groups())
+REF = subprocess.run(["git", "-C", str(ai), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 G = "G02"
 GENRE = {"code": G, "name": r.GENRES[G]["name"], "source": "auto", "reason": "(내부 이유)"}
 CHECK = r.checkable_labels(True, G)
@@ -19,6 +23,8 @@ def hit(label, seg=None, s=0.8, p=0.8, cm="CM2", status="hit", review=False, loc
     h = {"label": label, "status": status, "hit_grade": "direct", "s": s, "p": p, "cm": cm,
          "evidence": f"(가상 자막 {seg})" if seg is not None else "(가상 제목)", "reason": "(판정 이유)",
          "manual_review": review}
+    if VER >= (2, 3, 9):   # v2.3.9: 내부 판정 근거(고객에게 나가면 안 되는 칸)
+        h["score_note"] = "(내부 판정 근거: S·P·CM 을 고른 이유)"
     if seg is None:
         h["location"] = loc
     else:
@@ -67,11 +73,11 @@ res = r.evaluate([], [{"item": "C02", "reason": "(판정 불가)"}], SEG, CHECK,
 cases["c_only_uncertain"] = (report(res, "SAFE"), job_result(True, True))
 
 out.mkdir(parents=True, exist_ok=True)
-doc = {"_note": "합성 엔진 출력 — ai ae0711e(risk-labels v2.3.8) risk_labels.evaluate·apply_copyright 로 생성. "
-                "가상 문구만, 실제 영상·고객 데이터 없음. 생성: tests/fixtures/gen_engine_v238_synthetic.py <ai 저장소(ae0711e)> tests/fixtures",
-       "engine_ref": "ae0711ef53bff1645d657c8dbecbb698e1ea3bcb", "version": r.VERSION,
+doc = {"_note": f"합성 엔진 출력 — ai {REF[:7]}({r.VERSION.replace('/', ' ')}) risk_labels.evaluate·apply_copyright 로 생성. "
+                f"가상 문구만, 실제 영상·고객 데이터 없음. 생성: tests/fixtures/gen_engine_v238_synthetic.py <ai 저장소({REF[:7]})> tests/fixtures",
+       "engine_ref": REF, "version": r.VERSION,
        "cases": {k: {"report": rep, "job_result": jr, "engine_status": rep["risk_scoring"]["evaluation_status"]}
                  for k, (rep, jr) in cases.items()}}
-(out / "engine_v238_synthetic.json").write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+(out / f"engine_v{''.join(map(str, VER))}_synthetic.json").write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
 for k, c in doc["cases"].items():
     print(k, c["engine_status"])

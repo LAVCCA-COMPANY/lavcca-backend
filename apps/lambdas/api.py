@@ -4,15 +4,18 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
   POST /jobs                {"file_name", "size_bytes", "include_copyright"?}
        → 일일 한도 확인과 jobs 행(uploading) 생성을 DB 함수 하나로(lavcca_create_job, 0005), S3 presigned POST(크기 제한 포함) 발급
+       헤더 Idempotency-Key(선택, 0020 + CREATE_IDEMPOTENCY_ENABLED="true" 일 때만): 같은 사용자·같은 키·같은 내용 재요청은 한도를
+       쓰지 않고 처음 작업을 200 으로 다시 알린다(uploading 이면 새 업로드 양식, 그 뒤 상태면 양식 없이 display_status).
+       같은 키에 다른 내용 409 IDEMPOTENCY_KEY_REUSED, 형식 오류 400 INVALID_IDEMPOTENCY_KEY
   POST /jobs/{id}/submit    {"genre"?} 업로드 끝난 뒤 호출 → 객체 확인, 비용 예약 + jobs=queued(lavcca_budget_submit, 0011 — 한 트랜잭션), SQS 에 넣음.
                             genre = 사용자가 고른 리스크 라벨 장르("auto" 또는 "G01"~"G20", 없으면 엔진 기본값). jobs.risk_genre(0013)에도 적어
                             재투입 때 그대로 쓴다. 내부·sandbox submit 도 같은 본문을 받는다.
                             예산 거부: 402 BUDGET_EXCEEDED / 423 BUDGET_HOLD / 503 HALTED·BUDGET_UNAVAILABLE(상태 그대로, 큐에 안 넣음).
                             고객은 customer_beta 버킷(베타 전 $0)이라 지금은 402
-  GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model·error(§5 주 오류, 원문 아님)
-  GET  /jobs/{id}/result    lavcca.result/v1(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
-                            ok·partial·failed 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.2 미만 409 LEGACY_RESULT,
-                            계약 규칙이 없는 엔진 출력(budget_exceeded·transcript_gaps 등)은 500 INTERNAL(로그에 사유)
+  GET  /jobs/{id}           작업 객체(계약 r3.4 §2-1): status·display_status·시각·risk_model(항상 null, ai#49)·error(§5 주 오류, 원문 아님)
+  GET  /jobs/{id}/result    lavcca.result/v2(계약 r3.4 §3) — 요청 시점에 _internal/report.json·job_result.json 을 변환(customer_result.py).
+                            ok·partial·failed·retry_later(고객에겐 최종 실패) 에서 200, 그 외 409 RESULT_NOT_READY, risk-labels v2.3.9 미만 409 LEGACY_RESULT,
+                            계약 규칙이 없는 엔진 출력(미검증 버전·화면 히트·손상된 형식 등)은 500 INTERNAL(로그에 사유)
   GET  /jobs/{id}/files     고객 파일 없음(PM A2: 엔진 원본 리포트를 고객에게 주지 않는다) — ok/partial 이면 files=[]
                             폴더 = jobs.report_prefix(현재 시도가 최종 기록에서만 쓰는 ai-output/{id}/attempts/{attempt}/,
                             예전 작업은 ai-output/{id}/ 또는 null). 같은 폴더의 _internal/ 은 내부용이라 주지 않는다
@@ -44,12 +47,14 @@ api.py — 웹(Manus 프런트)이 부르는 작업 API. Lambda Function URL 또
 
 계약(요청·응답·오류 코드, SQS 메시지): docs/AWS_BACKEND_CONTRACTS.md. 오류 본문은 {"error": 사람용 문장, "code": 기계용 코드}.
 """
+import base64
+import hashlib
 import json
 import os
 import re
 import unicodedata
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import customer_result
 import internal_auth
@@ -67,12 +72,14 @@ INTERNAL_FILES = ("report.pdf", "report.md", "_internal/report.json")   # 팀원
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})(?:/(submit|files|cancel|result))?\Z")
 CUSTOMER_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error,report_prefix"
 DISPLAY_STATUS = {"uploading": "waiting_upload", "queued": "queued", "running": "analyzing", "ok": "done",
-                  "partial": "done_partial", "failed": "failed", "retry_later": "failed"}   # 계약 r3.4 §2-1
+                  "partial": "done_partial", "failed": "failed", "retry_later": "failed",
+                  "canceled": "canceled"}   # 계약 r3.4 §2-1 + canceled(M3, PM 2026-12-21)
 INTERNAL_JOB_RE = re.compile(r"^/internal/v1/(sandbox/)?jobs/([A-Za-z0-9_-]{1,64})(/submit|/files|/cancel)?\Z")
 INTERNAL_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error"
 INTERNAL_FILE_FIELDS = "id,status,report_prefix,lane,owner_principal"   # 결과 폴더가 lane·팀원에 따라 다르다
 INTERNAL_LIST_LIMIT = 50
 UPLOAD_TTL = 15 * 60
+IDEMPOTENCY_KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,64}\Z")   # 0020 jobs_idempotency_key_format 과 같은 규칙
 DOWNLOAD_TTL = 10 * 60
 
 _clients = {}
@@ -212,28 +219,86 @@ def _upload_request(body):
     return name, size, copyright_flag
 
 
-def _upload_created(job_id, key, name):
+def _upload_created(job_id, key, name, status=201, **extra):
     """키(정확히 이 경로)·크기·Content-Type 을 S3 가 강제한다. 파일 내용 검사는 워커(ffprobe)가 한다."""
     mime = MIME[os.path.splitext(name)[1]]
     post = s3().generate_presigned_post(
         _env("UPLOAD_BUCKET"), key, Fields={"Content-Type": mime},
         Conditions=[["content-length-range", 1, _max_bytes()], {"Content-Type": mime}],
         ExpiresIn=UPLOAD_TTL)
-    return _resp(201, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL})
+    return _resp(status, {"job_id": job_id, "upload": post, "expires_in": UPLOAD_TTL, **extra})
 
 
-def create_job(user, body):
+def _unconvertible_recent(user_id) -> list:
+    """S-6(PM 2026-12-21 5차): 끝났지만 고객 결과로 변환할 수 없는 작업(고객에겐 실패로 보인다)의 id — 한도 면제 후보.
+    DB 상태를 바꾸지 않으려고 만들 때마다 다시 판정한다. 본인·오늘·ok/partial 인지는 0019 함수가 다시 거른다.
+    이전 결과 형식(LEGACY)은 끝난 분석이라 넣지 않는다.
+    L-5(PM 6차): 결과 원본이 영구히 없거나(S3 NoSuchKey) 깨진 것은 넣는다. 일시 조회 실패(권한·시간 초과·5xx)는 넣지 않는다."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")   # KST 오늘은 길어야 24시간 전부터
+    rows = supabase().select("jobs", {"user_id": f"eq.{user_id}", "status": "in.(ok,partial)", "created_at": f"gte.{since}",
+                                      "select": CUSTOMER_JOB_FIELDS, "order": "created_at.desc", "limit": "10"})
+    out = []
+    for job in rows:
+        try:
+            report, jr = _load_internal(job)
+        except (json.JSONDecodeError, UnicodeDecodeError):   # 원본이 깨짐 — 다시 읽어도 같다(설정 오류 같은 다른 ValueError 는 아래 일시 장애로)
+            out.append(job["id"])
+            continue
+        except Exception as e:
+            # 시간 초과 예외는 response=None 을 가진다 — 그 경우도 일시 장애로(독립 검수 M-1)
+            if (((getattr(e, "response", None) or {}).get("Error") or {}).get("Code")) in ("NoSuchKey", "404"):   # 끝난 작업의 원본이 없다 = 영구 누락
+                out.append(job["id"])
+            else:
+                print(f"면제 판정: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job.get('id')} {type(e).__name__}")
+            continue
+        try:
+            customer_result.build(job, report, jr)
+        except customer_result.LegacyResult:
+            pass
+        except Exception:
+            out.append(job["id"])
+    return out
+
+
+def create_job(user, body, idem_key=None):
     req = _upload_request(body)
     if not isinstance(req, tuple):
         return req
-    name, _, copyright_flag = req
+    name, size, copyright_flag = req
+    # 요청 키(PM 2026-12-22): 0020 적용 뒤 CREATE_IDEMPOTENCY_ENABLED="true" 일 때만. 꺼져 있거나 키가 없으면 지금 그대로
+    keyed = os.getenv("CREATE_IDEMPOTENCY_ENABLED") == "true" and idem_key is not None
+    if keyed and not IDEMPOTENCY_KEY_RE.match(idem_key):
+        return _err(400, "INVALID_IDEMPOTENCY_KEY", "요청을 확인할 수 없습니다. 접수 상태를 확인해 주세요.")   # PM 10차 문구 — 헤더명·키 규격은 개발자 계약에만
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
     key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
     # 세기와 넣기를 사용자별 잠금 아래 한 트랜잭션으로 — 따로 부르면 동시 요청이 함께 한도를 넘는다(KST 자정 기준)
-    created = supabase().rpc("lavcca_create_job", {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key,
-                                                   "p_input_name": name, "p_include_copyright": copyright_flag,
-                                                   "p_daily_limit": limit})
+    args = {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key, "p_input_name": name,
+            "p_include_copyright": copyright_flag, "p_daily_limit": limit}
+    fn = "lavcca_create_job"
+    # S-6(PM 2026-12-21): 서버 기록으로 확인되는 시스템 귀책 실패만 하루 N건까지 한도에서 뺀다. 0019 적용 뒤에만 켠다(없으면 지금 함수 그대로)
+    exempt = customer_result.fault_exempt_max()   # 고객 문구(L-4)와 같은 값
+    if os.getenv("DAILY_FAULT_EXEMPT_MAX", "") and not exempt:
+        print(f"DAILY_FAULT_EXEMPT_MAX 는 1~3(PM: 하루 최대 3건): {os.getenv('DAILY_FAULT_EXEMPT_MAX', '')[:20]!r} — 면제 없이 기존 한도로 처리")   # 설정 오류로 작업 생성을 막지 않는다
+    if exempt:
+        fn, args = "lavcca_create_job_v2", dict(args, p_exempt_max=exempt,
+                                                p_system_fault=list(customer_result.SYSTEM_FAULT_PREFIXES), p_unconvertible=[])
+    if keyed:   # 정규화한 입력(검증 뒤 값)의 지문 — 같은 키에 다른 내용이면 DB 가 mismatch 로 알린다
+        fn, args = "lavcca_create_job_keyed", dict(args, p_idempotency_key=idem_key, p_request_hash=hashlib.sha256(
+            # 해시 입력(정규화한 이름·크기·저작권)은 바뀌면 안 된다 — safe_file_name 이 바뀌면 기존 키 재요청이 409 가 된다
+            json.dumps([name, size, copyright_flag], ensure_ascii=False).encode()).hexdigest())
+    rpc = (lambda a: _keyed_result(supabase().rpc(fn, a))) if keyed else (lambda a: supabase().rpc(fn, a))
+    created = rpc(args)
+    if created is False and exempt:   # 한도에 걸렸을 때만 변환 불가 작업을 찾는다(S3 읽기) — 평소 생성을 느리게 하지 않는다
+        failed_ids = _unconvertible_recent(user["id"])
+        if failed_ids:
+            created = rpc(dict(args, p_unconvertible=failed_ids))
+    if keyed and isinstance(created, dict) and created["result"] == "mismatch":
+        return _err(409, "IDEMPOTENCY_KEY_REUSED", "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요.")   # PM 10차 — 새 키 자동 재요청 유도 안 함
+    if keyed and isinstance(created, dict):   # replay — 한도를 쓰지 않고 처음 만든 작업을 다시 알린다
+        if created["status"] != "uploading":   # 제출 뒤에는 입력을 덮어쓸 수 있는 업로드 양식을 주지 않는다
+            return _resp(200, {"job_id": created["job_id"], "display_status": DISPLAY_STATUS[created["status"]], "replayed": True})
+        return _upload_created(created["job_id"], created["input_key"], created["input_name"], status=200, replayed=True)
     if created is False:
         return _err(429, "DAILY_LIMIT", f"오늘 분석 한도({limit}건)를 다 썼습니다.")
     if created is not True:
@@ -241,8 +306,62 @@ def create_job(user, body):
     return _upload_created(job_id, key, name)
 
 
+def _keyed_result(res):
+    """lavcca_create_job_keyed(0020) 응답 → True(생성)·False(한도)·dict(replay·mismatch). 그 밖은 None(예상 밖 응답 처리로)."""
+    kind = res.get("result") if isinstance(res, dict) else None
+    if kind in ("replay", "mismatch"):
+        return res
+    return {"created": True, "limit": False}.get(kind)
+
+
+# 목록(S-8, PM 2026-12-21). 결과 상태(완료·부분)는 요청 시점 변환으로만 알 수 있다(S3 2회) — 목록은 작업마다 S3 를 읽지 않는다.
+# 그래서 끝난 작업(ok·partial)은 성공·완전 분석을 뜻하지 않는 "finished" 로만 보이고, 완료·부분은 GET /jobs/{id} 가 답한다.
+LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes"   # error·경로·비용·user_id 없음
+LIST_DISPLAY = dict(DISPLAY_STATUS, ok="finished", partial="finished")
+LIST_DEFAULT, LIST_MAX = 20, 50
+CURSOR_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(\+00:00|Z)\Z")
+JOB_ID_ONLY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+
+
+def _cursor_decode(text):
+    """커서 = 마지막 행의 (created_at, id). 형식이 정확할 때만 — 필터 문자열에 그대로 들어가므로 다른 글자는 받지 않는다."""
+    try:
+        at, jid = json.loads(base64.urlsafe_b64decode(text.encode() + b"=" * (-len(text) % 4)))
+    except Exception:
+        return None
+    ok = isinstance(at, str) and isinstance(jid, str) and CURSOR_TIME_RE.match(at) and JOB_ID_ONLY_RE.match(jid)
+    return (at, jid) if ok else None
+
+
+def list_jobs(user, query):
+    """고객 본인 작업만, 최신순. (created_at, id) 키셋 커서 — 사이에 새 작업이 생겨도 건너뛰거나 겹치지 않는다."""
+    raw = query.get("limit", str(LIST_DEFAULT))
+    if not (isinstance(raw, str) and len(raw) <= 2 and raw.isascii() and raw.isdigit() and 1 <= int(raw) <= LIST_MAX):
+        return _err(400, "INVALID_LIMIT", f"limit 는 1 ~ {LIST_MAX}")
+    limit = int(raw)
+    params = {"user_id": f"eq.{user['id']}", "select": LIST_FIELDS, "order": "created_at.desc,id.desc", "limit": str(limit + 1)}
+    if query.get("cursor") is not None:
+        cur = _cursor_decode(query["cursor"]) if isinstance(query["cursor"], str) else None
+        if not cur:
+            return _err(400, "INVALID_CURSOR", "cursor 형식이 올바르지 않습니다.")
+        params["or"] = f'(created_at.lt."{cur[0]}",and(created_at.eq."{cur[0]}",id.lt.{cur[1]}))'
+    rows = supabase().select("jobs", params)
+    page, more = rows[:limit], len(rows) > limit
+    last = page[-1] if page else None
+    return _resp(200, {
+        "jobs": [{"job_id": j["id"], "display_status": LIST_DISPLAY[j["status"]], "input_name": j.get("input_name"),
+                  "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
+                  "submitted_at": j.get("submitted_at"), "finished_at": j.get("finished_at"),
+                  "size_bytes": j.get("input_bytes")} for j in page],   # 영상 길이는 작업 행에 없다 — 내지 않는다
+        "next_cursor": base64.urlsafe_b64encode(json.dumps([last["created_at"], last["id"]]).encode()).decode().rstrip("=")
+        if more else None})
+
+
 def submit_job(user, job_id, body):
-    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body)
+    # S-7(PM 2026-12-21): 고객 영상 상한 900초. 내부·Sandbox 상한은 그대로
+    # 길이를 못 읽은 영상은 워커가 다시 잰다 — 워커의 900초는 새 이미지 배포 뒤 CUSTOMER_WORKER_LIMIT_ENABLED 를 켜야 적용(그 전엔 공용 1800)
+    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
+                   limit_env="CUSTOMER_MAX_VIDEO_SEC")
 
 
 # lavcca_budget_submit 거부 코드 → HTTP. 모르는 코드는 503(안전한 쪽 — 큐에 넣지 않는다)
@@ -253,7 +372,7 @@ BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": 
                "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
 
 
-def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
+def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env=None):
     if body is None:
         return _err(400, "INVALID_JSON", "JSON 본문 필요")
     genre = body.get("genre")
@@ -278,7 +397,8 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
             or ctype != MIME.get(os.path.splitext(job["input_key"])[1])):
         return _err(400, "UPLOAD_MISMATCH", "업로드된 파일의 크기·형식이 요청과 다릅니다.")
     # 4g: 예약·큐 전에 실제 파일 길이로 거른다(유료 실행 0). 상한은 lane 별(공용 1800, Sandbox 900 — 워커 MAX_VIDEO_SEC 와 같은 값)
-    limit = int(_env("SANDBOX_MAX_VIDEO_SEC" if queue_env == "SANDBOX_QUEUE_URL" else "MAX_VIDEO_SEC", "1800"))
+    limit = int(_env(limit_env, "900") if limit_env else
+                _env("SANDBOX_MAX_VIDEO_SEC" if queue_env == "SANDBOX_QUEUE_URL" else "MAX_VIDEO_SEC", "1800"))
     try:
         seconds = probe_duration(job["input_key"], size)
     except Exception as e:   # 읽기 실패는 막지 않는다 — 워커가 엔진 전에 다시 잰다
@@ -319,15 +439,18 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None):
 CANCELABLE = ("uploading", "queued", "retry_later", "running")
 
 
-def cancel_job(job, job_id, owner: dict):
+CUSTOMER_CANCELABLE = ("uploading", "queued", "running")   # M2(PM 4차): 고객의 retry_later 는 최종 실패 — 취소 대상이 아니다
+
+
+def cancel_job(job, job_id, owner: dict, cancelable=CANCELABLE):
     """사용자 취소. 이전 상태를 조건으로 한 번만 바꾼다 — 워커 완료·dispatcher 잡기와 겹치면 먼저 쓴 쪽만 남는다.
     queued·retry_later: 아직 실행 안 함 → 열린 예약 해제. running: 태스크 중지는 reconcile(StopTask 권한)이 다음 주기에,
     정산은 task_stopped 가 실제 실행 시간·LLM 비용으로(발생 비용은 지우지 않는다). 이용권 환불은 하지 않는다(PM 결정 사항)."""
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     was = job["status"]
-    if was not in CANCELABLE:
-        return _err(409, "NOT_CANCELABLE", f"취소할 수 없는 상태(status={was})")
+    if was not in cancelable:
+        return _err(409, "NOT_CANCELABLE", f"취소할 수 없는 상태(status={'failed' if was == 'retry_later' else was})")
     done = supabase().update("jobs", dict({"id": f"eq.{job_id}", "status": f"eq.{was}"}, **owner),
                              {"status": "canceled", "error": f"사용자 취소({was})",
                               "finished_at": datetime.now(timezone.utc).isoformat()})
@@ -363,7 +486,7 @@ FAILURE = {
     "CANCELED": ("canceled", False, "취소한 작업입니다."),
 }
 _PARTIAL_UNKNOWN_NOTE = " 일부 항목은 AI 응답을 확인하지 못해 판정하지 않았습니다."
-_INFRA_MARKS = ("워커 시작 실패", "태스크 중지", "태스크 없음", "디스패치 중단", "재투입 실패", "대기열", "S3 업로드 실패",
+_INFRA_MARKS = ("워커 시작 실패", "태스크 중지", "태스크 기동 실패", "태스크 없음", "디스패치 중단", "재투입 실패", "대기열", "S3 업로드 실패",
                 "SIGTERM", "실행 시간 초과")
 
 
@@ -429,8 +552,28 @@ def _result_prefix(job) -> str:
     raise RuntimeError("report_prefix 가 이 작업의 결과 폴더가 아님")
 
 
+NOT_READY_MSG = "아직 결과가 준비되지 않았습니다."   # PD-04 22번(PM 6차): 내부 작업 상태값을 문구에 넣지 않는다
+JOB_CANCELED_MSG = "취소한 작업이라 결과가 없습니다."   # M3: RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
+
+
 def job_files(user, job_id):
-    return _files(_owned_job(user["id"], job_id), job_id, CUSTOMER_FILES)
+    job = _owned_job(user["id"], job_id)
+    if job and job["status"] == "canceled":
+        return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
+    if job and job["status"] == "retry_later":   # M2: 고객에게는 최종 실패(내부 상태명을 내지 않는다)
+        job = dict(job, status="failed")
+    if job and job["status"] == "partial" and _nothing_judged(job):
+        job = dict(job, status="failed")
+    return _files(job, job_id, CUSTOMER_FILES)
+
+
+def _nothing_judged(job) -> bool:
+    """과거 전 항목 미판정 작업인가. 원본을 읽지 못하면 단정하지 않는다 — 전처럼 파일을 준다."""
+    try:
+        return customer_result.nothing_judged(job, *_load_internal(job))
+    except Exception as e:
+        print(f"미판정 확인 못 함: {job.get('id')} {type(e).__name__}")
+        return False
 
 
 def _load_internal(job):
@@ -446,47 +589,57 @@ def job_status(user, job_id):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     st = job["status"]
-    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태 — 추정해 보이지 않는다(PM 결정 전)
+    if st not in DISPLAY_STATUS:   # 계약 밖 상태 — 추정해 보이지 않는다
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
-    error, model, display = customer_result.job_error(st, job.get("error")), None, DISPLAY_STATUS[st]
+    error, display = customer_result.job_error(st, job.get("error")), DISPLAY_STATUS[st]
+    if st == "retry_later":   # M2(PM 2026-12-21 4차): 고객 작업은 다시 돌지 않는다 — 최종 실패. /result 와 같은 뜻(DB 는 그대로)
+        st = "failed"
     if st in ("ok", "partial"):
         _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
-        try:   # 원본을 못 읽거나 변환 못 해도 상태는 보여 준다(결과는 /result 가 500)
+        try:
             report, jr = _load_internal(job)
-            model = customer_result.risk_model(report)
             out = customer_result.build(job, report, jr)
-            error = out["error"]
-            if out["status"] == "partial":   # 워커 ok 인데 고객 결과 partial 이면 완료로 보이지 않는다
-                display = "done_partial"
+            st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
+        except customer_result.LegacyResult:
+            # D6: 구 엔진 작업은 끝난 상태 유지(PM 2026-12-21). 이전 형식 안내는 /result 409 LEGACY_RESULT
+            if st == "partial":   # 부분 분석은 error 없이 보이지 않는다(§2-1)
+                error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
+        except customer_result.NoJudgment:   # 새 작업은 워커가 failed 로 끝낸다. 과거 작업도 같게 보인다(/result·/files 와 같은 뜻)
+            st, display, error = "failed", "failed", customer_result.job_error("failed", job.get("error"))
         except Exception as e:
+            # S-5(PM 2026-12-21): 결과를 만들 수 없으면 완료로 보이지 않는다(/result 는 500). 재요청을 권하지 않는 코드로
             print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")
-        if st == "partial" and error is None:   # R2: 워커 partial ↔ 계약 §3-4 ok(C축만 미완료 등). 미완료를 완료로 보이지 않는다
-            print(f"R2 상태 불일치: {job_id} 작업 partial, 고객 결과 ok")
-            error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
+            error, display = customer_result.error_obj("ANALYSIS_FAILED"), "failed"
     return _resp(200, {"job_id": job["id"], "status": st, "display_status": display,
                        "input_name": job.get("input_name"), "source_id": None,
                        "include_copyright": job["include_copyright"],
                        **{k: job.get(k) for k in ("created_at", "submitted_at", "started_at", "finished_at")},
-                       "risk_model": model, "error": error})
+                       "risk_model": None,   # ai#49: 엔진·라벨 버전은 고객에게 내보내지 않는다(운영 기록 = _internal/report.json). 웹 검증 때문에 키는 남긴다
+                       "error": error})
 
 
 def job_result(user, job_id):
-    """계약 r3.4 §3 lavcca.result/v1 — 요청 시점 변환(PM A1·R5). 계약 밖 입력은 결과를 만들지 않는다(500, 로그에 사유)."""
+    """계약 r3.4 §3 lavcca.result/v2 — 요청 시점 변환(PM A1·R5). 계약 밖 입력은 결과를 만들지 않는다(500, 로그에 사유)."""
     job = _job_by_owner({"user_id": f"eq.{user['id']}"}, job_id, CUSTOMER_JOB_FIELDS)
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     st = job["status"]
-    if st not in DISPLAY_STATUS:   # canceled 등 계약 밖 상태(M3) — 상태 조회와 같이 500. 409 RESULT_NOT_READY 는 "곧 나온다"로 읽힌다
+    if st not in DISPLAY_STATUS:   # 계약 밖 상태 — 상태 조회와 같이 500
         raise RuntimeError(f"계약 밖 작업 상태: {st}")
-    if st == "failed":
+    if st == "canceled":
+        return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
+    if st in ("failed", "retry_later"):   # M2: retry_later 고객 작업 = 최종 실패(상태 조회와 같음)
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):
-        return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={st})")
+        return _err(409, "RESULT_NOT_READY", NOT_READY_MSG)
     report, jr = _load_internal(job)
     try:
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:
-        return _err(409, "LEGACY_RESULT", "이전 분석 기준으로 만든 결과라 볼 수 없습니다. 다시 분석해 주세요.")
+        return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
+                    "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다.")   # 유료 재분석을 권하지 않는다(N-1). L-6(PM 6차): 보존 기간 확정 전 보존 보장 문구 삭제
+    except customer_result.NoJudgment:
+        return _resp(200, customer_result.build_failed(job, customer_result.job_error("failed", job.get("error"))))
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")
@@ -499,7 +652,7 @@ def _files(job, job_id, names):
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] not in ("ok", "partial"):
-        return _err(409, "RESULT_NOT_READY", f"아직 결과 없음(status={job['status']})")
+        return _err(409, "RESULT_NOT_READY", "결과 파일이 없습니다." if job["status"] in ("failed", "canceled") else NOT_READY_MSG)
     bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
     # 고객은 폴더 바로 아래만 본다(Delimiter). 내부는 _internal/report.json 도 정확한 이름으로만 고른다
     extra = {} if any("/" in n for n in names) else {"Delimiter": "/"}
@@ -679,9 +832,12 @@ def _route(event):
     if (user.get("app_metadata") or {}).get("lavcca_beta") is not True:
         return _err(403, "BETA_NOT_ALLOWED", "베타 이용 승인이 필요합니다.")
 
+    if method == "GET" and path == "/jobs":
+        return list_jobs(user, event.get("queryStringParameters") or {})
     if method == "POST" and path == "/jobs":
         body = _json_body(event)
-        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(user, body)
+        return _err(400, "INVALID_JSON", "JSON 본문 필요") if body is None else create_job(
+            user, body, (event.get("headers") or {}).get("idempotency-key"))   # HTTP API·Function URL 은 헤더 이름을 소문자로 준다
     m = JOB_PATH_RE.match(path)
     if m and method == "POST" and m.group(2) == "submit":
         return submit_job(user, m.group(1), _json_body(event))
@@ -693,5 +849,5 @@ def _route(event):
         return job_files(user, m.group(1))
     if m and method == "POST" and m.group(2) == "cancel":
         owner = {"user_id": f"eq.{user['id']}"}
-        return cancel_job(_job_by_owner(owner, m.group(1), "id,status"), m.group(1), owner)
+        return cancel_job(_job_by_owner(owner, m.group(1), "id,status"), m.group(1), owner, CUSTOMER_CANCELABLE)
     return _err(404, "ROUTE_NOT_FOUND", "없는 경로")

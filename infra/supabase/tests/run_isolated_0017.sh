@@ -71,6 +71,8 @@ dump_restore() {
   grep -E '^(FAIL|결과)|^      ' "$WORK/restore-$1.log" | sed 's/^/      /'
   # -x 덤프는 0007 데이터팀 GRANT 도 잃는다(post_restore 가 다시 주지 않는 기존 한계) → 그 FAIL 만 허용하고, 복원본은 어차피 FAIL(재개 금지)
   local allow='0007_test PASS'; [ "$3" = closed ] && allow="$allow|0017 상태 확인"
+  # -x 덤프는 역할 참조도 없어 lavcca_llm_proxy 가 대상에 안 생긴다 → Proxy 함수 권한을 줄 수 없어 fn_acl_verify 가 실패(의도 — 재개 금지)
+  case "$2" in *-x*) allow="$allow|함수 실행 권한 = 허용 목록" ;; esac
   local other; other="$(grep '^FAIL' "$WORK/restore-$1.log" | grep -vE "$allow")"
   [ -z "$other" ] || { echo "예상 밖 FAIL: $other"; return 1; }
   case "$2" in *-x*) [ "$rc" -ne 0 ] || { echo "-x 복원이 통과함(데이터팀 권한 소실이 잡혀야 함)"; return 1; } ;; esac
