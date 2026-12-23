@@ -718,6 +718,11 @@ def run_job(args) -> dict:
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
         q = result["quality"]
         q["axis_completeness"] = axis_completeness(report or {})
+        # 전 항목 미판정이면 보여 줄 결과가 없다 → partial 이 아니라 failed(partial 이면 변환기가 거부해 고객 /result 가 500)
+        all_lost = q["natam_evaluation_status"] == "failed" and not fail_reasons   # 일시 장애로만 전부 실패
+        ended = "failed" if fail_reasons or all_lost else "partial"
+        # 이 문구는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다 — 전에 partial(변환 불가)로 받던 일일 한도 면제 자격을 잇는다
+        gap = "전 항목 미판정" if all_lost else None
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         unknown_hit = bool(q["llm_result_unknown"]) and bool(retry_reasons or fail_reasons)
         if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
@@ -727,13 +732,13 @@ def run_job(args) -> dict:
             # 예산과 무관한 영구 실패가 있으면 failed, 아니면 유효한 결과가 있으므로 partial. 미판정은 SAFE 가 아니다
             what = "·".join(q["llm_budget_exceeded"]) or "tier2"
             held = f", Tier2 보류 {q['tier2_budget_held']}건" if q["tier2_budget_held"] else ""
-            result["status"] = "failed" if fail_reasons else "partial"
-            result["error"] = (f"{BUDGET_EXCEEDED}: 분석 예산 한도로 일부 미판정(단계 {what}{held}) — SAFE 로 읽지 말 것"
+            result["status"] = ended
+            result["error"] = (f"{BUDGET_EXCEEDED}: {gap or '분석 예산 한도로 일부 미판정'}(단계 {what}{held}) — SAFE 로 읽지 말 것"
                                + (". " + ", ".join(fail_reasons + retry_reasons) if fail_reasons or retry_reasons else ""))[:500]
         elif unknown_hit:
             # PM R-D4: 결과 불명확 상한 소진 → 다시 돌리지 않는다. 유효한 결과가 있으면 partial, 영구 실패가 있으면 failed
-            result["status"] = "failed" if fail_reasons else "partial"
-            result["error"] = (f"{RESULT_UNKNOWN}: LLM 결과 불명확으로 일부 미판정(단계 {'·'.join(q['llm_result_unknown'])}) — "
+            result["status"] = ended
+            result["error"] = (f"{RESULT_UNKNOWN}: {gap or 'LLM 결과 불명확으로 일부 미판정'}(단계 {'·'.join(q['llm_result_unknown'])}) — "
                                "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(fail_reasons + retry_reasons))[:500]
         elif fail_reasons:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
