@@ -858,6 +858,23 @@ def test_v239_hit_without_score_note_text_is_not_shown(note):
         cr.build_internal(_job("j1"), rep, jr)
 
 
+def test_unfinished_copyright_image_search_only_marks_the_copyright_item():
+    """PM 65차 6절: 저작권 위험은 찾았지만 이미지 검색을 다 못 했다 — 찾은 등급은 남기고 저작권 항목만 미완료. 다른 축 등급은 그대로다."""
+    rep, jr = _engine(cr_level="HIGH")
+    rep["risk_scoring"]["evaluation_status"], rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = "partial", True
+    job = dict(_job("j1", "partial"), error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것")
+    out = cr.build(job, rep, jr)
+    b03 = next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["B03"])
+    assert (out["status"], b03["level"], b03["check_status"]) == ("partial", "DANGER", "undetermined")
+    assert out["coverage"]["incomplete_items"] == [{"item_id": cr.ITEM_ID["B03"], "check_status": "undetermined"}]
+    assert (out["axes"]["A"]["level"], out["axes"]["B"]["level"]) == ("SAFE", "DANGER")
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["copyright"]["level"] == "DANGER"
+    rep, jr = _engine(cr_level="SAFE")       # 다 못 찾았는데 SAFE 라는 기록은 내보내지 않는다
+    rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = True
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
 @pytest.mark.parametrize("version", ["risk-labels/v2.3.10", "risk-labels/v2.4.0"])
 def test_unverified_new_engine_is_never_reported_as_a_legacy_result(version):
     old = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)

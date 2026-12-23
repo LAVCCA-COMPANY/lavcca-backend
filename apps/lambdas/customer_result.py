@@ -370,6 +370,8 @@ def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
     if code == "B03" and why == "copyright_detector":
         if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
             raise ConversionError("B03: copyright_detector 인데 저작권 status 가 ok 아님")
+        if v.get("search_incomplete") is True:   # PM 65차 6절: 이미지 검색을 다 못 했다 — 찾은 등급은 남기고 이 항목만 미완료
+            return "undetermined", "undetermined"
         return "checked", None
     if gaps:   # ⑦-2(R4): 자막 근거가 빠졌다 — 검사했다고도 SAFE 라고도 하지 않는다(CARE 이상 등급은 build 가 남긴다)
         return "undetermined", "transcript_incomplete"
@@ -688,7 +690,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
 
     b03 = next(i for i in items if i["code"] == "B03")   # D12: B03 = 저작권 결과
     expect = {"not_requested": "not_requested", "failed": "failed", "ok": "checked"}[copyright_["status"]]
-    if b03["check_status"] != expect or (expect == "checked" and b03["level"] != copyright_["level"]):
+    part = expect == "checked" and eng["B03"].get("search_incomplete") is True   # 등급은 저작권 결과와 같아야 한다(미완료인데 SAFE 면 거부)
+    if b03["check_status"] != ("undetermined" if part else expect) or (expect == "checked" and b03["level"] != copyright_["level"]):
         raise ConversionError("B03 ↔ 저작권 결과 불일치")
 
     final = [i for i in items if i["axis"] in AXIS_NAME]
