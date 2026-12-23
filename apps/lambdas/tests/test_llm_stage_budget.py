@@ -41,7 +41,7 @@ def test_switch_off_or_invalid_uses_0014_functions(w, monkeypatch, val):
 
 # ── 단계 전달·검증 ────────────────────────────────────────────────
 @pytest.mark.parametrize("hdr,stage", [
-    ("risk", "risk"), ("tier2", "tier2"), ("transcribe", "transcribe"), ("genre", "genre"),
+    ("risk", "risk"), ("tier2", "tier2"), ("transcribe", "transcribe"), ("genre", "genre"), ("visual", "visual"),
     (None, "other"), ("", "other"), ("RISK", "other"), (" risk", "other"), ("risk,tier2", "other"), ("x" * 500, "other"),
 ])
 def test_stage_header_allowlist_else_other(w, on, hdr, stage):

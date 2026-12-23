@@ -149,6 +149,12 @@ SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3
 SYSTEM_COPYRIGHT_REASONS = ("timeout", "process", "provider", "disabled")
 COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다."
 
+# PM 71차 2절: 화면을 어디까지 봤는지. 값은 엔진 meta.screen_coverage(모델이 실제로 답한 화면만 센 것) — 없거나 믿을 수 없으면 칸을 내지 않는다
+SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
+SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
+SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
+OPTIONAL_TOP_KEYS = {"screen_coverage"}
+
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
             "reference_c", "items", "hits", "copyright", "error", "error_details"}
@@ -565,23 +571,23 @@ def tier2_held_entry(a) -> bool:
         a.get("adjudication") == "label_rejected" and a.get("severity") not in ("WARNING", "CAUTION", "NONE")))
 
 
-def _proven_stages(report, key, risk_marked, own_records=True):
+def _proven_stages(report, key, risk_marked, own_records=True, screen=False):
     """미완료 단계 기록(meta[key] = [{stage, …}])의 단계 집합. 영향 범위를 아는 단계(교정 refine·Tier2·항목 판정 risk)뿐이고
     단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded
     (응답 불명확은 보류된 문장. PM 61차: Tier2 응답이 불명확해도 확정된 위험 등급은 보존한다),
-    risk: 그 사유가 붙은 항목(risk_marked). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름)."""
+    risk: 그 사유가 붙은 항목(risk_marked), visual: 화면 라벨을 못 본 항목의 기록(screen, EV-4). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름)."""
     meta = report.get("meta")
     events = meta.get(key) if isinstance(meta, dict) else None
     if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
         return None
     stages = [e.get("stage") for e in events]
-    if not all(isinstance(x, str) for x in stages) or not set(stages) <= {"refine", "tier2", "risk"}:
+    if not all(isinstance(x, str) for x in stages) or not set(stages) <= {"refine", "tier2", "risk", "visual"}:
         return None
     stages = set(stages)
     n = meta.get("refine_failed_budget")
     two_tier = report.get("two_tier")
     held = (two_tier.get("adjudicated") if isinstance(two_tier, dict) else None) or []
-    proof = {"refine": own_records and type(n) is int and n > 0, "risk": risk_marked,
+    proof = {"refine": own_records and type(n) is int and n > 0, "risk": risk_marked, "visual": screen,
              "tier2": isinstance(held, list) and any(
                  isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" if own_records else tier2_held_entry(a) for a in held)}
     return stages if all(proof[s] for s in stages) else None
@@ -612,7 +618,7 @@ def _public(out: dict) -> dict:
                          "reason": REASON_HIDDEN_MSG},
             "suggestion": h["suggestion"], "needs_review": h["needs_review"]})
     cov = out["coverage"]
-    pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS}
+    pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS | OPTIONAL_TOP_KEYS}
     pub.update(
         genre=None if out["genre"] is None else {"name": out["genre"]["name"]},
         coverage={"status": cov["status"], **{k: refs(cov[k]) for k in ("incomplete_items", "reference_incomplete_items", "excluded_items")}},   # 순서 고정(집합 순회 금지)
@@ -622,7 +628,7 @@ def _public(out: dict) -> dict:
         items=[dict({k: v for k, v in i.items() if k != "code"}, item_id=ITEM_ID[i["code"]]) for i in out["items"]],
         hits=hits,
         error_details=[{"code": d["code"], "items": ids(d["items"])} for d in out["error_details"]])
-    if set(pub) != PUBLIC_TOP_KEYS or any(set(i) != PUBLIC_ITEM_KEYS for i in pub["items"]) \
+    if set(pub) - OPTIONAL_TOP_KEYS != PUBLIC_TOP_KEYS or any(set(i) != PUBLIC_ITEM_KEYS for i in pub["items"]) \
             or any(set(h) != PUBLIC_HIT_KEYS for h in pub["hits"]) or (pub["genre"] is not None and set(pub["genre"]) != {"name"}):
         raise ConversionError("고객 결과 키가 허용 목록과 다름")
     return pub
@@ -698,7 +704,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         raise ConversionError("항목 집합이 계약 15개와 다름")
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
-    _, vis_items, visual_unscoped = _visual(scoring, version)
+    vis_status, vis_items, visual_unscoped = _visual(scoring, version)
     hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
 
     items = []
@@ -748,8 +754,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
                                            ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False)):
         marked = reason in why
         if err.startswith(prefix) or meta.get(key) or (marked and kind == "budget"):
-            st = _proven_stages(report, key, marked, own)
-            checks[kind] = (st is not None and ("risk" in st) == marked, marked)
+            # EV-4: 화면 단계는 화면 라벨을 못 본 항목(visual_unchecked)까지만 영향을 준다 — 그 항목은 _item_status 가 판정 불가로 둔다
+            screen = vis_status == ("budget_exceeded" if kind == "budget" else "failed") and bool(vis_items) and not visual_unscoped
+            st = _proven_stages(report, key, marked, own, screen)
+            checks[kind] = (st is not None and ("risk" in st) == marked, marked or "visual" in (st or ()))
     budget, unknown = "budget" in checks, "unknown" in checks
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
     side_only = bool(checks) and all(c == (True, False) for c in checks.values()) and scoring["evaluation_status"] == "ok"
@@ -803,6 +811,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     }
     if reasons.get(primary) == ["B03"] and job_result.get("copyright_fail_reason") == "timeout":
         out["error"]["message"] = COPYRIGHT_TIMEOUT_MSG
+    if screen := _screen_coverage(report, vis_status, out["video"]["duration_sec"]):
+        out["screen_coverage"] = screen
     _check_shape(out)
     return out
 
@@ -842,9 +852,26 @@ def build_failed(job: dict, error: dict, checked: bool | None = None) -> dict:
     return _public(out)
 
 
+def _screen_coverage(report, visual_status, duration) -> dict | None:
+    """{"scope": full·partial·none, "message": 고객 문구}. 화면이 없는 입력(no_screen), 기록 없음, 형식 이상, 화면 분석 상태와 어긋남 → None."""
+    c = (report.get("meta") or {}).get("screen_coverage")
+    if not isinstance(c, dict):
+        return None
+    scope = c.get("scope")
+    sec = c.get("max_gap_sec" if scope == "full" else "last_checked_sec")
+    known = type(sec) in (int, float) and 0 <= sec <= (duration or 86400)   # NaN·무한대·영상보다 긴 값은 여기서 걸린다
+    if scope == "full" and visual_status == "ok" and known and sec:
+        return {"scope": scope, "message": SCREEN_FULL_MSG.format(math.ceil(sec))}
+    if scope == "partial" and visual_status == "ok" and known:
+        return {"scope": scope, "message": SCREEN_PARTIAL_MSG.format(*divmod(int(sec), 60))}
+    if scope == "none" and visual_status in VISUAL_FAILED:
+        return {"scope": scope, "message": SCREEN_NONE_MSG}
+    return None
+
+
 def _check_shape(out: dict) -> None:
     """D10: 출력 키 = 계약 표. assert 가 아니라 예외(-O 에서도 동작)."""
-    bad = set(out) != TOP_KEYS or set(out["coverage"]) != COVERAGE_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
+    bad = set(out) - OPTIONAL_TOP_KEYS != TOP_KEYS or set(out["coverage"]) != COVERAGE_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
         or any(set(h) != HIT_KEYS for h in out["hits"]) \
         or (out["axes"] is not None and any(set(a) != AXIS_KEYS for a in out["axes"].values()))
     if bad:

@@ -17,7 +17,7 @@ DB: service_role 이 아니라 전용 최소 권한 역할 lavcca_llm_proxy 로 
   ③ 작업 토큰(jobtoken, dispatcher 발급): job·attempt 가 ②와 같음
   ④ DB(모든 경로가 같은 lavcca_sandbox_live): lane=sandbox · running · 현재 attempt · 그 attempt 에 묶인 열린 예약
      → 토큰 만료(4800초)와 상관없이 작업 종료·정산·attempt 변경 즉시 그 토큰으로는 아무것도 못 한다.
-단계(0015, LLM_STAGE_BUDGET=true 일 때만): 엔진이 x-lavcca-stage(transcribe·refine·ocr·stage1·tier2·genre·risk) 를 보내면 DB 가
+단계(0015, LLM_STAGE_BUDGET=true 일 때만): 엔진이 x-lavcca-stage(transcribe·refine·ocr·stage1·tier2·genre·risk·visual) 를 보내면 DB 가
   risk 가 아닌 호출에 "위험 판정 보호 몫"을 남기게 한다. 누락·목록 밖은 other(가장 제한적). stage 는 상한·예약을 바꾸지 못한다(DB 가 판단).
   예산 거부 본문에 google.rpc.ErrorInfo(reason=코드, metadata.scope=job_cap|risk_reserved, stage) — 엔진 연동 계약.
   워커는 엔진 전에 잰 영상 길이를 PATCH jobs {"video_sec": 초} 로 보낸다 → lavcca_sandbox_set_video_sec(길이 비례 상한, 시도당 1번).
@@ -71,7 +71,7 @@ EMBED_MAX_BYTES = 32 * 1024         # 질의 글 상한(모델 입력 한도 8,1
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
 BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
 BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED")
-STAGES = ("transcribe", "refine", "ocr", "stage1", "tier2", "genre", "risk", "other")   # 0015 llm_calls_stage_check 와 같다
+STAGES = ("transcribe", "refine", "ocr", "stage1", "tier2", "genre", "risk", "visual", "other")   # 0026 llm_calls_stage_check 와 같다(0026 전 DB 는 visual 을 other 로 적는다)
 VIDEO_SEC_MAX = 3600                # 0015 sandbox_job_video.video_sec 범위와 같다
 JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}   # + video_sec(단독, 0015)
 WORKER_STATUSES = {"running", "ok", "partial", "failed", "retry_later"}

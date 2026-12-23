@@ -1230,3 +1230,51 @@ def test_complete_result_never_skips_the_daily_limit():
     rep, jr = _engine()
     job = dict(_job("j1"), error=None)
     assert cr.system_partial(job, cr.build(job, rep, jr), dict(jr, copyright_fail_reason="timeout"), rep) is False
+
+
+# ── PM 71차 2절: 화면을 어디까지 봤는지, EV-4: 화면 판정 단계 ─────────────────────────────
+def _screen(cov, status="ok", stage=None, key="llm_result_unknown", unchecked=("A07",), items=None):
+    rep, jr = _engine(version="risk-labels/v2.4.2", items=items)
+    rep["meta"].update({"screen_coverage": cov} if cov is not None else {}, **({key: [{"stage": s} for s in stage]} if stage else {}))
+    rep["risk_scoring"]["visual"] = {"status": status}
+    why = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames"}.get(status)
+    for c in unchecked if why else ():
+        rep["risk_scoring"]["items"][c]["visual_unchecked"] = {"reason": why, "labels": [c + "L01"]}
+    return cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+@pytest.mark.parametrize("cov,status,want", [
+    ({"scope": "full", "max_gap_sec": 6.2, "last_checked_sec": 280}, "ok",
+     ("full", "영상 전체 시간 범위에서 화면을 최대 약 7초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다.")),
+    ({"scope": "partial", "max_gap_sec": None, "last_checked_sec": 183.9}, "ok",
+     ("partial", "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 03분 03초입니다.")),
+    *[({"scope": "none", "max_gap_sec": None, "last_checked_sec": None}, s,
+       ("none", "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다.")) for s in ("failed", "no_frames", "budget_exceeded")],
+    # 추정하지 않는다: 기록 없음, 화면 없음, 값 없음·이상, 화면 분석 상태와 어긋남
+    (None, "ok", None), ("full", "ok", None), ({"scope": "no_screen"}, "ok", None), ({"scope": "새 값", "max_gap_sec": 5}, "ok", None),
+    *[({"scope": "full", "max_gap_sec": v}, "ok", None) for v in (None, 0, -1, True, "6", float("nan"), float("inf"), 9999)],
+    ({"scope": "partial", "last_checked_sec": 0.0}, "ok", ("partial", "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 00분 00초입니다.")),
+    ({"scope": "partial", "last_checked_sec": None}, "ok", None),
+    ({"scope": "full", "max_gap_sec": 5}, "failed", None), ({"scope": "partial", "last_checked_sec": 5}, "no_frames", None),
+    ({"scope": "none"}, "ok", None)])
+def test_screen_coverage_says_only_what_the_engine_recorded(cov, status, want):
+    out = _screen(cov, status)
+    assert out.get("screen_coverage") == (None if want is None else {"scope": want[0], "message": want[1]})
+    assert set(out) - {"screen_coverage"} == cr.PUBLIC_TOP_KEYS
+    plain = _screen(None, status)
+    assert {k: v for k, v in out.items() if k not in ("screen_coverage", "generated_at")} == {k: v for k, v in plain.items() if k != "generated_at"}   # 등급·상태는 그대로
+
+
+@pytest.mark.parametrize("key,status", [("llm_result_unknown", "failed"), ("llm_budget_exceeded", "budget_exceeded")])
+def test_lost_screen_call_touches_only_the_items_it_was_for(key, status):
+    code = {v: k for k, v in cr.ITEM_ID.items()}
+    by = lambda out: {code[i["item_id"]]: (i["level"], i["check_status"]) for i in out["items"]}
+    base = by(_screen(None, "ok"))["A05"]
+    assert base[0] == "SAFE"
+    out = _screen(None, status, ["visual"], key)
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE"
+    assert by(out)["A07"] == (None, "undetermined") and by(out)["A05"] == base
+    both = _screen(None, status, ["visual", "risk"], key, items={"A01": _item("NOT_CHECKED", "evaluation_failed" if status == "failed" else "budget_exceeded", None)})
+    assert by(both)["A01"][0] is None and by(both)["A05"] == base
+    for bad in (_screen(None, "ok", ["visual"], key), _screen(None, status, ["visual", "stage1"], key)):   # 기록이 어긋나거나 범위를 모르는 단계가 섞임
+        assert by(bad)["A05"] == (None, "undetermined")

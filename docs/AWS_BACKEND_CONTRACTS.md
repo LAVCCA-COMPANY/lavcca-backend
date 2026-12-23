@@ -27,6 +27,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - 과거 작업은 DB 상태가 `partial` 인 채로 조회 때만 실패로 읽는다. 목록은 `partial` 행의 원본을 읽어 판단하며 확인 전체 시간 상한은 3초다 — 저장소가 느려 확인하지 못한 행은 `finished` 로 보일 수 있다(상세는 항상 `failed`). S-8 "목록은 S3 를 읽지 않는다"의 임시 예외(PM 56차 §3).
 - **선택 칸 `copyright.check_status`(PM 57차 결정):** 실패 결과에만, 저작권을 요청했고 저장된 원본으로 검사 성패를 아는 경우에만 실린다. 값은 `"checked"`(검사는 유효하게 끝났고 결과는 제공하지 않음)·`"failed"`(검사 실패). 지금은 과거 `partial` 작업을 조회 때 실패로 읽는 경우에만 실리고, DB 상태가 `failed` 인 작업은 원본을 읽지 않으므로 칸이 없다. `status`·`level`·`suggestion` 과 그 허용 값은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
 - **선택 칸 `copyright.music_checked`(PM 62차 결정):** 저작권 검사가 끝난 결과(`status: "ok"`)에서 엔진이 음악 분석을 끈 채 검사했다고 기록한 경우에만 `false` 로 실린다. 뜻은 "영상 속 음악은 검사하지 않았다"이며, 이때 `level: "SAFE"` 를 음악까지 안전하다는 뜻으로 표시하면 안 된다. **`true` 는 보내지 않는다** — 엔진의 `music_enabled: true` 는 설정값이고 음악 분석기가 실패해도 true 라서 검사 완료의 증거가 아니다. 칸이 없으면 "모름"이다(기록이 없는 과거 결과 포함). `status`·`level`·`suggestion` 은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
+- **선택 칸 `screen_coverage`(PM 71차 결정, 후보 — 미배포):** `{"scope": "full"|"partial"|"none", "message": "<고객 문구>"}`. 화면을 어디까지 확인했는지 알린다. 엔진 기록(`meta.screen_coverage`)이 있고 화면 분석 상태와 맞을 때만 실린다.
+  - **칸이 없으면 모른다는 뜻이다.** 옛 결과, 소리만 있는 파일, 기록이 어긋난 결과에는 없다. 클라이언트는 문구를 지어내지 않고 아무것도 표시하지 않는다.
+  - 클라이언트는 `message` 를 그대로 보여 준다. `scope` 는 표시 방식(안내·주의)을 고를 때만 쓴다. `full` 도 모든 장면을 봤다는 뜻이 아니다.
+  - 등급·상태·`coverage`·`error` 와 독립이다. 이 칸 때문에 다른 값이 바뀌지 않는다. 저작권 검사의 화면 표본은 포함하지 않는다.
 - **저작권 검사 정상 종료 + 저작권 항목 판정 불가(#195, PM 64·65차):** 엔진이 저작권 항목에 "이미지 검색을 끝내지 못했다"(`risk_scoring.items.B03.search_incomplete: true`)고 기록하면, 새 칸이나 새 값 없이 **기존 값의 다음 조합**으로 답한다.
   - `copyright` 는 그대로다: `status: "ok"`, `level` 은 찾은 등급(`CARE`·`ALERT`·`DANGER`), `suggestion` 포함.
   - `items[]` 의 저작권 항목만 `check_status: "undetermined"`, `check_reason: "undetermined"`, `needs_review: true` 이고, 그 항목의 `level` 은 `copyright.level` 과 **같다.**
