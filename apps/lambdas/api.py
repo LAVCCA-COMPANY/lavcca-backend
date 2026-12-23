@@ -54,6 +54,7 @@ import os
 import re
 import unicodedata
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import customer_result
@@ -316,7 +317,7 @@ def _keyed_result(res):
 
 # 목록(S-8, PM 2026-12-21). 결과 상태(완료·부분)는 요청 시점 변환으로만 알 수 있다(S3 2회) — 목록은 작업마다 S3 를 읽지 않는다.
 # 그래서 끝난 작업(ok·partial)은 성공·완전 분석을 뜻하지 않는 "finished" 로만 보이고, 완료·부분은 GET /jobs/{id} 가 답한다.
-LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes"   # error·경로·비용·user_id 없음
+LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes,report_prefix"   # error·비용·user_id 없음. report_prefix 는 미판정 확인에만 쓰고 내보내지 않는다
 LIST_DISPLAY = dict(DISPLAY_STATUS, ok="finished", partial="finished")
 LIST_DEFAULT, LIST_MAX = 20, 50
 CURSOR_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(\+00:00|Z)\Z")
@@ -348,9 +349,15 @@ def list_jobs(user, query):
     rows = supabase().select("jobs", params)
     page, more = rows[:limit], len(rows) > limit
     last = page[-1] if page else None
+    # PM 55차: 필수 분석이 전부 미판정인 과거 partial 은 목록에서도 실패(상세·/result·/files 와 같은 뜻). partial 행만 원본을 읽는다
+    old = [j for j in page if j["status"] == "partial"]
+    if old:
+        s3()   # 스레드보다 먼저 만든다
+        with ThreadPoolExecutor(8) as ex:
+            lost = {j["id"] for j, x in zip(old, ex.map(_nothing_judged, old)) if x}
     return _resp(200, {
-        "jobs": [{"job_id": j["id"], "display_status": LIST_DISPLAY[j["status"]], "input_name": j.get("input_name"),
-                  "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
+        "jobs": [{"job_id": j["id"], "display_status": "failed" if old and j["id"] in lost else LIST_DISPLAY[j["status"]],
+                  "input_name": j.get("input_name"), "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
                   "submitted_at": j.get("submitted_at"), "finished_at": j.get("finished_at"),
                   "size_bytes": j.get("input_bytes")} for j in page],   # 영상 길이는 작업 행에 없다 — 내지 않는다
         "next_cursor": base64.urlsafe_b64encode(json.dumps([last["created_at"], last["id"]]).encode()).decode().rstrip("=")
