@@ -1111,9 +1111,9 @@ def test_pdf_not_reached_is_none(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("msg,cause,exempt", [
     ("503 UNAVAILABLE", None, True), ("429 RESOURCE_EXHAUSTED", None, True),
-    ("lavcca-proxy: UPSTREAM_ERROR", None, False), ("timed out", "ReadTimeout", False)])
+    ("lavcca-proxy: UPSTREAM_ERROR", None, True), ("timed out", "ReadTimeout", True), ("lavcca-proxy: LLM_BUDGET_EXCEEDED", None, False)])
 def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, monkeypatch, msg, cause, exempt):
-    """PM 62차: 전사가 일시 장애로 실패하면 다시 돌리지 않되, retry_later 이던 때의 한도 면제 자격은 잇는다. 응답을 잃은 것은 차감(PM 60차 A안)."""
+    """PM 62차: 전사가 일시 장애로 실패하면 다시 돌리지 않되, retry_later 이던 때의 한도 면제 자격은 잇는다. 응답을 잃은 것도 면제 후보(PM 72차), 한도 도달은 차감."""
     import ast
     src = (Path(__file__).parents[2] / "lambdas" / "customer_result.py").read_text(encoding="utf-8")
     kept = next(ast.literal_eval(n.value) for n in ast.parse(src).body
@@ -1125,7 +1125,7 @@ def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, m
         raise TransientAPIError(f"Gemini 전사 일시 장애: {msg}", 30.0) from lost
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
-    assert code != 75 and res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: ")
+    assert code != 75 and res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: " if exempt else "LLM_BUDGET_EXCEEDED: ")
     assert res["error"].startswith(kept) is exempt
 
 

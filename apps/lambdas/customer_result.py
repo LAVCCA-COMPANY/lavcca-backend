@@ -130,11 +130,12 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 TIER2_HELD = "Tier2 판정 보류: "
 
 # S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
-# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)의
-# 전체 실패는 넣지 않는다(PM 60차. 응답 유실로 생긴 부분 분석만 PM 71차부터 면제 후보 — system_partial). "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
+# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)의
+# 전체 실패는 넣지 않는다. 공급자 응답 유실(LLM_RESULT_UNKNOWN)은 전체 실패(PM 72차, 60차 결정 대체)도 부분 분석(71차, system_partial)도 면제 후보다.
+# 하루 상한(DAILY_FAULT_EXEMPT_MAX)은 다른 서버 귀책과 함께 쓴다. 한도 도달이 섞이면 워커가 LLM_BUDGET_EXCEEDED 로 적는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
 # 필수 분석이 일시 장애로 전부 실패: 전에는 partial(변환 불가)로 면제 후보였다 → failed 로 바뀐 뒤에도 자격만 잇는다(PM 2026-12-23).
 # 워커 문구와 글자가 같아야 한다. 그 밖의 LLM_* 실패는 전처럼 차감
-KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: 전 항목 미판정", "LLM_RESULT_UNKNOWN: 전 항목 미판정")
+KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: 전 항목 미판정", "LLM_RESULT_UNKNOWN: ")
 SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
                          "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
                          "태스크 중지 요청", "Gemini 일시 장애",

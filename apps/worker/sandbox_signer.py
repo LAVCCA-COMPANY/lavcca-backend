@@ -94,9 +94,12 @@ def caller_gone(conn) -> bool:
         return True
 
 
+VISION_YIELD_SEC = 120   # Vision 은 자기보다 이만큼 늦게 온 필수 판정까지만 먼저 보낸다 — 끝없이 양보하면 엔진 제한(900초)을 넘겨 화면이 미검사가 된다(PM 72차)
+
+
 class Line:
     """자리가 없어 거절된 요청의 줄(작업마다 하나). 저마다 다시 물으면 방금 끝난 요청의 다음 것이 빈자리를 먼저 채워, 필수 판정 하나가
-    수십 분 기다릴 수 있다(PM 71차 7절 모의). 맨 앞 하나만 묻는다: 필수 판정·상태 기록이 Vision 보다, 같은 종류는 온 순서대로.
+    수십 분 기다릴 수 있다(PM 71차 7절 모의). 맨 앞 하나만 묻는다: 필수 판정·상태 기록이 Vision 보다 먼저(VISION_YIELD_SEC 까지만), 같은 종류는 온 순서대로.
     shortcut: 다른 작업의 줄은 모른다(묻는 간격이 같아 고르게 얻는다), 작업별 몫을 정하려면 DB 나 대기열이 필요하다"""
 
     def __init__(self):
@@ -155,7 +158,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         vision = path_qs.startswith("/v1/")
         try:
             with VISION_SLOTS if vision else contextlib.nullcontext():
-                me = (vision, next(ARRIVAL))
+                me = (time.monotonic() + (VISION_YIELD_SEC if vision else 0), next(ARRIVAL))
                 try:
                     while True:
                         if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다

@@ -493,7 +493,7 @@ def test_only_server_recorded_system_faults_are_exempt_from_the_daily_limit():
     assert "BUDGET_EXCEEDED: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES)
     assert cr.job_error("failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부")["code"] == "ANALYSIS_LIMIT_REACHED"
     not_exempt = ("NoSpeechError: x", "NoAudioError: x", "VIDEO_TOO_LONG: x", "VIDEO_UNREADABLE: x", "LLM_BUDGET_EXCEEDED: x",
-                  "LLM_RESULT_UNKNOWN: x", "RuntimeError: x", "KeyError: 'a'", "TransientAPIError: Gemini 429", "")
+                  "RuntimeError: x", "KeyError: 'a'", "TransientAPIError: Gemini 429", "")
     assert not [e for e in not_exempt if e.startswith(cr.SYSTEM_FAULT_PREFIXES)]
     # 워커·dispatcher 가 실제로 적는 문구
     for e in ("리포트 3종 중 누락 있음(위 로그 참조)", "S3 업로드 실패: ClientError: x", "판정 누락: A축", "BUDGET_HOLD: 예산 확인에서 실행 거부",
@@ -780,7 +780,7 @@ def test_pre_run_rejections_are_all_server_fault():
     for code in ("BUDGET_EXCEEDED", "BUDGET_HOLD", "BUDGET_UNAVAILABLE", "HALTED", "JOB_NOT_FOUND"):
         assert f"{code}: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES), code
     assert "태스크 기동 실패: CannotPullContainerError".startswith(cr.SYSTEM_FAULT_PREFIXES)   # L-1(7차): 증명된 기동 실패
-    for charged in ("태스크 중지(exit=137): x", "태스크 중지(exit=None): x", "LLM_BUDGET_EXCEEDED: x", "LLM_RESULT_UNKNOWN: x"):   # L-2·L-3: 현행 차감
+    for charged in ("태스크 중지(exit=137): x", "태스크 중지(exit=None): x", "LLM_BUDGET_EXCEEDED: x"):   # L-2·L-3: 현행 차감
         assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
 
 
@@ -1004,13 +1004,14 @@ def test_casedb_evidence_in_job_result_never_reaches_customer():
 
 
 def test_all_judgments_lost_keeps_exemption_without_widening_it():
-    """필수 분석 전부 실패가 partial → failed 로 바뀌어도 면제 자격은 그대로, 다른 LLM_* 실패는 전처럼 차감. 고객 코드도 그대로."""
+    """필수 분석 전부 실패가 partial → failed 로 바뀌어도 면제 자격은 그대로. 응답 유실은 모두 면제 후보(PM 72차), 한도 도달은 전처럼 차감. 고객 코드도 그대로."""
     for head, code in (("LLM_BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"), ("LLM_RESULT_UNKNOWN", "RESULT_UNCONFIRMED")):
         lost = f"{head}: 전 항목 미판정(단계 risk) — SAFE 로 읽지 말 것"
         assert lost.startswith(cr.SYSTEM_FAULT_PREFIXES) and cr.job_error("failed", lost)["code"] == code
         for charged in (f"{head}: 분석 예산 한도로 일부 미판정(단계 risk)", f"{head}: LLM 결과 불명확으로 일부 미판정(단계 risk)",
                         f"{head}: 분석 예산 한도로 중단. x", f"{head}: x"):
-            assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
+            assert charged.startswith(cr.SYSTEM_FAULT_PREFIXES) is (head == "LLM_RESULT_UNKNOWN"), charged
+    assert not "LLM_RESULT_UNKNOWN_X: x".startswith(cr.SYSTEM_FAULT_PREFIXES)   # 앞머리가 비슷한 다른 기록은 넣지 않는다
 
 
 # ── G-05(PM 58차): Tier2 보류만 남은 partial 은 등급을 유지한다 ─────────────────

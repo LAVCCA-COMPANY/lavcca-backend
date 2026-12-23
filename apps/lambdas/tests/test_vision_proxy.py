@@ -213,11 +213,12 @@ def test_request_is_not_resent_unless_the_proxy_never_ran(monkeypatch, code, bod
 
 
 def test_waiting_line_puts_required_calls_first_then_oldest(monkeypatch):
-    """PM 71차 7절: 빈자리를 방금 온 요청이 가로채지 않는다. 필수 판정(False)이 Vision(True)보다, 같은 종류는 온 순서대로."""
+    """PM 71차 7절: 빈자리를 방금 온 요청이 가로채지 않는다. 필수 판정이 Vision 보다(120초까지만), 같은 종류는 온 순서대로."""
     now = [100.0]
     monkeypatch.setattr(sandbox_signer, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
     line = sandbox_signer.Line()
-    old_vision, llm, new_vision, late_llm = (True, 1), (False, 2), (True, 3), (False, 4)
+    at = lambda sec, n, vision=False: (100 + sec + (sandbox_signer.VISION_YIELD_SEC if vision else 0), n)
+    old_vision, llm, new_vision, late_llm = at(0, 1, True), at(1, 2), at(2, 3, True), at(3, 4)
     assert line.my_turn(old_vision) and line.my_turn(new_vision)   # 거절이 없으면 줄이 없다
     line.refused(old_vision), line.refused(llm)
     assert not line.my_turn(late_llm) and not line.my_turn(new_vision)   # 묻는 간격 안에는 아무도 묻지 않고, 새 요청은 줄 뒤에 선다
@@ -227,6 +228,7 @@ def test_waiting_line_puts_required_calls_first_then_oldest(monkeypatch):
         order += [next(m for m in (new_vision, late_llm, old_vision, llm) if m in line.waiting and line.my_turn(m))]
         assert not any(line.my_turn(m) for m in list(line.waiting))      # 한 번에 하나만 묻는다
     assert order == [llm, late_llm, old_vision, new_vision]
+    assert at(119, 6) < at(0, 5, True) < at(121, 7)                       # 필수 판정이 계속 들어와도 Vision 은 끝내 보내진다(PM 72차)
     line.refused(llm)
     line.leave(llm)                                                       # 부른 쪽이 포기한 요청이 줄을 막지 않는다
     now[0] += 1.1

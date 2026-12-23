@@ -7,7 +7,7 @@ check "기준 상태(0001~0012 + 기존 데이터)" base
 check "0016 적용(canceled 상태)" mig migrations/0016_jobs_canceled.sql
 C0="$(checksum)"
 schema > "$WORK/schema_before.sql"
-FAULT="array['리포트 3종 중 누락','S3 업로드 실패','제한 시간','대기열 지연 한도 초과','BUDGET_','HALTED']"   # 서버 귀책 앞머리(시험용 일부)
+FAULT="array['리포트 3종 중 누락','S3 업로드 실패','제한 시간','대기열 지연 한도 초과','BUDGET_','HALTED','LLM_RESULT_UNKNOWN: ']"   # 서버 귀책 앞머리(시험용 일부)
 old() { svc "select public.lavcca_create_job('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2)" | tail -1; }
 v2() { svc "select public.lavcca_create_job_v2('$1', '$C1', 'uploads/$1/a.mp4', 'a.mp4', true, $2, $3, ${4:-$FAULT}, ${5:-array[]::text[]})" | tail -1; }
 setjob() { sql postgres -c "update public.jobs set status = '$2', error = $3 where id = '$1'" >/dev/null; }
@@ -60,7 +60,10 @@ check "앞머리가 아닌 위치의 문구는 면제 안 함" same "$(v2 n2 2 3
 setjob n1 failed "'LLM_BUDGET_EXCEEDED: 분석 예산 한도로 중단'"
 check "실행 중 한도 도달은 면제 안 함" same "$(v2 n2 2 3)" f
 setjob n1 failed "'LLM_RESULT_UNKNOWN: x'"
-check "응답 불명확은 면제 안 함" same "$(v2 n2 2 3)" f
+check "응답 유실로 전체 실패는 면제 → 생성(PM 72차)" same "$(v2 n2u 2 3)" t
+setjob n2u failed "'LLM_RESULT_UNKNOWN: LLM 결과 불명확(과금 여부 모름) — x'"
+check "  반복 실패로 상한을 넘기지 못함: 면제 3건에 상한 2 → 거부" same "$(v2 n2v 1 2)" f
+sql postgres -c "delete from public.jobs where id = 'n2u'" >/dev/null
 setjob n1 failed "'제한 시간 900초 초과'"
 check "서버 귀책 실패(시간 초과)는 면제 → 생성" same "$(v2 n2 2 3)" t
 check "면제 상한 1: 면제 2건 중 1건만 → 거부" same "$(v2 n3 3 1)" f
