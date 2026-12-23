@@ -18,8 +18,20 @@ NEW = "risk-labels/v2.4.10"
 JOB = {"id": "e" * 32, "input_name": "a.mp4", "finished_at": "2026-12-21T10:00:00+09:00"}
 
 
-def _build(name, version=NEW, media=None, drop=False, only_first=False):
+def _sound(report, heard):
+    """v2.4.10 엔진이 남기는 모양: 들었으면 audio_bytes 가 있고 소리 라벨이 unchecked_labels 에 없다. 못 들었으면 그 반대."""
+    scoring = report["risk_scoring"]
+    for v in scoring["items"].values():
+        rest = [x for x in v.get("unchecked_labels") or [] if x not in cr.AUDIO_LABELS]
+        v["unchecked_labels"] = rest if heard else rest + [x for x in v.get("unchecked_labels") or [] if x in cr.AUDIO_LABELS]
+    if heard and scoring.get("visual"):
+        scoring["visual"]["audio_bytes"] = 1000
+
+
+def _build(name, version=NEW, media=None, drop=False, only_first=False, heard=True):
     c = copy.deepcopy(CASES[name])
+    if version == NEW:
+        _sound(c["report"], heard)
     c["report"]["risk_scoring"]["version"] = version
     frames = [h for h in c["report"]["risk_scoring"]["hits"] if h.get("location") == "frame"]
     for h in frames[:1] if only_first else frames:
@@ -35,10 +47,26 @@ def _described(out):
     return [h for h in out["hits"] if any(o["location"] in cr.DESCRIBED for o in h["occurrences"])]
 
 
-@pytest.mark.parametrize("name", sorted(k for k in CASES if not k.startswith("c11_")))
+HEARD = sorted(k for k, c in CASES.items() if not k.startswith("c11_") and (c["report"]["risk_scoring"].get("visual") or {}).get("status") == "ok")
+UNHEARD = sorted(k for k in CASES if not k.startswith("c11_") and k not in HEARD)
+AUDIO_ITEMS = {cr.ITEM_ID[c] for c in ("A04", "A05", "A06", "A07", "B04", "C02")}
+
+
+@pytest.mark.parametrize("name", HEARD)
 def test_same_input_converts_the_same_under_the_new_version(name):
-    """evidence_media 가 화면("frames")이면 새 판도 v2.4.2 와 같은 고객 결과 — 등급·항목·히트가 달라지지 않는다."""
-    assert _build(name) == _build(name, "risk-labels/v2.4.2")
+    """화면·소리 분석이 끝났고 evidence_media 가 화면("frames")이면 새 판도 등급·항목·히트가 v2.4.2 와 같다.
+    v2.4.2 는 소리 라벨을 늘 못 보므로 '일부 매체 미지원' 표시만 다를 수 있다."""
+    new, old = _build(name), _build(name, "risk-labels/v2.4.2")
+    pick = lambda o: ([(i["item_id"], i["level"], i["hit_count"]) for i in o["items"]], o["hits"], o["axes"], o["status"])  # noqa: E731
+    assert pick(new) == pick(old)
+
+
+@pytest.mark.parametrize("name", UNHEARD)
+def test_when_the_screen_call_did_not_finish_sound_is_not_safe_either(name):
+    """소리는 화면 호출에 붙는다 — 화면 분석이 꺼졌거나 실패했으면 소리도 못 들은 것이다."""
+    out, old = _build(name, heard=False), _build(name, "risk-labels/v2.4.2")
+    assert not [i for i in out["items"] if i["item_id"] in AUDIO_ITEMS and i["level"] == "SAFE"] and out["status"] == "partial"
+    assert out["hits"] == old["hits"]
 
 
 @pytest.mark.parametrize("media", ["frames", "on_screen_text", "external_material"])
@@ -99,21 +127,48 @@ def test_unchecked_screen_is_still_not_safe_under_the_new_version(name):
     assert any(i["check_reason"] == "visual_incomplete" for i in out["items"]) or out["coverage"]["status"] != "full"
 
 
-def _skipped(value):
-    c = copy.deepcopy(CASES["c03_visual_ok_no_hit"])
+def _skipped(value, name="c03_visual_ok_no_hit"):
+    c = copy.deepcopy(CASES[name])
     c["report"]["risk_scoring"]["version"] = NEW
-    c["report"]["risk_scoring"]["visual"]["audio_skipped"] = value
+    _sound(c["report"], heard=False)
+    if value is not None:
+        c["report"]["risk_scoring"]["visual"]["audio_skipped"] = value
     job = dict(JOB, status=c["job"]["status"], include_copyright=c["job_result"]["copyright_requested"], error=c["job"]["error"])
     return cr.build(job, c["report"], c["job_result"])
 
 
-@pytest.mark.parametrize("why", ["too_large", "empty", "extract_failed: CalledProcessError"])
-def test_sound_that_was_not_heard_is_not_reported_as_checked(why):
-    """소리를 붙이지 못한 결과는 완전 분석·SAFE 로 보이지 않는다. 확인된 위험 등급은 그대로."""
-    base, out = _build("c03_visual_ok_no_hit"), _skipped(why)
-    assert any(i["level"] == "SAFE" for i in base["items"]) and not any(i["level"] == "SAFE" for i in out["items"])
-    assert out["status"] == "partial" and why not in json.dumps(out, ensure_ascii=False)
-    assert [h["hit_level"] for h in out["hits"]] == [h["hit_level"] for h in base["hits"]]
+@pytest.mark.parametrize("name", HEARD)
+@pytest.mark.parametrize("why", ["too_large", "empty", "extract_failed: CalledProcessError", None])
+def test_sound_that_was_not_heard_is_not_reported_as_checked(why, name):
+    """소리를 못 들었으면(None = 소리 끔, 엔진 기록 없음) 소리 라벨이 있는 항목만 미완료다. 다른 항목과 확인된 위험은 그대로."""
+    base, out = _build(name), _skipped(why, name)
+    assert out["status"] == "partial" and (why or "audio_skipped") not in json.dumps(out, ensure_ascii=False)
+    assert out["hits"] == base["hits"]
+    for b, o in zip(base["items"], out["items"]):
+        if b["item_id"] not in AUDIO_ITEMS:
+            assert o == b
+        else:
+            assert o["level"] != "SAFE" and o["check_status"] != "checked" and o["check_reason"] != "media_not_supported"
+            assert o["level"] == b["level"] or b["level"] == "SAFE"
+    assert all(out["axes"][a]["check_status"] == "incomplete" and out["axes"][a]["level"] != "SAFE" for a in "AB")
+
+
+def test_unheard_sound_without_item_record_hides_every_safe():
+    """못 들었는데 어느 항목인지 기록이 없으면 추정하지 않는다."""
+    c = copy.deepcopy(CASES["c03_visual_ok_no_hit"])
+    c["report"]["risk_scoring"]["version"] = NEW
+    _sound(c["report"], heard=True)
+    for bad in ({"audio_bytes": None}, {"audio_skipped": "empty"}, {"audio_bytes": 0}, {"audio_bytes": True}):
+        r = copy.deepcopy(c["report"])
+        r["risk_scoring"]["visual"].update(bad)
+        out = cr.build(dict(JOB, status="ok", include_copyright=c["job_result"]["copyright_requested"], error=None), r, c["job_result"])
+        assert out["status"] == "partial"
+        assert not [i for i in out["items"] if i["level"] == "SAFE" and i["item_id"] != cr.ITEM_ID["B03"]]
+
+
+def test_video_without_a_sound_track_is_a_failure_not_a_partial():
+    """소리 트랙이 없는 영상은 엔진이 NoAudioError 로 끝낸다 → 소리 분석 실패와 다른 고객 사유."""
+    assert dict(cr.FAILURE_CODE)["NoAudioError"] == "NO_AUDIO"
 
 
 def test_malformed_skip_record_is_refused():

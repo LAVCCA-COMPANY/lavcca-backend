@@ -32,6 +32,8 @@ VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unch
 # v2.4.3 이후: 화면 호출이 소리도 듣는다. 히트의 location 은 그대로 "frame" 이고 실제로 본 곳은 evidence_media 에 있다
 # → 고객 occurrences.location: 화면·화면 표기·외부 자료 = "frame", 소리 = "audio", 값이 없거나 모르는 값 = "unspecified"(추정하지 않는다)
 EVIDENCE_WHERE = {"frames": "frame", "on_screen_text": "frame", "external_material": "frame", "audio": "audio"}
+# 소리 라벨(엔진 v2.4.10 risk_labels.AUDIO_LABELS). 소리를 듣지 못한 실행은 이 라벨을 항목의 unchecked_labels 에 남긴다
+AUDIO_LABELS = frozenset({"A04L08", "A05L07", "A06L08", "A07L07", "B04L06", "C02L03", "G16L03"})
 DESCRIBED = ("frame", "audio", "unspecified")   # 인용이 고객의 말이 아니라 모델이 쓴 묘사인 위치
 VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)
 VISUAL_FAILED = ("no_frames", "failed", "budget_exceeded")   # 화면 라벨을 보지 못한 상태 — 영향 항목에 visual_unchecked 가 붙는다
@@ -345,14 +347,17 @@ def _suggest(rule, level, location, needs_review) -> dict:
     return {"action": action, "text": ("사람 확인 후 " + text) if needs_review else text}
 
 
-def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
-    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4). visual = 이 항목의 화면 라벨을 보지 못함(E-3·E-4)."""
+def _item_status(code, v, copyright_status, gaps=False, visual=False, unheard=False) -> tuple:
+    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4). visual = 이 항목의 화면 라벨을 보지 못함(E-3·E-4).
+    unheard = 이 항목의 소리 라벨을 듣지 못함(PM 56차)."""
     st, why = v.get("status"), v.get("status_reason")
     if st == "NOT_CHECKED":
         if why not in NOT_CHECKED_RULE:
             raise ConversionError(f"{code}: NOT_CHECKED 사유가 계약 규칙 밖")
         if why == "no_checkable_media" and visual:   # 화면 라벨만 있는 항목: 화면 검사가 실패해 엔진이 '검사할 매체 없음'으로 적었다(E-3)
             return "undetermined", "visual_incomplete"
+        if why == "no_checkable_media" and unheard:
+            return "undetermined", "undetermined"
         return NOT_CHECKED_RULE[why]
     if st == "UNCERTAIN":
         return "undetermined", "undetermined"
@@ -373,6 +378,8 @@ def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
         return "undetermined", "transcript_incomplete"
     if visual:   # E-3·E-4(PM 6차): 화면 판정 실패·한도·프레임 없음 — 미지원 매체(media_not_supported)가 아니다. SAFE 를 내지 않는다
         return "undetermined", "visual_incomplete"
+    if unheard:   # 소리 분석 실패·끔: 미지원 매체가 아니다. SAFE 를 내지 않는다(소리 전용 사유 값은 계약에 없다)
+        return "undetermined", "undetermined"
     if v.get("unchecked_labels"):
         return "partially_checked", "media_not_supported"
     return "checked", None
@@ -507,14 +514,25 @@ def _visual(scoring, version) -> tuple:
             items.add(u["item"])
         else:
             unscoped = True
-    # v2.4.4 이후: 화면 호출에 소리를 붙이지 못하면(추출 실패·빈 소리·용량 초과) 소리 라벨이 판정에서 빠지는데 엔진은 어느 항목인지
-    # 적지 않는다 → 영향 범위 모름(SAFE 를 내지 않는다). shortcut: 전 항목에서 SAFE 가 빠진다, 엔진이 항목별로 적어 주면 그 항목만으로 좁힌다
-    skipped = visual.get("audio_skipped") if isinstance(visual, dict) else None
+    return status, items, unscoped
+
+
+def _unheard(scoring) -> tuple:
+    """소리를 듣는 판(v2.4.3 이후)에서 소리 라벨을 못 본 항목 → (항목 코드 집합, 영향 범위 모름). 근거는 항목의 unchecked_labels 다:
+    추출 실패·용량 초과(audio_skipped)뿐 아니라 기록이 남지 않는 '소리 끔'도 여기 드러난다. 못 들었는데 항목을 모르면 추정하지 않는다."""
+    visual = scoring.get("visual") if isinstance(scoring.get("visual"), dict) else {}
+    skipped, size = visual.get("audio_skipped"), visual.get("audio_bytes")
     if skipped is not None and not isinstance(skipped, str):
         raise ConversionError("visual.audio_skipped 형식")
-    if skipped:
-        unscoped = True
-    return status, items, unscoped
+    items = set()
+    for code, v in scoring["items"].items():
+        labels = v.get("unchecked_labels") if isinstance(v, dict) else None
+        if labels is not None and not (isinstance(labels, list) and all(isinstance(x, str) for x in labels)):
+            raise ConversionError(f"{code}: unchecked_labels 형식")
+        if AUDIO_LABELS & set(labels or ()):
+            items.add(code)
+    heard = visual.get("status") == "ok" and not skipped and isinstance(size, int) and not isinstance(size, bool) and size > 0
+    return items, not heard and not items
 
 
 def _axis(axis, items, unexplained=False) -> dict:
@@ -680,14 +698,17 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     _, vis_items, visual_unscoped = _visual(scoring, version)
-    hits = _hits(job["id"], scoring, _vnum(version) >= VISUAL_VERSION, _vnum(version) > VISUAL_VERSION)
+    split = _vnum(version) > VISUAL_VERSION
+    unheard, audio_unscoped = _unheard(scoring) if split else (set(), False)
+    visual_unscoped = visual_unscoped or audio_unscoped
+    hits = _hits(job["id"], scoring, _vnum(version) >= VISUAL_VERSION, split)
 
     items = []
     for code, (axis, name) in ITEMS.items():
         v = eng[code]
         if not isinstance(v, dict):
             raise ConversionError(f"{code}: 항목 형식")
-        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps), code in vis_items)
+        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps), code in vis_items, code in unheard)
         lv = v.get("level") if v.get("level") in LEVELS else None   # UNKNOWN·null·N/A → null
         if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):   # SAFE → null
             lv = None
