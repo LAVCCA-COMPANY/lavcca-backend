@@ -46,6 +46,8 @@ with allow(sig, grantee) as (values
   ('lavcca_public_llm_record(text, text, numeric, integer, integer, jsonb)', 'lavcca_llm_proxy_public'),
   ('lavcca_public_set_video_sec(text, text, numeric)', 'lavcca_llm_proxy_public'),
   ('lavcca_public_settle(text, text, integer, jsonb)', 'service_role'),
+  ('lavcca_public_vision_gate(text, text, text, text)', 'lavcca_llm_proxy_public'),
+  ('lavcca_public_vision_record(text, text, integer)', 'lavcca_llm_proxy_public'),
   ('lavcca_sandbox_add_steps(text, text, jsonb)', 'lavcca_llm_proxy'),
   ('lavcca_sandbox_authorize(text, text, boolean, numeric)', 'lavcca_llm_proxy'),
   ('lavcca_sandbox_authorize_v2(text, text, boolean, numeric, text)', 'lavcca_llm_proxy'),
@@ -57,6 +59,10 @@ with allow(sig, grantee) as (values
   ('lavcca_sandbox_policy_valid(jsonb)', ''),
   ('lavcca_sandbox_set_video_sec(text, text, numeric)', 'lavcca_llm_proxy'),
   ('lavcca_sandbox_settle(text, text, integer, jsonb)', 'service_role'),
+  ('lavcca_vision_calls_guard()', ''),
+  ('lavcca_vision_cap(jsonb)', ''),
+  ('lavcca_vision_policy_valid(jsonb)', ''),
+  ('lavcca_vision_summary(text, smallint, jsonb)', ''),
   ('rls_auto_enable()', '')
 ), act as (
   select p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as sig,
