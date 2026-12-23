@@ -424,6 +424,13 @@ def casedb_search(meta: dict) -> dict | None:
             "rejected": rejected[:16]}
 
 
+def tier2_held_entry(a: dict) -> bool:
+    """판정이 끝나지 않은 Tier2 문장인가: 보류, 또는 라벨을 읽지 못해 기각됐는데 등급이 DANGER 이거나 등급도 읽지 못한 것
+    (PM 60차 D60-07·61차 2절 — 확정 위험도 SAFE 도 아니다). customer_result.tier2_held_entry 와 같아야 한다."""
+    return a.get("adjudication") == "unverified" or (
+        a.get("adjudication") == "label_rejected" and a.get("severity") not in ("WARNING", "CAUTION", "NONE"))
+
+
 def quality_issues(report: dict) -> tuple[dict, list, list]:
     """(기록용 요약, retry_later 사유, failed 사유).
 
@@ -433,7 +440,7 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     meta = report.get("meta") or {}
     natam = meta.get("natam_evaluation_status")
     adjudicated = (report.get("two_tier") or {}).get("adjudicated") or []
-    unverified = [a for a in adjudicated if a.get("adjudication") == "unverified"]
+    unverified = [a for a in adjudicated if tier2_held_entry(a)]
     budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
     permanent_n = len(unverified) - transient_n - budget_n
@@ -457,6 +464,7 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "natam_evaluation_status": natam,
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
+        "tier2_rejected_held": sum(1 for a in unverified if a["adjudication"] == "label_rejected"),
         "tier2_budget_held": budget_n,
         "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in [*(meta.get("llm_budget_exceeded") or []), *bad_budget]
                                        if isinstance(e, dict)}),
