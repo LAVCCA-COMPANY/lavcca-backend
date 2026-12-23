@@ -169,3 +169,40 @@ def test_worker_stops_when_engine_cannot_use_proxy(monkeypatch, tmp_path):
         worker.check_vision_route(tmp_path)
     f.write_text('VISION_API_URL = os.getenv("VISION_API_URL", "https://vision.googleapis.com/v1/images:annotate")')
     worker.check_vision_route(tmp_path)
+
+
+FULL = json.dumps({"Reason": "ReservedFunctionConcurrentInvocationLimitExceeded", "Type": "User", "message": "Rate Exceeded."}).encode()
+VISION, LLM = "/v1/images:annotate", "/v1beta/models/gemini-2.5-flash:generateContent"
+
+
+def _through_signer(monkeypatch, answers, path=VISION, on_sleep=lambda n: None):
+    """signer 에 요청 하나를 보낸다 → (보낸 횟수, 엔진이 받은 코드 목록)."""
+    a, b = socket.socketpair()
+    sent, codes, naps = [], [], []
+    monkeypatch.setattr(sandbox_signer, "forward", lambda *_, **__: sent.append(1) or answers[min(len(sent), len(answers)) - 1])
+    monkeypatch.setattr(sandbox_signer.time, "sleep", lambda s: naps.append(s) or on_sleep(b))
+    h = sandbox_signer.Handler.__new__(sandbox_signer.Handler)
+    h.path, h.headers, h.rfile, h.connection = path, {"content-length": "2"}, io.BytesIO(b"{}"), a
+    h.cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(
+        get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
+    h._reply = lambda code, *_: codes.append(code)
+    h._handle("POST")
+    a.close(), b.close()
+    assert len(naps) == len(sent) - len(codes)   # 답한 요청만 마지막 시도 뒤에 쉬지 않는다
+    return len(sent), codes
+
+
+def test_vision_waits_for_a_proxy_seat(monkeypatch):
+    """PM 70차 4절: Lambda 자리가 없어 거절된 화면을 버리지 않고 기다렸다 보낸다. Proxy 가 돌지 않았으므로 과금·예약은 없다."""
+    assert _through_signer(monkeypatch, [(429, {}, FULL), (429, {}, FULL), (200, {}, b"{}")]) == (3, [200])
+    assert _through_signer(monkeypatch, [(429, {}, FULL)], on_sleep=lambda s: s.close()) == (1, [])   # 엔진이 포기하면 멈추고 보내지 않는다
+    assert _through_signer(monkeypatch, [(429, {}, FULL), (200, {}, b"{}")], path=LLM) == (1, [429])   # LLM 은 엔진이 직접 다시 보낸다
+
+
+@pytest.mark.parametrize("code,body", [
+    (429, json.dumps(llm_proxy._err(429, "VISION_HTTP_ERROR")).encode()), (429, llm_proxy._err(429, "VISION_HTTP_ERROR")["body"].encode()),
+    (429, b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"},"Reason":"XLimitExceeded"}'), (429, b""), (429, b"<html>"), (429, b"[]"),
+    (429, b'{"Reason":null}'), (403, FULL), (500, FULL), (502, sandbox_signer.UPSTREAM_502), (504, b"{}")])
+def test_vision_is_not_resent_unless_the_proxy_never_ran(monkeypatch, code, body):
+    """보냈을 수 있는 요청은 다시 보내지 않는다(이중 과금 방지)."""
+    assert _through_signer(monkeypatch, [(code, {}, body)]) == (1, [code])

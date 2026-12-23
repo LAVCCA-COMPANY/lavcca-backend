@@ -108,7 +108,7 @@ def test_vision_proxy_on_leaves_no_google_key_in_task():
     worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"][1]
     env = {e["Name"]: e["Value"] for e in worker["Environment"]}
     assert {s["Name"] for s in worker["Secrets"]} == {"YOUTUBE_API_KEY"}
-    assert env["GOOGLE_API_KEY"] == "public-proxy-dummy" and env["VISION_API_URL"] == "http://127.0.0.1:8787/v1/images:annotate"
+    assert env["GOOGLE_API_KEY"] == "public-proxy-dummy" and env["VISION_API_URL"] == "http://127.0.0.1:8787/v1/images:annotate" and env["VISION_TIMEOUT_SEC"] == "900"
     t = yaml.load(_now("lavcca-worker-dev.yaml"), Loader=_Cfn)
     assert t["Parameters"]["PublicVisionProxy"]["Default"] == "false"
     assert t["Rules"]["VisionNeedsProxy"]["Assertions"][0]["Assert"] == {"Fn::Equals": [{"Ref": "PublicLlmProxy"}, "true"]}
