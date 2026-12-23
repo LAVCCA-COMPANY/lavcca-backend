@@ -752,6 +752,7 @@ def run_job(args) -> dict:
     }
     steps = Steps()
     system = None
+    runner = None
     engine_started = False   # 엔진이 시작되기 전에 멈춘 것만 과금 없음이 확실하다
     tmp = None
     try:
@@ -901,9 +902,16 @@ def run_job(args) -> dict:
             result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
         # PM R-D4·60차: 과금 여부를 모르면 자동 재실행하지 않는다(failed, 수동 재처리만). 일시 장애라도 미과금이 확실할 때만 retry_later
-        unknown = (result_unknown(e) or (is_transient and not not_billed(e))) and BUDGET_EXCEEDED not in str(e)
+        # 마지막 실패가 보내기 전 거절이어도, 앞서 저작권 유료 검색을 시작했거나 LLM 응답을 받았으면 다시 돌릴 때 또 과금된다(PM 62차 검수)
+        # 전사 조각은 병렬이라 다른 조각이 응답을 잃었어도 앞 조각의 거절만 올라온다 → 엔진의 결과 불명확 기록도 본다(옛 엔진에는 없을 수 있다)
+        spent = bool(runner and runner.started) or bool(system and (
+            system.cost.summary().get("llm_calls") or getattr(getattr(system, "client", None), "lavcca_unknown_events", None)))
+        unknown = (result_unknown(e) or (is_transient and (spent or not not_billed(e)))) and BUDGET_EXCEEDED not in str(e)
         if unknown:
-            result["error"] = f"{RESULT_UNKNOWN}: LLM 결과 불명확(과금 여부 모름) — 자동 재실행 안 함. {result['error']}"[:500]
+            # 일시 장애로 끝난 것은 PM 61차 전까지 retry_later 라 일일 한도에서 빠졌다 → failed 가 돼도 자격만 잇는다(앞머리는
+            # customer_result.KEPT_EXEMPT_PREFIXES). 응답을 잃은 것(result_unknown)은 PM 60차 확정(A안)대로 차감한다
+            what = "LLM 결과 불명확" if result_unknown(e) else "전 항목 미판정"
+            result["error"] = f"{RESULT_UNKNOWN}: {what}(과금 여부 모름) — 자동 재실행 안 함. {result['error']}"[:500]
         if is_transient and BUDGET_EXCEEDED not in str(e) and not unknown:
             result["status"] = "retry_later"
             result["retry_after_sec"] = retry_after
