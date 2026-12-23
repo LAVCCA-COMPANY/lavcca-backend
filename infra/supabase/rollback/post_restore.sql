@@ -140,7 +140,7 @@ end $$;
 
 -- 함수 실행 권한 전체(0003~0021): 허용 목록 방식. 위 블록들은 0001~0011 의 함수만 닫아서, 0012 이후 함수(SECURITY DEFINER 포함)는
 --   복원 대상 기본 권한 때문에 anon/authenticated 가 실행할 수 있는 채로 남았다(2026-12-22 격리 복원에서 재현: 20개).
---   → public 스키마의 모든 함수(확장 소유 제외)에서 PUBLIC·anon·authenticated·service_role·lavcca_llm_proxy 의 EXECUTE 를 거두고,
+--   → public 스키마의 모든 함수(확장 소유 제외)에서 PUBLIC·anon·authenticated·service_role·lavcca_llm_proxy·lavcca_llm_proxy_public 의 EXECUTE 를 거두고,
 --     아래 목록(마이그레이션이 준 권한과 같다)만 다시 준다. 목록에 없는 함수(새 마이그레이션)는 닫힌 채로 남고 tests/fn_acl_verify.sql 이 실패한다
 --     = 새 함수를 만들면 이 목록과 fn_acl_verify.sql 을 함께 고친다(apps/lambdas/tests/test_restore_fn_acl.py 가 새 함수 이름·grant 구문과의 어긋남을 잡는다).
 --   service_role 은 dev 와 같게 목록의 함수만(트리거 함수의 service_role 실행도 거둔다 — dev 에 없고, 트리거 동작과 무관).
@@ -162,6 +162,7 @@ declare
     'lavcca_create_job_v2(text, uuid, text, text, boolean, integer, integer, text[], text[])',
     'lavcca_create_sandbox_job(text, text, text, text)',
     'lavcca_llm_job_summary(text)',
+    'lavcca_public_settle(text, text, integer, jsonb)',
     'lavcca_sandbox_settle(text, text, integer, jsonb)'
   ];
   px constant text[] := array[
@@ -174,12 +175,24 @@ declare
     'lavcca_sandbox_job_update(text, text, jsonb)',
     'lavcca_sandbox_set_video_sec(text, text, numeric)'
   ];
+  pp constant text[] := array[   -- 0018: 공용 Proxy 전용 역할
+    'lavcca_public_add_steps(text, text, jsonb)',
+    'lavcca_public_authorize(text, text, boolean, numeric, text)',
+    'lavcca_public_job_update(text, text, jsonb)',
+    'lavcca_public_llm_gate(text, text, text, text, numeric, text)',
+    'lavcca_public_llm_record(text, text, numeric, integer, integer, jsonb)'
+  ];
+  has_pp constant boolean := exists (select 1 from pg_roles where rolname = 'lavcca_llm_proxy_public');
   has_px constant boolean := exists (select 1 from pg_roles where rolname = 'lavcca_llm_proxy');
   f record;
 begin
   if not has_px and exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
                              and p.proname || '(' || oidvectortypes(p.proargtypes) || ')' = any (px)) then
     raise warning 'post_restore: lavcca_llm_proxy 역할이 없다 — Proxy 함수 실행 권한을 주지 못했다. 역할을 만든 뒤 다시 실행할 것(fn_acl_verify 가 실패한다 = 서비스 재개 금지)';
+  end if;
+  if not has_pp and exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
+                             and p.proname || '(' || oidvectortypes(p.proargtypes) || ')' = any (pp)) then
+    raise warning 'post_restore: lavcca_llm_proxy_public 역할이 없다 — 공용 Proxy 함수 실행 권한을 주지 못했다. 역할을 만든 뒤 다시 실행할 것(fn_acl_verify 가 실패한다 = 서비스 재개 금지)';
   end if;
   for f in select p.oid::regprocedure as fn, p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as sig
              from pg_proc p
@@ -190,10 +203,15 @@ begin
     if has_px then
       execute format('revoke execute on routine %s from lavcca_llm_proxy', f.fn);
     end if;
+    if has_pp then
+      execute format('revoke execute on routine %s from lavcca_llm_proxy_public', f.fn);
+    end if;
     if f.sig = any (sr) then
       execute format('grant execute on routine %s to service_role', f.fn);
     elsif has_px and f.sig = any (px) then
       execute format('grant execute on routine %s to lavcca_llm_proxy', f.fn);
+    elsif has_pp and f.sig = any (pp) then
+      execute format('grant execute on routine %s to lavcca_llm_proxy_public', f.fn);
     end if;
   end loop;
 end $$;
