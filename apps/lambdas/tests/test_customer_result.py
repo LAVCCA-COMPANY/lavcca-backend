@@ -849,13 +849,24 @@ def test_limit_reason_on_items_without_any_stage_record_hides_safe():
 
 
 @pytest.mark.parametrize("note", [None, "", "  ", 3, ["x"]])
-def test_v239_hit_without_score_note_text_is_not_shown(note):
-    """엔진 v2.3.9 는 모델이 score_note 를 빠뜨려도 칸(None)은 쓴다. 그때 reason 은 내부 근거일 수 있다 — 변환하지 않는다."""
-    h = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
-    h.update(score_note=note, reason="S 0.8: 직접 위협, P 0.6")
-    rep, jr = _engine(hits=[h])
-    with pytest.raises(cr.ConversionError):
-        cr.build_internal(_job("j1"), rep, jr)
+def test_hit_without_score_note_keeps_the_grade_but_drops_the_reason(note):
+    """J-06(PM 65차): 모델이 score_note 를 빠뜨려도 결과 전체를 버리지 않는다. 그때 reason 은 내부 근거일 수 있어 어디에도 옮기지 않는다."""
+    secret = "S 0.8: 직접 위협, P 0.6"
+    h, other = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0), _hit("B01L01", "B01", 40.0, "CARE", 3.0, 4.0)
+    h.update(score_note=note, reason=secret)
+    items = {"A01": _item(level="ALERT"), "B01": _item(level="CARE")}
+    rep, jr = _engine(items=items, hits=[h, other])
+    whole, _ = _engine(items=items, hits=[dict(h, score_note="(내부 근거)"), other])
+    out, want = (cr.build(_job("j1"), r, jr) for r in (rep, whole))
+    assert secret not in json.dumps(cr.build_internal(_job("j1"), rep, jr), ensure_ascii=False)
+    assert [x["needs_review"] for x in out["hits"]] == [True, False]
+    assert out["hits"][0]["evidence"]["reason"] == cr.REASON_HIDDEN_MSG
+    assert [i["item_id"] for i in out["items"] if i["needs_review"]] == [cr.ITEM_ID["A01"]]
+    for r in (out, want):                    # 사람 확인 표시 말고는 score_note 가 있을 때와 같다(등급·상태·인용·항목)
+        for x in r["hits"] + r["items"]:
+            x.pop("needs_review"), x.pop("suggestion", None)
+    assert out == want and out["status"] == "ok" and out["axes"]["A"]["level"] == "ALERT"
+    assert h["reason"] == secret             # 저장된 원본은 바꾸지 않는다
 
 
 @pytest.mark.parametrize("version", ["risk-labels/v2.3.10", "risk-labels/v2.4.0"])
