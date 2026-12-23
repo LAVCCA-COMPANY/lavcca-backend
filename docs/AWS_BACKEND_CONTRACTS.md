@@ -27,6 +27,15 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - 과거 작업은 DB 상태가 `partial` 인 채로 조회 때만 실패로 읽는다. 목록은 `partial` 행의 원본을 읽어 판단하며 확인 전체 시간 상한은 3초다 — 저장소가 느려 확인하지 못한 행은 `finished` 로 보일 수 있다(상세는 항상 `failed`). S-8 "목록은 S3 를 읽지 않는다"의 임시 예외(PM 56차 §3).
 - **선택 칸 `copyright.check_status`(PM 57차 결정):** 실패 결과에만, 저작권을 요청했고 저장된 원본으로 검사 성패를 아는 경우에만 실린다. 값은 `"checked"`(검사는 유효하게 끝났고 결과는 제공하지 않음)·`"failed"`(검사 실패). 지금은 과거 `partial` 작업을 조회 때 실패로 읽는 경우에만 실리고, DB 상태가 `failed` 인 작업은 원본을 읽지 않으므로 칸이 없다. `status`·`level`·`suggestion` 과 그 허용 값은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
 - **선택 칸 `copyright.music_checked`(PM 62차 결정):** 저작권 검사가 끝난 결과(`status: "ok"`)에서 엔진이 음악 분석을 끈 채 검사했다고 기록한 경우에만 `false` 로 실린다. 뜻은 "영상 속 음악은 검사하지 않았다"이며, 이때 `level: "SAFE"` 를 음악까지 안전하다는 뜻으로 표시하면 안 된다. **`true` 는 보내지 않는다** — 엔진의 `music_enabled: true` 는 설정값이고 음악 분석기가 실패해도 true 라서 검사 완료의 증거가 아니다. 칸이 없으면 "모름"이다(기록이 없는 과거 결과 포함). `status`·`level`·`suggestion` 은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
+- **저작권 검사 정상 종료 + 저작권 항목 판정 불가(#195, PM 64·65차):** 엔진이 저작권 항목에 "이미지 검색을 끝내지 못했다"(`risk_scoring.items.B03.search_incomplete: true`)고 기록하면, 새 칸이나 새 값 없이 **기존 값의 다음 조합**으로 답한다.
+  - `copyright` 는 그대로다: `status: "ok"`, `level` 은 찾은 등급(`CARE`·`ALERT`·`DANGER`), `suggestion` 포함.
+  - `items[]` 의 저작권 항목만 `check_status: "undetermined"`, `check_reason: "undetermined"`, `needs_review: true` 이고, 그 항목의 `level` 은 `copyright.level` 과 **같다.**
+  - 전체 결과는 부분 분석이다: `status: "partial"`, `error.code: "ANALYSIS_INCOMPLETE"`, `coverage.incomplete_items` 에 저작권 항목이 들어간다.
+  - **`SAFE` 로는 내보내지 않는다.** 검색을 끝내지 못했는데 등급이 `SAFE` 이거나 두 등급이 다르면 서버가 변환을 거부하고(고객 결과로 만들지 않는다) `GET /jobs/{id}/result` 는 500 `INTERNAL` 로 답한다(고객에게는 결과 조회 실패). 검색을 못 끝낸 원인은 고객에게 알리지 않는다.
+  - 뜻은 "찾은 위험은 있으나 검색을 끝내지 못했다"이다. 클라이언트는 이 조합을 "저작권 검사 완료"로만 표시하면 안 되고, 표시 문구는 서버가 주지 않는다(고객 문구는 PM 승인 대상).
+  - `copyright.music_checked` 와는 **서로 독립이다.** 음악 분석을 껐는지와 이미지 검색을 끝냈는지는 다른 사실이라, 이 조합에서도 `music_checked: false` 가 실리거나 칸이 없을 수 있다. 한쪽으로 다른 쪽을 추정하지 않는다.
+  - 기존 API 경로·칸·허용값은 바뀌지 않는다. 다만 `copyright.status` 가 `"ok"` 이면 저작권 항목이 `"checked"` 여야 한다고 검증하는 클라이언트는 이 결과 전체를 거부한다(프론트 `57000b5`·`d4cc997` 이 그렇다).
+  - **발생 조건과 배포 순서:** 엔진 v2.4.2 는 `search_incomplete` 를 기록하지 않아 이 조합이 나오지 않는다(12/28 E2E 후보에는 해당 없음). 이 값을 기록하는 엔진을 배포하기 전에 ① 이 조합을 받는 프론트 수정 ② 고객 문구 PM 승인 ③ 이 계약 문서 갱신 ④ 독립 검수 ⑤ 호환 프론트의 선행 배포가 끝나야 한다. 되돌릴 때는 엔진을 먼저, 프론트를 나중에 되돌린다.
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
