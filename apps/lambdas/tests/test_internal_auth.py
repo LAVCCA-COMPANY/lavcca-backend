@@ -304,6 +304,7 @@ def test_template_internal_route_is_aws_iam_and_customer_routes_unchanged():
     routes = {m[0]: m[1] for m in re.findall(r'RouteKey:\s*"?([A-Z]+ /[^",]+)"?,(.*)$', TEMPLATE, re.M)}
     assert set(routes) == {"POST /jobs", "POST /jobs/{id}/submit", "GET /jobs/{id}/files", "GET /jobs/{id}", "GET /jobs/{id}/result",
                            "GET /me",     # 마이페이지(PM 58차) — 고객 경로
+                           "POST /jobs/{id}/cancel",   # 고객 취소 — 조건 CustomerCancelOn(기본 닫힘)
                            "GET /jobs",   # 고객 목록(S-8, PM 9차 경로 추가) — 고객 경로라 AWS_IAM 없음(Lambda 가 Supabase 토큰 확인)
                            "GET /internal/v1/me", "ANY /internal/v1/{proxy+}"}   # 고객 GET 2개 = P0-03
     assert "AuthorizationType: AWS_IAM" in routes["GET /internal/v1/me"]

@@ -361,3 +361,14 @@ def test_copyright_check_status_is_only_on_failed_results_read_from_stored_origi
     job = {"id": "j1", "include_copyright": False}
     assert "check_status" not in api.customer_result.build_failed(job, api.customer_result.error_obj("ANALYSIS_FAILED"), True)["copyright"]
     assert api.customer_result.copyright_checked({"id": "j1", "include_copyright": True}, {"copyright": 3}, None) is None   # 읽을 수 없으면 단정하지 않는다
+
+
+def test_customer_cancel_route_exists_only_behind_an_off_by_default_switch():
+    """고객 취소 경로는 템플릿에 있지만 CustomerCancelEnabled=true 일 때만 생긴다 — 기본 배포에서는 게이트웨이가 404."""
+    import re as _re
+    tpl = (Path(__file__).resolve().parents[3] / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    block = tpl[tpl.index("  RouteCancelJob:"):tpl.index("  RouteMe:")]
+    assert "Condition: CustomerCancelOn" in block and 'RouteKey: "POST /jobs/{id}/cancel"' in block
+    assert _re.search(r'CustomerCancelEnabled:\n    Type: String\n    Default: "false"\n    AllowedValues: \["true", "false"\]', tpl)
+    assert 'CustomerCancelOn: !Equals [!Ref CustomerCancelEnabled, "true"]' in tpl
+    assert len(_re.findall(r"CustomerCancelOn", tpl)) == 2   # 조건 정의 1 + 경로 1 — 다른 자원은 이 스위치에 걸리지 않는다
