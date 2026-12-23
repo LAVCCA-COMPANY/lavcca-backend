@@ -180,7 +180,8 @@ declare
     'lavcca_public_authorize(text, text, boolean, numeric, text)',
     'lavcca_public_job_update(text, text, jsonb)',
     'lavcca_public_llm_gate(text, text, text, text, numeric, text)',
-    'lavcca_public_llm_record(text, text, numeric, integer, integer, jsonb)'
+    'lavcca_public_llm_record(text, text, numeric, integer, integer, jsonb)',
+    'lavcca_public_set_video_sec(text, text, numeric)'
   ];
   has_pp constant boolean := exists (select 1 from pg_roles where rolname = 'lavcca_llm_proxy_public');
   has_px constant boolean := exists (select 1 from pg_roles where rolname = 'lavcca_llm_proxy');

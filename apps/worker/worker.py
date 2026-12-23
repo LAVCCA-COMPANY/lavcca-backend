@@ -561,10 +561,15 @@ def max_video_sec() -> int:
     return n
 
 
+# FFmpeg 은 확장자가 아니라 내용으로 형식을 고른다 → 이름만 .mp4 인 DASH·HLS·concat 을 열지 않게 엔진 media_input.py 와 같은 값으로 묶는다
+# (엔진은 이 검사 뒤에 로드되므로 import 하지 않는다). api.py 업로드 허용 확장자 8종이 모두 이 다섯 디먹서로 열린다.
+PROBE_INPUT_ARGS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,avi,mp3,wav"]
+
+
 def probe_duration(path, run=subprocess.run) -> float | None:
     """ffprobe 로 컨테이너 길이(초). 읽을 수 없으면(ffprobe 오류·시간 초과·숫자 아님·0 이하) None."""
     try:
-        r = run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+        r = run(["ffprobe", "-v", "error", *PROBE_INPUT_ARGS, "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
                 capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):

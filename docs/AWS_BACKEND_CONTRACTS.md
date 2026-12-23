@@ -16,7 +16,15 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `POST /jobs/{id}/cancel` (초안, r3.5 — 0016 적용 전 배포 금지) | 200 | `{"job_id", "status": "canceled", "was": "<이전 상태>"}` — uploading·queued·retry_later·running 만. 본인 작업만(남의 작업 = 404). queued·retry_later 는 열린 예약 해제, running 은 reconcile 이 다음 주기(최대 10분)에 태스크 중지, 정산은 실제 실행분. 이용권 환불 없음(PM 결정 사항) |
 | `GET /jobs/{id}/files` | 200 | `{"job_id", "status", "files": [], "expires_in": 600}` — 2026-12-20 P0-01(PM A2)부터 고객 파일 없음(엔진 원본 report.pdf·md 미제공). 내부 경로는 그대로 |
 | `GET /jobs/{id}` | 200 | 고객 계약 r3.4 §2-1 작업 객체(`job_id status display_status input_name source_id include_copyright created_at submitted_at started_at finished_at risk_model error`). `error` 는 §5 주 오류 객체(원문 아님), `source_id` 항상 null. 계약 밖 상태(canceled)는 500. `risk_model` 은 **항상 null**(ai#49: 엔진·라벨 버전은 고객에게 내보내지 않는다 — 웹 검증 때문에 키만 남긴다. 운영 기록은 `_internal/report.json`) |
-| `GET /jobs/{id}/result` | 200 | `lavcca.result/v2`(r3.4 §3 의 판정 규칙 + ai#49 비노출: `engine`·`genre.code`·`hits[].label_code`·`hits[].hit_score` 없음, 항목 코드 대신 `item_id`(`item-01`~`item-15`, 번호 고정, `item-11` = 저작권 항목), `hit_id` = `hit-1`…, `hits[].evidence.reason` 은 항상 고정 안내("판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요.") — 모델이 쓴 판정 근거는 내보내지 않는다(PM 54차). `evidence.quote` 는 엔진이 전사문과 대조한 고객 영상의 말 인용만 내보내고, 화면 히트의 장면 묘사, 제목·설명 히트의 인용, 엔진이 전사문에서 찾지 못한 인용은 같은 고정 안내(위치 표시 `location` 은 그대로). `apps/lambdas/customer_result.py` 가 요청 시점 변환). v1 만 읽는 웹은 schema 불일치로 결과를 거부한다 — **웹(v1·v2 수용판)을 먼저 배포**. ok·partial·failed·retry_later 에서(retry_later 고객 작업은 자동 재투입이 없어 최종 실패로 보인다 — 상태 조회도 `status=failed`, r3.5 후보 M2). uploading·queued·running 은 409 `RESULT_NOT_READY`, 계약 밖 상태(canceled)는 500(상태 조회와 같음), D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
+| `GET /jobs/{id}/result` | 200 | `lavcca.result/v2`(r3.4 §3 의 판정 규칙 + ai#49 비노출: `engine`·`genre.code`·`hits[].label_code`·`hits[].hit_score` 없음, 항목 코드 대신 `item_id`(`item-01`~`item-15`, 번호 고정, `item-11` = 저작권 항목), `hit_id` = `hit-1`…, `hits[].evidence.reason` 은 항상 고정 안내("위험 판단은 표시된 구간과 편집 제안을 참고해 주세요.") — 모델이 쓴 판정 근거는 내보내지 않는다(PM 54차). `evidence.quote` 는 엔진이 전사문과 대조한 고객 영상의 말 인용만 내보내고, 화면 히트의 장면 묘사, 제목·설명 히트의 인용, 엔진이 전사문에서 찾지 못한 인용은 같은 고정 안내(위치 표시 `location` 은 그대로). `apps/lambdas/customer_result.py` 가 요청 시점 변환). v1 만 읽는 웹은 schema 불일치로 결과를 거부한다 — **웹(v1·v2 수용판)을 먼저 배포**. ok·partial·failed·retry_later 에서(retry_later 고객 작업은 자동 재투입이 없어 최종 실패로 보인다 — 상태 조회도 `status=failed`, r3.5 후보 M2). uploading·queued·running 은 409 `RESULT_NOT_READY`, 계약 밖 상태(canceled)는 500(상태 조회와 같음), D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
+
+**필수 분석이 전부 미판정인 작업과 저작권 결과(PM 54차 §3·56차 §4).** 전체 분석 실패와 저작권 검사의 성패는 별개다.
+
+- 필수 위험 분석(A·B 축)이 전부 미판정이면 저작권 검사가 성공했더라도 작업은 **전체 분석 실패**로 답한다: `GET /jobs/{id}`·`/result` 는 `status: "failed"`, `GET /jobs` 는 `display_status: "failed"`, `/files` 는 409. 저작권 결과만 따로 제공하거나 내려받게 하지 않는다.
+- 실패 결과(`status: "failed"`)의 `copyright.status` 는 **이 응답에 저작권 결과를 제공하지 않는다는 뜻이며 검사 실패를 단정하지 않는다.** 요청한 작업이면 `"failed"`, 요청하지 않았으면 `"not_requested"` 이고 `level`·`suggestion` 은 항상 null. 이 값으로 "저작권 검사 실패"를 안내하지 않는다(실패 화면은 `error` 만 쓴다).
+- 실제 저작권 검사 결과와 원본 리포트는 `_internal/` 에 그대로 남는다(DB 상태·S3·정산 변경 없음). 운영 확인은 내부 원본으로 한다.
+- 과거 작업은 DB 상태가 `partial` 인 채로 조회 때만 실패로 읽는다. 목록은 `partial` 행의 원본을 읽어 판단하며 확인 전체 시간 상한은 3초다 — 저장소가 느려 확인하지 못한 행은 `finished` 로 보일 수 있다(상세는 항상 `failed`). S-8 "목록은 S3 를 읽지 않는다"의 임시 예외(PM 56차 §3).
+- 장기 개선(미확정, PM 결정 전): `copyright.status` 에 "제공하지 않음"을 뜻하는 새 값을 두는 안. 조건 — 실패 결과에만 싣고, 프론트가 그 값을 먼저 받아들인 뒤 API 가 낸다(지금 프론트는 `ok`·`failed`·`not_requested` 밖의 값을 계약 위반으로 본다).
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
@@ -365,6 +373,28 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 |---|---|---|---|
 | `lavcca-llm-proxy-upstream-error` | `LlmUpstreamError` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용 Proxy) · `"UPSTREAM_ERROR"` — 사건당 로그 1줄(`code=UPSTREAM_ERROR`) | 5분 합 > 0 |
 | `lavcca-llm-signer-upstream` | `LlmSignerUpstream` | `/lavcca/dev/sandbox-worker` 의 signer 스트림 · `"signer upstream SIGNER_UPSTREAM"` — LLM 경로만(상태 기록 실패는 `signer upstream db`, 안 셈) | 5분 합 > 0 |
+| `lavcca-llm-proxy-db-unavailable` | `DbUnavailable` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용) · `{ $.proxy.err = "db *" }` — DB 연결 실패·끊김·시간 초과 | 5분 합 > 0 |
+
+#### DB 연결 실패 알람 운영 절차 (`lavcca-llm-proxy-db-unavailable`, PM 56차 D56-06 — 코드만, 적용은 별도 승인)
+
+Proxy 는 DB 장애를 503 으로 정상 응답하므로 Lambda `Errors` 에는 보이지 않는다. 이 알람만 알려 준다.
+
+1. 새 작업 제출을 멈춘다. 진행 중인 작업은 강제로 끝내지 않는다.
+2. Proxy 로그에서 `proxy.err` 의 앞부분만 본다(값·주소·비밀값은 찍히지 않는다).
+
+| `err` | 뜻 | 할 일 |
+|---|---|---|
+| `db 53300` | 연결 자리 부족(역할 상한 8) | Proxy 동시성이 8 이하인지, 배포 직후라 옛 연결이 남았는지 확인. 상한·동시성 변경은 PM 승인 |
+| `db 57014` | 문장 제한 15초 초과(잠금 대기) | 오래 열린 트랜잭션 확인 |
+| `db 28…` | 인증 실패 | 비밀번호 교체 여부 확인(`SANDBOX_PROXY_DB_TLS_RUNBOOK.md` 4·5절) |
+| `db InterfaceError`·`db …Error` | 끊김·네트워크·TLS | DB 공급자 상태, CA 인증서 확인 |
+
+3. `record: "FAILED"` 와 같이 찍혔으면 모델은 이미 응답했다. 그 호출은 최대액이 pending 으로 남으므로 **다시 보내지 않고** 정산에서 확인한다.
+4. 5분 동안 새 기록이 없고 시험 작업 1건(비용이 들면 승인 뒤)이 통과하면 제출을 다시 연다.
+
+세지 않는 것: 인자·권한 거절(`DB_REJECTED`), 예산 거부, 시크릿·ECS 조회 실패, 409 중복. 공용 Proxy 는 아직 세지 않는다(켤 때 같은 필터를 추가).
+적용 전에 AWS `test-metric-filter` 로 위 문구가 맞는지 한 번 확인한다(자원을 바꾸지 않음). 되돌리기: 필터와 알람 두 자원만 지운다.
+비용(목록가): 알람 $0.10 + 지표 $0.30 = 월 최대 $0.40.
 
 중복 집계: 지표를 나눠 섞이지 않게 함. 한 호출이 두 지표에 다 찍히는 경우는 Proxy 가 Lambda 제한 20초 전에 504 로 답하므로 Lambda 자체가 멈출 때뿐(관측 0).
 비용: 알람 13·지표 6. 증분 = 알람 2 × $0.10 + 지표 2 × (무료 범위 10개 안이면 $0, 넘으면 $0.30) = **월 $0.20~$0.80**. 로그 지표 필터 자체는 무료.
