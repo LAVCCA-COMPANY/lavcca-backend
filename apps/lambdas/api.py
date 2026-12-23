@@ -562,7 +562,18 @@ def job_files(user, job_id):
         return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
     if job and job["status"] == "retry_later":   # M2: 고객에게는 최종 실패(내부 상태명을 내지 않는다)
         job = dict(job, status="failed")
+    if job and job["status"] == "partial" and _nothing_judged(job):
+        job = dict(job, status="failed")
     return _files(job, job_id, CUSTOMER_FILES)
+
+
+def _nothing_judged(job) -> bool:
+    """과거 전 항목 미판정 작업인가. 원본을 읽지 못하면 단정하지 않는다 — 전처럼 파일을 준다."""
+    try:
+        return customer_result.nothing_judged(job, *_load_internal(job))
+    except Exception as e:
+        print(f"미판정 확인 못 함: {job.get('id')} {type(e).__name__}")
+        return False
 
 
 def _load_internal(job):
@@ -593,6 +604,8 @@ def job_status(user, job_id):
             # D6: 구 엔진 작업은 끝난 상태 유지(PM 2026-12-21). 이전 형식 안내는 /result 409 LEGACY_RESULT
             if st == "partial":   # 부분 분석은 error 없이 보이지 않는다(§2-1)
                 error = customer_result.error_obj("ANALYSIS_INCOMPLETE")
+        except customer_result.NoJudgment:   # 새 작업은 워커가 failed 로 끝낸다. 과거 작업도 같게 보인다(/result·/files 와 같은 뜻)
+            st, display, error = "failed", "failed", customer_result.job_error("failed", job.get("error"))
         except Exception as e:
             # S-5(PM 2026-12-21): 결과를 만들 수 없으면 완료로 보이지 않는다(/result 는 500). 재요청을 권하지 않는 코드로
             print(f"상태 조회: 결과 변환 불가 {job_id} {type(e).__name__}: {e}")
@@ -625,6 +638,8 @@ def job_result(user, job_id):
     except customer_result.LegacyResult:
         return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
                     "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다.")   # 유료 재분석을 권하지 않는다(N-1). L-6(PM 6차): 보존 기간 확정 전 보존 보장 문구 삭제
+    except customer_result.NoJudgment:
+        return _resp(200, customer_result.build_failed(job, customer_result.job_error("failed", job.get("error"))))
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")

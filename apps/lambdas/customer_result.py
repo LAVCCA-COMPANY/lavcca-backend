@@ -191,6 +191,10 @@ class ConversionError(Exception):
     """계약 규칙으로 고객 결과를 만들 수 없음 → API 500 INTERNAL(SAFE 로 내보내지 않는다)."""
 
 
+class NoJudgment(ConversionError):
+    """partial 로 저장됐지만 필수 분석을 하나도 판정하지 못한 작업 → API 가 조회 때만 failed 로 읽는다(DB·S3 는 그대로)."""
+
+
 class LegacyResult(Exception):
     """이전 결과 형식(지원 하한 미만, 위험 라벨 이전 리포트, reason 이 내부 근거인 판) → API 409 LEGACY_RESULT(D6·N-1)."""
 
@@ -572,6 +576,22 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
+def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
+    """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
+    하나라도 없거나 어긋나거나, 저작권 결과가 유효하면 False(기존 동작 그대로)."""
+    try:
+        _check_version(report)
+        scoring, items = report["risk_scoring"], report["risk_scoring"]["items"]
+        return (job["status"] == job_result["status"] == "partial" and job_result["job_id"] == job["id"]
+                and scoring["evaluation_status"] == report["meta"]["natam_evaluation_status"]
+                == job_result["quality"]["natam_evaluation_status"] == "failed"
+                and job_result["copyright_ok"] in (None, False)
+                and scoring["hits"] == [] and set(items) == set(ITEMS)
+                and all(v["status"] == "NOT_CHECKED" and v["level"] not in LEVELS for v in items.values()))
+    except (KeyError, TypeError, ConversionError, LegacyResult):
+        return False
+
+
 def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     """판정 규칙을 적용한 안쪽 모양(내부 코드·점수·버전 포함). 고객 응답으로 쓰지 않는다 — build 를 쓴다."""
     if job.get("status") not in ("ok", "partial"):
@@ -584,6 +604,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
         report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
+    if nothing_judged(job, report, job_result):
+        raise NoJudgment("필수 분석 전 항목 미판정")
     if scoring.get("evaluation_status") not in ("ok", "partial"):
         raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
     gaps = scoring.get("transcript_gaps", [])   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다
