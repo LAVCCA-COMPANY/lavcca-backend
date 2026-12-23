@@ -208,7 +208,7 @@ _INTERNAL_WORD_RE = re.compile(
     r"|가중\s*치|계수(?!기)|임계\s*(?:값|치|점수)|산정\s*(?:식|공식)"
     r"|[A-Za-z]+_[A-Za-z_]+"
     r"|(?<![A-Za-z])(?:score|weight|threshold|tier\s*[0-9]|stage\s*[0-9])(?![A-Za-z])", re.IGNORECASE)
-REASON_HIDDEN_MSG = "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."   # PM 53차 승인 문구(ai#49)
+REASON_HIDDEN_MSG = "위험 판단은 표시된 구간과 편집 제안을 참고해 주세요."   # PM 55차 문구(ai#49). 53차 문구는 오류처럼 읽혔다
 
 
 class ConversionError(Exception):
