@@ -18,6 +18,7 @@ import http.server
 import os
 import re
 import signal
+import socket
 import sys
 import threading
 import urllib.error
@@ -67,6 +68,16 @@ def forward(method: str, path_qs: str, headers: dict, body: bytes, *, url: str, 
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items() if k.lower() in PASS_RESP}, e.read() or b""
 
 
+def caller_gone(conn) -> bool:
+    """본문을 다 읽은 뒤 상대가 연결을 닫았는지."""
+    try:
+        return conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "lavcca-signer"
     cfg: dict = {}
@@ -96,6 +107,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         slot = VISION_SLOTS if path_qs.startswith("/v1/") else contextlib.nullcontext()
         try:
             with slot:
+                if path_qs.startswith("/v1/") and caller_gone(self.connection):   # 엔진이 15초를 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다
+                    sys.stderr.write("signer vision dropped: caller gone\n")
+                    self.close_connection = True
+                    return
                 code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
                                         creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)

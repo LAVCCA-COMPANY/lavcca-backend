@@ -1,6 +1,7 @@
 """공용 Proxy 의 Vision 경로(0024)와 signer·워커 연결. Google·AWS·Supabase 호출 없음(전부 가짜). 횟수·예약의 의미는 run_isolated_0024.sh."""
 import io
 import json
+import socket
 import sys
 import threading
 import types
@@ -136,17 +137,25 @@ def test_signer_passes_vision_two_at_a_time(monkeypatch):
     monkeypatch.setattr(sandbox_signer, "forward", fwd)
     codes = []
 
-    def one():
+    pairs = [socket.socketpair() for _ in range(8)]
+
+    def one(conn):
         h = sandbox_signer.Handler.__new__(sandbox_signer.Handler)
         h.path, h.headers, h.rfile = "/v1/images:annotate", {"content-length": "2"}, io.BytesIO(b"{}")
+        h.connection = conn
         h.cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(
             get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
         h._reply = lambda code, *_: codes.append(code)
         h._handle("POST")
-    ts = [threading.Thread(target=one) for _ in range(8)]
+    ts = [threading.Thread(target=one, args=(a,)) for a, _ in pairs]
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert codes == [200] * 8 and peak[0] == 2
+    pairs[0][1].close()   # 기다리다 포기한 요청은 보내지 않고 답하지 않는다
+    peak[0] = 0
+    one(pairs[0][0])
+    assert len(codes) == 8 and peak[0] == 0
+    [s.close() for p in pairs for s in p]
 
 
 def test_worker_stops_when_engine_cannot_use_proxy(monkeypatch, tmp_path):
