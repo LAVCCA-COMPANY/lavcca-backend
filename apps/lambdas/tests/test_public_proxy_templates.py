@@ -61,8 +61,8 @@ def test_worker_default_off_equals_main():
     if old is None:
         import pytest
         pytest.skip("origin/main 없음")
-    base = {"CreateOidc": False, "UseDigest": True}
-    assert rendered(_now("lavcca-worker-dev.yaml"), {**base, "ProxyOn": False}) == rendered(old, base)
+    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False}   # 병합 뒤에는 main 에도 ProxyOn 조건이 있다
+    assert rendered(_now("lavcca-worker-dev.yaml"), off) == rendered(old, off)
 
 
 def test_api_default_off_equals_main():
@@ -70,8 +70,8 @@ def test_api_default_off_equals_main():
     if old is None:
         import pytest
         pytest.skip("origin/main 없음")
-    base = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False}
-    assert rendered(_now("lavcca-api-dev.yaml"), {**base, "PublicProxyOn": False}) == rendered(old, base)
+    off = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": False}
+    assert rendered(_now("lavcca-api-dev.yaml"), off) == rendered(old, off)
 
 
 def test_worker_on_has_no_real_llm_or_service_keys():
