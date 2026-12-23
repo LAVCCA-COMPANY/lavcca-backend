@@ -23,9 +23,10 @@ def _post_restore_list(name):
 
 def test_post_restore_and_verify_lists_match():
     want = _verify_list()
-    assert set(want.values()) == {"", "service_role", "lavcca_llm_proxy"}
+    assert set(want.values()) == {"", "service_role", "lavcca_llm_proxy", "lavcca_llm_proxy_public"}
     assert _post_restore_list("sr") == {s for s, r in want.items() if r == "service_role"}
     assert _post_restore_list("px") == {s for s, r in want.items() if r == "lavcca_llm_proxy"}
+    assert _post_restore_list("pp") == {s for s, r in want.items() if r == "lavcca_llm_proxy_public"}
 
 
 def test_every_migration_function_is_listed():

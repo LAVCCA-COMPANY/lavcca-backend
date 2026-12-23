@@ -2,10 +2,11 @@
 llm_proxy.py — Sandbox 전용 LLM Proxy (Lambda 함수 URL, AuthType=AWS_IAM). 설계: PHASE3_EXECUTION_PLAN v2 §2-2, P3-0 결과 §4·§6.
 
 sandbox 태스크에는 Gemini 키도 service_role 도 없다. signer 사이드카(apps/worker/sandbox_signer.py)가 태스크 역할로 SigV4 서명해
-아래 세 경로만 보낸다. 그 밖은 404.
+아래 경로만 보낸다. 그 밖은 404.
   POST  /v1beta/models/{model}:generateContent    Gemini 호출(Proxy 키). 전: lavcca_llm_gate / 후: lavcca_llm_record (0012)
   PATCH /rest/v1/jobs?id=eq.{job}&status=eq.running&attempt_id=eq.{attempt}   워커 상태 기록(허용 열만, 그 작업·시도만)
   POST  /rest/v1/job_steps                          워커 단계 기록(그 작업만, running 일 때만)
+  POST  /v1beta/models/{model}:batchEmbedContents   유사 사례 질의 임베딩(글 1건). EMBED_PRICES_PER_1M 에 있는 모델만(기본 없음 = 전부 거부)
 
 DB: service_role 이 아니라 전용 최소 권한 역할 lavcca_llm_proxy 로 Postgres(Supabase pooler, TLS)에 직접 붙는다(PM 결정 2026-12-08).
   그 역할은 0012 함수 5개(authorize·gate·record·job_update·add_steps)만 실행할 수 있고 표 권한이 없다.
@@ -32,6 +33,11 @@ HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). �
 과금 분류(엔진 연동): Gemini 에 닿기 전 끝난 거부(authorize·gate·countTokens·DB·소유권)는 과금 없음. Google 이 HTTP 오류로 답한 호출은 0.
   결과를 모르는 것은 UPSTREAM_ERROR(504, 이 Proxy)와 SIGNER_UPSTREAM(502, signer) 둘뿐 — 과금됐을 수 있다(최악값으로 셈, billing=unknown).
 시크릿: LLM_PROXY_SECRET_ARN(Gemini 키·DB 접속, Proxy 만) · JOB_TOKEN_SECRET_ARN(job_token_key, dispatcher 와 공유 — 발급/검증).
+공용 lane(AI-06, 0018): 같은 코드를 별도 함수로 PROXY_LANE=public 배포. lane 은 요청이 아니라 배포 설정이 정한다(요청 값은 보지 않음).
+  호출자 = PUBLIC_TASK_ROLE 역할(기본 LavccaWorkerTaskRole)의 태스크 세션, DescribeTasks = PUBLIC_CLUSTER·PUBLIC_TASK_FAMILY,
+  토큰 principal = "public", DB = 공용 전용 역할 lavcca_llm_proxy_public 과 lavcca_public_* 함수(Sandbox 함수는 그 역할로 못 부른다).
+  결과 폴더 = s3://<OUTPUT_BUCKET>/<PUBLIC_OUTPUT_ROOT 기본 ai-output/><job>/attempts/<attempt>/. 영상 길이 보고는 LLM_STAGE_BUDGET=true 일 때만
+  0022 함수로 넘긴다(기본 false = 0행, 공용 상한은 0011 예약 LLM 몫). 값이 sandbox·public 이 아니면 모든 요청 거부.
 """
 import base64
 import json
@@ -57,6 +63,8 @@ USAGE_KEYS = ("promptTokenCount", "toolUsePromptTokenCount", "cachedContentToken
 TASK_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([\w+=,.@-]{1,64})\Z")
 GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
+EMBED_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):batchEmbedContents\Z")
+EMBED_MAX_BYTES = 32 * 1024         # 질의 글 상한(모델 입력 한도 8,192토큰 근처). 사례집 빌드는 이 경로를 쓰지 않는다
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
 BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
 BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED")
@@ -169,7 +177,24 @@ SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
     "lavcca_sandbox_authorize_v2": ("text", "text", "boolean", "numeric", "text"),
     "lavcca_llm_gate_v2": ("text", "text", "text", "text", "numeric", "text", "integer"),
     "lavcca_sandbox_set_video_sec": ("text", "text", "numeric"),
+    # 0018 공용 lane(PROXY_LANE=public 일 때만, 공용 전용 DB 역할)
+    "lavcca_public_authorize": ("text", "text", "boolean", "numeric", "text"),
+    "lavcca_public_llm_gate": ("text", "text", "text", "text", "numeric", "text"),
+    "lavcca_public_llm_record": ("text", "text", "numeric", "integer", "integer", "jsonb"),
+    "lavcca_public_job_update": ("text", "text", "jsonb"),
+    "lavcca_public_add_steps": ("text", "text", "jsonb"),
+    "lavcca_public_set_video_sec": ("text", "text", "numeric"),   # 0022 (LLM_STAGE_BUDGET=true 일 때만)
 }
+LANE_FN = {   # lane → (상태 기록, 단계 기록, 실비 기록) DB 함수
+    "sandbox": ("lavcca_sandbox_job_update", "lavcca_sandbox_add_steps", "lavcca_llm_record"),
+    "public": ("lavcca_public_job_update", "lavcca_public_add_steps", "lavcca_public_llm_record"),
+}
+
+
+def proxy_lane() -> str | None:
+    """배포 설정의 lane(기본 sandbox). 모르는 값이면 None → 모든 요청 거부(fail closed)."""
+    v = os.environ.get("PROXY_LANE", "sandbox")
+    return v if v in LANE_FN else None
 
 
 class Db:
@@ -246,6 +271,18 @@ def prices() -> dict:
     return p
 
 
+def embed_prices() -> dict:
+    """EMBED_PRICES_PER_1M = {"임베딩 모델": 입력 USD/100만 토큰}. 없으면 {} = 임베딩 경로 꺼짐(기본). 형식이 틀리면 꺼짐 + 로그."""
+    try:
+        p = json.loads(os.environ.get("EMBED_PRICES_PER_1M") or "{}")
+        if all(type(v) in (int, float) and 0 < v < 100 for v in p.values()):
+            return p
+    except (ValueError, AttributeError):
+        pass
+    _log(code="EMBED_PRICES_INVALID")
+    return {}
+
+
 def _resp(code: int, body, headers=None) -> dict:
     return {"statusCode": code, "headers": {"content-type": "application/json", **(headers or {})},
             "body": body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)}
@@ -289,12 +326,20 @@ def role_principals() -> dict:
     return out
 
 
+PUBLIC_ROLE_RE = re.compile(r"^LavccaWorkerTaskRole[A-Za-z0-9]{0,32}\Z")
+
+
 def caller(event: dict) -> tuple[str, str] | None:
-    """(태스크 ID, 역할의 principal). 등록된 sandbox 태스크 역할의 세션만."""
+    """(태스크 ID, 역할의 principal). sandbox: 등록된 sandbox 태스크 역할의 세션만. public: PUBLIC_TASK_ROLE 한 역할의 세션만(principal "public")."""
     # Function URL(AWS_IAM) 은 requestContext.authorizer.iam 에 넣는다(AWS 문서 urls-invocation). "authorization" 은 없는 키 → R17 탐침 denied=caller
     iam = (((event.get("requestContext") or {}).get("authorizer") or {}).get("iam") or {})
     m = CALLER_RE.match(str(iam.get("userArn") or ""))
-    p = role_principals().get(m.group(1)) if m else None
+    lane = proxy_lane()
+    if lane == "public":
+        role = os.environ.get("PUBLIC_TASK_ROLE", "LavccaWorkerTaskRole")
+        p = "public" if m and PUBLIC_ROLE_RE.match(role) and m.group(1) == role else None
+    else:
+        p = role_principals().get(m.group(1)) if m and lane == "sandbox" else None
     if not p or not TASK_ID_RE.match(m.group(2)):
         return None
     return m.group(2), p
@@ -318,7 +363,7 @@ def task_owner(task_id: str) -> tuple[str, str] | None:
     if hit and hit[0] > time.time():
         return hit[1]
     try:
-        r = _client("ecs").describe_tasks(cluster=_env("SANDBOX_CLUSTER"), tasks=[task_id])
+        r = _client("ecs").describe_tasks(cluster=_env("PUBLIC_CLUSTER" if proxy_lane() == "public" else "SANDBOX_CLUSTER"), tasks=[task_id])
     except Exception as e:
         raise Unavailable(f"DescribeTasks {type(e).__name__}") from e
     t = next((x for x in r.get("tasks") or [] if str(x.get("taskArn", "")).endswith("/" + task_id)), None)
@@ -329,7 +374,7 @@ def task_owner(task_id: str) -> tuple[str, str] | None:
     cmd = next((o.get("command") or [] for o in (t.get("overrides") or {}).get("containerOverrides", [])
                 if o.get("name") == _env("CONTAINER_NAME", "worker")), [])
     job, attempt = started[4:], _arg(cmd, "--attempt-id")
-    if (family != _env("SANDBOX_TASK_FAMILY") or not started.startswith("job-") or not JOB_ID_RE.match(job)
+    if (family != _env("PUBLIC_TASK_FAMILY" if proxy_lane() == "public" else "SANDBOX_TASK_FAMILY") or not started.startswith("job-") or not JOB_ID_RE.match(job)
             or _arg(cmd, "--job-id") != job or not attempt or not ATTEMPT_ID_RE.match(attempt)):
         return None
     _owner_cache[task_id] = (time.time() + OWNER_CACHE_SEC, (job, attempt))
@@ -349,7 +394,7 @@ def authorize(event: dict, headers: dict) -> tuple[dict | None, str]:
         return None, "token"
     if claims["p"] != role_p:   # 토큰(dispatcher 가 작업 소유자로 발급)의 principal = 이 태스크를 돌리는 역할의 principal
         return None, "principal"
-    return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid}, ""
+    return {"job": owner[0], "attempt": owner[1], "principal": claims["p"], "task": tid, "lane": proxy_lane()}, ""
 
 
 # ── Gemini ───────────────────────────────────────────────────────
@@ -449,6 +494,19 @@ def _request_tags(headers: dict) -> dict:
     return out
 
 
+def _budget_fns(ctx: dict, call_id: str, model: str, stage: str, risk_calls=None):
+    """(호출 전 확인(최소 비용), 예약(최악 비용)) — lane·스위치에 맞는 DB 함수."""
+    job, att = ctx["job"], ctx["attempt"]
+    if ctx.get("lane") == "public":   # 0018: 단계 기록 늘 켬(0022 정책이 꺼져 있으면 보호 몫 0), risk 호출 수 신고 없음
+        return (lambda usd: db().call("lavcca_public_authorize", job, att, True, usd, stage),
+                lambda usd: db().call("lavcca_public_llm_gate", job, att, call_id, model, usd, stage))
+    if stage_budget_enabled():
+        return (lambda usd: db().call("lavcca_sandbox_authorize_v2", job, att, True, usd, stage),
+                lambda usd: db().call("lavcca_llm_gate_v2", job, att, call_id, model, usd, stage, risk_calls))
+    return (lambda usd: db().call("lavcca_sandbox_authorize", job, att, True, usd),
+            lambda usd: db().call("lavcca_llm_gate", job, att, call_id, model, usd))
+
+
 def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
     price = prices().get(model)
     if not price:
@@ -470,27 +528,14 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     gc["maxOutputTokens"] = min(mot or cap, cap)
     out_reserve = gc["maxOutputTokens"] * float(_env("LLM_OUTPUT_RESERVE_FACTOR", "2"))
 
-    staged = stage_budget_enabled()
     tags = _request_tags(headers)
     stage = _stage(headers)
-    risk_calls = _risk_calls(headers)
-    if staged:
-        def auth_fn():
-            return db().call("lavcca_sandbox_authorize_v2", ctx["job"], ctx["attempt"], True, min_usd, stage)
-
-        def gate_fn():
-            return db().call("lavcca_llm_gate_v2", ctx["job"], ctx["attempt"], call_id, model, max_usd, stage, risk_calls)
-    else:
-        def auth_fn():
-            return db().call("lavcca_sandbox_authorize", ctx["job"], ctx["attempt"], True, min_usd)
-
-        def gate_fn():
-            return db().call("lavcca_llm_gate", ctx["job"], ctx["attempt"], call_id, model, max_usd)
+    auth_fn, gate_fn = _budget_fns(ctx, call_id, model, stage, _risk_calls(headers))
 
     # 0) 외부 호출 전 DB 확인(행 없음): 끝난 작업·중단·보류·포화·출력분 최소 비용 > 남은 몫이면 여기서 끝(countTokens 도 안 부름)
     min_usd = min(PER_CALL_MAX_USD, _ceil6(_usd(out_reserve, price["out"])))
     wait_end = time.time() + min(float(_env("LLM_BUDGET_WAIT_SEC", "20")), _remaining_sec(context) - 120)
-    pre, pcode = _until_budget(ctx, call_id, wait_end, auth_fn)
+    pre, pcode = _until_budget(ctx, call_id, wait_end, lambda: auth_fn(min_usd))
     if pcode == "BUSY_RETRY_LATER":
         return _busy(ctx, call_id, pre)
     if pcode != "LIVE":
@@ -521,7 +566,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         return _err(403, "CALL_TOO_EXPENSIVE")
 
     # 2) 원자적 통제(0012, 원장 잠금 안): halt·보류·소유권·묶인 예약·동시 4·LLM 상한·call_id 중복
-    g, code = _until_budget(ctx, call_id, wait_end, gate_fn)
+    g, code = _until_budget(ctx, call_id, wait_end, lambda: gate_fn(max_usd))
     _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, in_tokens=n_in, stage=stage, **tags,
          **({"scope": g.get("scope")} if isinstance(g, dict) and g.get("scope") else {}))
     if code == "BUSY_RETRY_LATER":
@@ -529,10 +574,15 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     if code != "GRANTED":
         return _err(GATE_HTTP.get(code, 403), str(code), _budget_info(code, g) if code in BUDGET_CODES else None)
 
-    # 3) 호출 1회(재시도 없음) → 4) 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)
+    # 3) 호출 1회(재시도 없음) → 4) 기록
+    return _call_and_record(ctx, call_id, model, "generateContent", req, price, tags, key, context)
+
+
+def _call_and_record(ctx: dict, call_id: str, model: str, method: str, req: dict, price: dict, tags: dict, key: str, context) -> dict:
+    """예약된 호출 1회(재시도 없음) → 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)."""
     status, cost, usage = "failed", None, {}
     try:
-        st, raw = _gemini(model, "generateContent", req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)), key=key)
+        st, raw = _gemini(model, method, req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)), key=key)
     except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
         _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__, billing="unknown", **tags)
         st, out = None, _err(504, "UPSTREAM_ERROR")
@@ -550,12 +600,50 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         else:
             status, cost = "done", 0.0      # Google 이 오류로 답한 호출은 과금되지 않는다
     try:
-        rec = db().call("lavcca_llm_record", call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
+        rec = db().call(LANE_FN[ctx.get("lane", "sandbox")][2], call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
              over_max=(rec or {}).get("over_max"), **tags, **{k: usage[k] for k in ("in", "out") if k in usage})
     except (Unavailable, DbRejected) as e:
         _log(job=ctx["job"], call=call_id, record="FAILED", err=str(e)[:80])
     return out
+
+
+def embed(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> dict:
+    """유사 사례 질의 임베딩(AI-07 RAG). generate 와 같은 소유권·작업 상한·동시 4·call_id 중복·기록을 쓴다(단계는 엔진이 안 보내면 other).
+    최악 비용 = UTF-8 바이트 수(+여유) × 입력 단가: 토큰은 바이트보다 많을 수 없어 countTokens 가 필요 없다.
+    글만, 1건만 받고 아는 필드로 본문을 다시 만든다 — 이미지·영상 임베딩(단가가 다름)이나 대량 임베딩을 이 경로로 못 돌린다."""
+    price = embed_prices().get(model)
+    if not price:
+        return _err(400, "MODEL_NOT_ALLOWED")
+    call_id = headers.get("x-lavcca-call-id", "")
+    if not ATTEMPT_ID_RE.match(call_id):
+        return _err(400, "CALL_ID_REQUIRED")
+    try:
+        (r,) = json.loads(body)["requests"]
+        (part,) = r["content"]["parts"]
+        text, task, dim = part["text"], r.get("taskType"), r.get("outputDimensionality")
+        ok = (set(part) == {"text"} and isinstance(text, str) and text.strip() and r.get("model") == f"models/{model}"
+              and task in (None, "RETRIEVAL_QUERY")
+              and (dim is None or type(dim) is int and 1 <= dim <= 3072))
+        size = len(text.encode()) if ok else 0
+    except (ValueError, KeyError, TypeError, AttributeError):
+        ok, size = False, 0
+    if not ok or size > EMBED_MAX_BYTES:
+        return _err(400, "EMBED_REQUEST")
+    req = {"requests": [{"model": f"models/{model}", "content": {"role": "user", "parts": [{"text": text}]},
+                         **({"taskType": task} if task else {}), **({"outputDimensionality": dim} if dim else {})}]}
+    max_usd = _ceil6(_usd(size + 64, price))   # +64: 모델이 붙일 수 있는 특수 토큰 여유
+    key = _secret()["gemini_api_key"]          # 예약 전에 읽는다(generate 와 같은 이유)
+    stage, tags = _stage(headers), _request_tags(headers)
+    gate_fn = _budget_fns(ctx, call_id, model, stage)[1]
+    end = time.time() + min(float(_env("LLM_BUDGET_WAIT_SEC", "20")), _remaining_sec(context) - 120)
+    g, code = _until_budget(ctx, call_id, end, lambda: gate_fn(max_usd))
+    _log(job=ctx["job"], call=call_id, model=model, gate=code, max_usd=max_usd, bytes=size, stage=stage, **tags)
+    if code == "BUSY_RETRY_LATER":
+        return _busy(ctx, call_id, g)
+    if code != "GRANTED":
+        return _err(GATE_HTTP.get(code, 403), str(code), _budget_info(code, g) if code in BUDGET_CODES else None)
+    return _call_and_record(ctx, call_id, model, "batchEmbedContents", req, {"in": price, "out": 0}, tags, key, context)
 
 
 def _usage(um) -> dict | None:
@@ -583,6 +671,8 @@ def _usage(um) -> dict | None:
 
 # ── 워커 상태 기록(service_role 대신). 같은 검사를 DB 함수가 다시 한다(권위는 DB) ─────
 def _expected_prefix(ctx: dict) -> str:
+    if ctx.get("lane") == "public":
+        return f"s3://{_env('OUTPUT_BUCKET')}/{_env('PUBLIC_OUTPUT_ROOT', 'ai-output/')}{ctx['job']}/attempts/{ctx['attempt']}/"
     return f"s3://{_env('OUTPUT_BUCKET')}/{_env('SANDBOX_OUTPUT_ROOT', 'sandbox-output/')}{ctx['principal']}/{ctx['job']}/attempts/{ctx['attempt']}/"
 
 
@@ -605,20 +695,21 @@ def update_job(ctx: dict, query: str, body: bytes) -> dict:
             or f.get("llm_cost_usd") is not None and not (isinstance(f["llm_cost_usd"], (int, float))
                                                           and not isinstance(f["llm_cost_usd"], bool) and 0 <= f["llm_cost_usd"] <= 20)):
         return _err(400, "FIELD_VALUE")
-    n = int(db().call("lavcca_sandbox_job_update", ctx["job"], ctx["attempt"], f))
+    n = int(db().call(LANE_FN[ctx.get("lane", "sandbox")][0], ctx["job"], ctx["attempt"], f))
     _log(job=ctx["job"], update=sorted(f), status=f.get("status"), rows=n)
     return {"statusCode": 204, "headers": {"content-range": f"*/{n}"}, "body": ""}
 
 
 def set_video_sec(ctx: dict, sec) -> dict:
-    """워커가 잰 영상 길이(0015 길이 비례 상한). LLM_STAGE_BUDGET=false 면 DB 를 부르지 않고 0행(0015 없는 DB 에서도 안전).
+    """워커가 잰 영상 길이(0015 길이 비례 상한). LLM_STAGE_BUDGET=false 면 DB 를 부르지 않고 0행(0015·0022 없는 DB 에서도 안전).
     같은 값 재보고 204, 다른 값 409(첫 값 유지), 소유권 없음 403."""
     if isinstance(sec, bool) or not isinstance(sec, (int, float)) or not 0 < sec <= VIDEO_SEC_MAX:
         return _err(400, "FIELD_VALUE")
     if not stage_budget_enabled():
         _log(job=ctx["job"], video_sec=sec, code="STAGE_BUDGET_OFF")
         return {"statusCode": 204, "headers": {"content-range": "*/0"}, "body": ""}
-    r = db().call("lavcca_sandbox_set_video_sec", ctx["job"], ctx["attempt"], sec)
+    fn = "lavcca_public_set_video_sec" if ctx.get("lane") == "public" else "lavcca_sandbox_set_video_sec"
+    r = db().call(fn, ctx["job"], ctx["attempt"], sec)
     code = (r or {}).get("code")
     _log(job=ctx["job"], video_sec=sec, code=code)
     if code == "SET":
@@ -638,7 +729,7 @@ def add_steps(ctx: dict, body: bytes) -> dict:
             and all(r.get(k) is None or isinstance(r[k], num) and not isinstance(r[k], bool) for k in ("sec", "maxrss_mb"))
             for r in rows)):
         return _err(400, "STEPS")
-    if not int(db().call("lavcca_sandbox_add_steps", ctx["job"], ctx["attempt"], rows)):
+    if not int(db().call(LANE_FN[ctx.get("lane", "sandbox")][1], ctx["job"], ctx["attempt"], rows)):
         return _err(403, "NOT_CURRENT_ATTEMPT")
     return {"statusCode": 201, "headers": {}, "body": ""}
 
@@ -656,7 +747,8 @@ def handler(event, context=None):
     if len(body) > MAX_BODY:
         return _err(413, "BODY_TOO_LARGE")
     m = GENERATE_RE.match(path) if method == "POST" else None
-    route = ("generate" if m else "jobs" if (method, path) == ("PATCH", "/rest/v1/jobs")
+    e = EMBED_RE.match(path) if method == "POST" and path.endswith(":batchEmbedContents") and embed_prices() else None   # 모델이 없으면 없는 경로(404)
+    route = ("generate" if m else "embed" if e else "jobs" if (method, path) == ("PATCH", "/rest/v1/jobs")
              else "steps" if (method, path) == ("POST", "/rest/v1/job_steps") else None)
     if not route:
         return _err(404, "ROUTE")
@@ -665,11 +757,11 @@ def handler(event, context=None):
         if not ctx:
             _log(route=route, denied=why)
             return _err(403, "OWNERSHIP")
-        if route == "generate":
+        if route in ("generate", "embed"):
             if not generate_enabled():   # 인증·소유·토큰 통과 뒤, 예약·Gemini 전
                 _log(route=route, code="LLM_DISABLED")
                 return _err(403, "LLM_DISABLED")
-            return generate(ctx, m.group(1), body, headers, context)
+            return generate(ctx, m.group(1), body, headers, context) if m else embed(ctx, e.group(1), body, headers, context)
         return update_job(ctx, query, body) if route == "jobs" else add_steps(ctx, body)
     except DbRejected as e:
         _log(route=route, code="DB_REJECTED", sqlstate=str(e))

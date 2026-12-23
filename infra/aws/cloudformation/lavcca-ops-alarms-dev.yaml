@@ -28,6 +28,16 @@ Parameters:
     Type: Number
     Default: 15
     Description: Defer count that means "waiting too long" (x DEFER_SECONDS 120 s = 30 min).
+  PublicLlmProxy:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Set true only after lavcca-worker-dev runs with PublicLlmProxy=true (the public Proxy log group must exist).
+      Set back to false before turning the public Proxy off.
+
+Conditions:
+  PublicProxyOn: !Equals [!Ref PublicLlmProxy, "true"]
 
 Resources:
   OpsTopic:
@@ -123,6 +133,29 @@ Resources:
       LogGroupName: /aws/lambda/lavcca-dev-llm-proxy
       FilterPattern: '{ $.proxy.err = "db *" }'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: DbUnavailable, MetricValue: "1" }]
+
+  # 공용 Proxy(AI-06, 켰을 때만): 같은 지표에 더한다(알람·지표 수 증가 없음) — 울리면 두 Proxy 로그를 본다
+  BudgetDeniedPublicProxy:
+    Condition: PublicProxyOn
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy
+      FilterPattern: '"LLM_BUDGET_EXCEEDED"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: BudgetDenied, MetricValue: "1" }]
+  LlmUpstreamErrorPublicProxy:
+    Condition: PublicProxyOn
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy
+      FilterPattern: '"UPSTREAM_ERROR"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LlmUpstreamError, MetricValue: "1" }]
+  LlmSignerUpstreamPublic:
+    Condition: PublicProxyOn
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /lavcca/dev/worker
+      FilterPattern: '"signer upstream SIGNER_UPSTREAM"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LlmSignerUpstream, MetricValue: "1" }]
 
   LongWaitDev:
     Type: AWS::Logs::MetricFilter
@@ -354,6 +387,31 @@ Resources:
         - Id: t
           MetricStat:
             Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: lavcca-dev-llm-proxy }] }
+            Period: 300
+            Stat: Sum
+          ReturnData: false
+        - { Id: s, Expression: "FILL(e,0)+FILL(t,0)", Label: errors+throttles }
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  PublicProxyErrorsAlarm:
+    Condition: PublicProxyOn
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-dev-public-llm-proxy-errors-or-throttles
+      AlarmDescription: 공용 LLM Proxy Lambda 오류 또는 슬롯 부족(Throttles). Proxy 로그 확인.
+      Metrics:
+        - Id: e
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: lavcca-dev-public-llm-proxy }] }
+            Period: 300
+            Stat: Sum
+          ReturnData: false
+        - Id: t
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Throttles, Dimensions: [{ Name: FunctionName, Value: lavcca-dev-public-llm-proxy }] }
             Period: 300
             Stat: Sum
           ReturnData: false

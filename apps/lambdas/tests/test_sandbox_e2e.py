@@ -122,13 +122,34 @@ def test_sdk_sees_proxy_codes(chain, code, http):
 def test_signer_blocks_other_paths_locally(chain):
     import urllib.request
     import urllib.error
-    for method, path in (("POST", "/v1beta/models/gemini-3.8-flash:batchEmbedContents"), ("POST", "/upload/v1beta/files"),
+    for method, path in (("POST", "/v1beta/models/gemini-3.8-flash:embedContent"), ("POST", "/upload/v1beta/files"),
                          ("GET", "/v1beta/models"), ("POST", "/rest/v1/rpc/lavcca_budget_settle")):
         req = urllib.request.Request(chain["signer"] + path, data=b"{}" if method == "POST" else None, method=method)
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req, timeout=5)
         assert e.value.code == 404
     assert not chain["seen"]                                                     # Proxy 까지 가지 않았다
+
+
+def test_embedding_path_reaches_proxy_but_is_404_when_off(chain):
+    import urllib.request
+    import urllib.error
+    req = urllib.request.Request(chain["signer"] + "/v1beta/models/gemini-embedding-2:batchEmbedContents", data=b"{}", method="POST")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 404 and not chain["w"].gem.reqs and not chain["w"].sb.rpcs
+
+
+def test_sdk_query_embedding_through_signer_and_proxy_is_metered(chain, monkeypatch):
+    """엔진 similar_case_engine.GeminiEmbedder 가 쓰는 호출 그대로(실제 google-genai → 실제 signer 서명 → 실제 Proxy, Gemini 만 가짜)."""
+    w = chain["w"]
+    monkeypatch.setenv("EMBED_PRICES_PER_1M", '{"gemini-embedding-2": 0.2}')
+    w.gem.gen = (200, {"embeddings": [{"values": [0.5] * 768}], "usageMetadata": {"promptTokenCount": 40}})
+    cfg = genai.types.EmbedContentConfig(task_type="RETRIEVAL_QUERY", output_dimensionality=768)
+    r = chain["client"].models.embed_content(model="models/gemini-embedding-2", contents=["논란 질의"], config=cfg)
+    assert len(r.embeddings) == 1 and len(r.embeddings[0].values) == 768
+    assert [f for f, _ in w.sb.rpcs] == ["lavcca_llm_gate", "lavcca_llm_record"]
+    assert w.gem.reqs[-1][0] == "batchEmbedContents" and w.gem.reqs[-1][1]["x-goog-api-key"] == "PROXY-KEY"
 
 
 def test_worker_status_writer_through_signer(chain):

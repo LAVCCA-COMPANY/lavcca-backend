@@ -61,11 +61,11 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 14 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+    assert len(alarms) == 15 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
                                               "DbUnavailable"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 14 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 15 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -74,5 +74,27 @@ def test_existing_eleven_alarms_preserved():
            "lavcca-sandbox-jobs-oldest-message-30m", "lavcca-long-wait", "lavcca-retry-later", "lavcca-budget-denied",
            "lavcca-gemini-429-burst", "lavcca-dev-dispatcher-errors", "lavcca-sandbox-dispatcher-errors",
            "lavcca-dev-llm-proxy-errors-or-throttles"}
-    assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable"}
-    assert len(names) == len(set(names)) == 14
+    assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable",
+                                                      "lavcca-dev-public-llm-proxy-errors-or-throttles"}
+    assert len(names) == len(set(names)) == 15
+
+
+def test_public_proxy_alarms_off_by_default_and_match_sandbox():
+    """공용 Proxy 감시: 기본 꺼짐 = main 과 같은 자원. 켜면 Sandbox 쪽과 같은 문구·지표를 공용 로그 그룹에서 센다."""
+    from test_public_proxy_templates import _Cfn, main_text, rendered
+    import yaml
+    off, on = rendered(T, {"PublicProxyOn": False}), rendered(T, {"PublicProxyOn": True})
+    old = main_text("lavcca-ops-alarms-dev.yaml")
+    if old is not None:
+        # 이 PR 처럼 알람을 더하는 변경도 있다 → main 에 있던 자원이 그대로인지 본다. 더한 것은 위의 이름·개수 시험이 잡는다
+        before = rendered(old, {"PublicProxyOn": False})
+        assert {k: off.get(k) for k in before} == before
+    assert yaml.load(T, Loader=_Cfn)["Parameters"]["PublicLlmProxy"]["Default"] == "false"
+    new = {k: on[k]["Properties"] for k in set(on) - set(off)}
+    assert set(new) == {"BudgetDeniedPublicProxy", "LlmUpstreamErrorPublicProxy", "LlmSignerUpstreamPublic", "PublicProxyErrorsAlarm"}
+    for pub, sb, group in (("BudgetDeniedPublicProxy", "BudgetDeniedProxy", "/aws/lambda/lavcca-dev-public-llm-proxy"),
+                           ("LlmUpstreamErrorPublicProxy", "LlmUpstreamErrorProxy", "/aws/lambda/lavcca-dev-public-llm-proxy"),
+                           ("LlmSignerUpstreamPublic", "LlmSignerUpstreamSandbox", "/lavcca/dev/worker")):
+        assert new[pub] == {**on[sb]["Properties"], "LogGroupName": group}
+    worker = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
+    assert "LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy" in worker and "FunctionName: lavcca-dev-public-llm-proxy" in worker
