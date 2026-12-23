@@ -253,7 +253,7 @@ def test_quality_issues():
     report = {"meta": {"natam_evaluation_status": "ok"},
               "two_tier": {"adjudicated": [{"adjudication": "unverified"}, {"is_controversy": True}]}}
     summary, retry, fail = worker.quality_issues(report)
-    assert summary == {"natam_evaluation_status": "ok", "tier2_unverified": 1, "tier2_transient": 0, "tier2_danger_rejected": 0,
+    assert summary == {"natam_evaluation_status": "ok", "tier2_unverified": 1, "tier2_transient": 0, "tier2_rejected_held": 0,
                        "tier2_budget_held": 0, "llm_budget_exceeded": [], "llm_result_unknown": []}
     assert retry == [] and fail == ["Tier2 판정 보류 1건"]
 
@@ -325,7 +325,7 @@ def test_run_ok(tmp_path, monkeypatch):
     assert res["quality"].pop("axis_completeness") == {}   # C-12: 축 정보 없는 결과(별도 줄 — #144 의 같은 단언 변경과 겹치지 않게)
 
     assert (code, res["status"]) == (0, "ok")
-    assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0, "tier2_danger_rejected": 0,
+    assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0, "tier2_rejected_held": 0,
                                  "tier2_budget_held": 0, "llm_budget_exceeded": [], "llm_result_unknown": []}
     assert res["status_write_errors"] is None                     # 기록 꺼짐
 
@@ -668,6 +668,9 @@ def _held_run(tmp_path, monkeypatch, adjudicated, scoring, natam="ok", **meta):
     ("보류 + 결과 불명확", [PERM, TRANS], _judged(A01="SAFE"), "ok", {"llm_result_unknown": UNKNOWN_EVT}, (0, "partial", "LLM_RESULT_UNKNOWN: ")),
     ("라벨을 못 읽어 기각된 DANGER + 유효 판정", [REJ], _judged(A01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: ")),   # D60-07
     ("라벨을 못 읽어 기각된 DANGER + 0건", [REJ], _judged(A01=None, B01=None), "failed", {}, (1, "failed", "판정 누락: ")),
+    ("라벨도 등급도 못 읽어 기각 + 유효 판정", [{**REJ, "severity": "UNKNOWN"}], _judged(A01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: ")),   # PM 61차
+    ("라벨도 등급도 못 읽어 기각 + 0건", [{**REJ, "severity": "UNKNOWN"}], _judged(A01=None, B01=None), "failed", {}, (1, "failed", "판정 누락: ")),
+    ("Tier2 가 논란 아님으로 판정", [{"is_controversy": False, "severity": "NONE"}], _judged(A01="SAFE"), "ok", {}, (0, "ok", None)),
     ("라벨을 못 읽어 기각된 다른 등급", [{**REJ, "severity": "CAUTION"}], _judged(A01="SAFE"), "ok", {}, (0, "ok", None)),
     ("보류 + 결과 불명확 + 0건", [PERM], _judged(A01=None), "failed", {"llm_result_unknown": UNKNOWN_EVT}, (1, "failed", "LLM_RESULT_UNKNOWN: ")),
 ])
@@ -680,7 +683,7 @@ def test_tier2_hold_keeps_other_valid_judgments(tmp_path, monkeypatch, name, adj
         assert res["quality"]["tier2_unverified"] == len([a for a in adjudicated if a.get("adjudication") == "unverified"])
         assert res["outputs"]["pdf"]
     if REJ in adjudicated:   # 근거 보존: 몇 건이 이 까닭인지 남는다
-        assert res["quality"]["tier2_danger_rejected"] == 1 and "Tier2 판정 보류 1건" in res["error"]
+        assert res["quality"]["tier2_rejected_held"] == 1 and "Tier2 판정 보류 1건" in res["error"]
     if meta.get("llm_result_unknown"):
         assert res["quality"]["llm_result_unknown"] == ["tier2"]   # 과금 불명확 기록 보존
 

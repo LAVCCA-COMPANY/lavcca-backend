@@ -423,9 +423,10 @@ def casedb_search(meta: dict) -> dict | None:
 
 
 def tier2_held_entry(a: dict) -> bool:
-    """판정이 끝나지 않은 Tier2 문장인가: 보류, 또는 DANGER 인데 라벨을 읽지 못해 기각된 것(PM 60차 D60-07 — 확정 위험도 SAFE 도 아니다).
-    customer_result.py 와 같아야 한다."""
-    return a.get("adjudication") == "unverified" or (a.get("adjudication") == "label_rejected" and a.get("severity") == "DANGER")
+    """판정이 끝나지 않은 Tier2 문장인가: 보류, 또는 라벨을 읽지 못해 기각됐는데 등급이 DANGER 이거나 등급도 읽지 못한 것
+    (PM 60차 D60-07·61차 2절 — 확정 위험도 SAFE 도 아니다). customer_result.tier2_held_entry 와 같아야 한다."""
+    return a.get("adjudication") == "unverified" or (
+        a.get("adjudication") == "label_rejected" and a.get("severity") not in ("WARNING", "CAUTION", "NONE"))
 
 
 def quality_issues(report: dict) -> tuple[dict, list, list]:
@@ -461,7 +462,7 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "natam_evaluation_status": natam,
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
-        "tier2_danger_rejected": sum(1 for a in unverified if a["adjudication"] == "label_rejected"),
+        "tier2_rejected_held": sum(1 for a in unverified if a["adjudication"] == "label_rejected"),
         "tier2_budget_held": budget_n,
         "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in [*(meta.get("llm_budget_exceeded") or []), *bad_budget]
                                        if isinstance(e, dict)}),

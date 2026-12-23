@@ -1003,8 +1003,34 @@ def test_tier2_hold_keeps_grades_and_is_partial():
     assert "Tier2" not in json.dumps(out, ensure_ascii=False) and "unverified" not in json.dumps(out)
 
 
-def test_unreadable_danger_label_is_partial_without_a_confirmed_hit():   # D60-07
-    rej = {"adjudication": "label_rejected", "label_record": "unknown_label", "is_controversy": True, "severity": "DANGER"}
+UNKNOWN_ERR = "LLM_RESULT_UNKNOWN: LLM 결과 불명확으로 일부 미판정(단계 tier2) — 자동 재실행 안 함, SAFE 로 읽지 말 것. Tier2 판정 보류 1건"
+
+
+def _tier2_unknown(adjudicated=UNVERIFIED, stages=("tier2",), **engine):
+    report, jr = _engine(**engine)
+    report["two_tier"] = {"adjudicated": adjudicated}
+    report["meta"] = {**(report.get("meta") or {}), "llm_result_unknown": [{"stage": s, "reason": "PROVIDER_503"} for s in stages]}
+    return cr.build(dict(_job("e" * 32, status="partial"), error=UNKNOWN_ERR), report, dict(jr, status="partial"))
+
+
+def test_tier2_unknown_response_keeps_confirmed_grades():   # PM 61차 2절
+    kw = dict(items={"A05": _item(level="CARE")}, hits=[_hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)])
+    out, full = _tier2_unknown(**kw), cr.build(_job("e" * 32), *_engine(**kw))
+    assert out["status"] == "partial" and (out["axes"], out["items"], out["hits"]) == (full["axes"], full["items"], full["hits"])
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["message"] == cr.GRADES_KEPT_MSG
+    assert "PROVIDER" not in json.dumps(out) and "Tier2" not in json.dumps(out, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("kw", [dict(adjudicated=[]), dict(adjudicated=[{"is_controversy": False, "severity": "NONE"}]),
+                                dict(stages=("tier2", "stage1")), dict(stages=("tier2", "refine")), dict(stages=("risk",))])
+def test_unknown_response_without_proof_of_tier2_only_hides_safe(kw):
+    out = _tier2_unknown(**kw)
+    assert out["status"] == "partial" and all(a["level"] is None for a in out["axes"].values())
+
+
+@pytest.mark.parametrize("severity", ["DANGER", "UNKNOWN", None])
+def test_unreadable_danger_label_is_partial_without_a_confirmed_hit(severity):   # D60-07, PM 61차(등급도 못 읽은 것)
+    rej = {"adjudication": "label_rejected", "label_record": "unknown_label", "is_controversy": True, "severity": severity}
     out = _held(adjudicated=[rej])
     assert out["status"] == "partial" and out["error"]["message"] == cr.GRADES_KEPT_MSG
     assert out["hits"] == [] and not [i for i in out["items"] if i["level"] == "DANGER"]
