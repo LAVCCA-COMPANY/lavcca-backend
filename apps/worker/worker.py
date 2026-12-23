@@ -925,7 +925,32 @@ def run_job(args) -> dict:
                                    "children": _maxrss_mb(resource.RUSAGE_CHILDREN)}
         if system is not None:
             result["llm_cost"] = system.cost.summary()   # 저작권 감지기 비용은 미포함
+            unknown = unknown_llm_calls(system)
+            if any(unknown.values()):
+                result["llm_cost"]["unknown_calls"] = unknown
     return result
+
+
+def unknown_llm_calls(system) -> dict:
+    """과금 여부를 모르는 LLM 호출 수 {"required": n, "optional": n}. 엔진 meta.call_evidence(call-evidence/1)가 있으면 그것을, 없는 옛 엔진은
+    응답 유실 기록만 센다. 증거 기능은 있는데 값을 못 읽으면 1(모름)로 둔다 — 0 으로 보지 않는다."""
+    if not hasattr(system, "call_evidence"):
+        events = getattr(getattr(system, "client", None), "lavcca_unknown_events", None)
+        return {"required": len(events) if isinstance(events, (list, tuple)) else int(events or 0), "optional": 0}
+    try:
+        ev = system.call_evidence()
+        return {k: sum(int(stage.get("unknown", 0)) for stage in ev[k].values()) for k in ("required", "optional")}
+    except Exception as e:   # noqa: BLE001 — 비용 기록 때문에 분석 결과를 버리지 않는다
+        print(f"⚠️ 호출 증거를 읽지 못함({type(e).__name__}) — 과금 모름으로 처리")
+        return {"required": 1, "optional": 0}
+
+
+def settle_llm_usd(result: dict):
+    """jobs.llm_cost_usd. 과금을 모르는 호출이 있으면 None → DB 가 예약의 LLM 몫 전액으로 정산한다(0011). 추정액은 job_result.json 에 남는다."""
+    cost = result.get("llm_cost") or {}
+    if cost.get("unknown_calls") or str(result.get("error") or "").startswith(RESULT_UNKNOWN):
+        return None
+    return cost.get("est_usd")
 
 
 _last_deadline: Deadline | None = None   # __main__ 이 분석 스레드를 기다리지 않고 끝낼지 판단
@@ -1032,13 +1057,13 @@ def _main(args, deadline: Deadline) -> int:
                                   status=result["status"], finished_at=result["finished_at"],
                                   error=result.get("error"),
                                   report_prefix=result["outputs"].get("s3_prefix"),
-                                  llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))
+                                  llm_cost_usd=settle_llm_usd(result))
         if committed is not None:
             break
     if committed is False and args.attempt_id:
         # 사용자 취소(canceled)가 먼저 썼을 수 있다 — 결과는 공개하지 않고, 정산 근거인 실제 LLM 비용만 그 시도 행에 남긴다
         status.update(args.job_id, attempt_id=args.attempt_id, when_status="canceled",
-                      llm_cost_usd=(result.get("llm_cost") or {}).get("est_usd"))
+                      llm_cost_usd=settle_llm_usd(result))
     if status.errors != before:
         result["status_write_errors"] = status.error_count()
         _write()

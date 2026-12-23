@@ -319,6 +319,31 @@ def _run(tmp_path, monkeypatch, *extra):
     return code, json.loads((out / "job_result.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("system,want", [
+    ({}, 0.01), ({"client": {"lavcca_unknown_events": []}}, 0.01), ({"client": {"lavcca_unknown_events": ["x"]}}, None),   # 증거 없는 옛 엔진
+    ({"ev": {"required": {"risk": {"answered": 3, "unknown": 0}}, "optional": {}}}, 0.01),
+    ({"ev": {"required": {"risk": {"answered": 3, "unknown": 1}}, "optional": {}}}, None),
+    ({"ev": {"required": {}, "optional": {"case_summary": {"unknown": 2}}}}, None),
+    ({"ev": {"required": None, "optional": {}}}, None), ({"ev": None}, None)])   # 증거를 못 읽으면 0 이 아니라 모름
+def test_unknown_billing_settles_reserved_llm_share(tmp_path, monkeypatch, system, want):
+    import types
+    _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
+    S = sys.modules["mvp_ver_1_9_3"].mvp.CrisisConsultantSystem
+    if "client" in system:
+        monkeypatch.setattr(S, "client", types.SimpleNamespace(**system["client"]), raising=False)
+    if "ev" in system:
+        monkeypatch.setattr(S, "call_evidence", lambda self: system["ev"], raising=False)
+    code, r = _run(tmp_path, monkeypatch)
+    assert (code, r["status"]) == (0, "ok") and r["llm_cost"]["est_usd"] == 0.01   # 분석 결과·추정액은 그대로
+    assert worker.settle_llm_usd(r) == want
+
+
+def test_lost_answer_failure_and_engine_not_started():
+    assert worker.settle_llm_usd({"error": worker.RESULT_UNKNOWN + ": x", "llm_cost": {"est_usd": 0.2}}) is None
+    assert worker.settle_llm_usd({"error": "VIDEO_TOO_LONG", "llm_cost": {"est_usd": 0.0}}) == 0.0
+    assert worker.settle_llm_usd({}) is None
+
+
 def test_run_ok(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
     code, res = _run(tmp_path, monkeypatch)
