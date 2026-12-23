@@ -45,7 +45,7 @@ def _build(c, version=None):
         c["report"]["risk_scoring"]["version"] = version
     job = {"id": "e" * 32, "status": c["job"]["status"], "include_copyright": c["job_result"]["copyright_requested"],
            "input_name": "a.mp4", "finished_at": "2026-12-21T10:00:00+09:00", "error": c["job"]["error"]}
-    return cr.build(job, c["report"], c["job_result"])
+    return cr.build_internal(job, c["report"], c["job_result"])
 
 
 def _keys(o):
