@@ -351,7 +351,7 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | 예산 소진(`LLM_BUDGET_EXCEEDED`)이 같이 있음 | 예산 우선 | 기존 | `LLM_BUDGET_EXCEEDED:` | 기존 |
 | 그 밖의 일시 장애(429·BUSY·503·Gemini 5xx·SIGTERM 등) | 변경 없음 | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
 
-- **Tier2 보류(G-05, PM 58차):** A·B 축에 유효한 판정(SAFE 포함)이 하나라도 있으면 Tier2 보류가 있어도 `partial` 이고 자동 재실행하지 않는다(일시 장애가 섞여도). 유효한 판정이 0건이면(C 축 기록이나 저작권 결과만 있는 경우 포함) 전처럼 `failed`. 앞머리는 `Tier2 판정 보류:`, 축 미검사가 같이 있으면 기존 앞머리 뒤에 붙는다. 고객 등급은 유지한다. API 를 워커보다 먼저 배포한다.
+- **Tier2 보류(G-05, PM 58차):** A·B 축에 유효한 판정(SAFE, 또는 일부 구간을 못 봤어도 확정된 CARE 이상)이 하나라도 있으면 Tier2 보류가 있어도 `partial` 이고 자동 재실행하지 않는다(일시 장애가 섞여도). 유효한 판정이 0건이면(C 축 기록이나 저작권 결과만 있는 경우 포함) 전처럼 `failed`. 앞머리는 `Tier2 판정 보류:`, 축 미검사가 같이 있으면 기존 앞머리 뒤에 붙는다. 고객 등급은 유지한다. API 를 워커보다 먼저 배포한다.
 - DB 상태·스키마 변경 없음(`failed`·`partial` 기존 값). 정산은 기존 task-stopped 그대로(원장 최악값 포함).
 - 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 엔진이 meta 를 내보내야 동작(없으면 지금처럼 retry_later).
 - 전용 고객 코드(예: `LLM_RESULT_UNKNOWN` — "일시적 문제로 분석을 끝내지 못했습니다. 다시 제출하면 비용이 다시 들 수 있습니다")는 **새 고객 계약 → 별도 PM 승인 후보**. 그 전에는 현행 SYSTEM_FAILURE("고객센터 문의")·PARTIAL_JUDGMENT 로 보인다.

@@ -1019,6 +1019,23 @@ def test_tier2_hold_does_not_hide_an_unchecked_item():
     assert out["error"]["message"] != cr.GRADES_KEPT_MSG   # 미검사 항목이 있으면 '등급은 유지' 문구를 쓰지 않는다
 
 
+def test_tier2_hold_with_only_a_partly_seen_risk_keeps_that_risk():
+    """유효한 판정이 '일부 구간을 못 봤지만 위험이 확정된 항목' 하나뿐: 그 등급만 남고 나머지는 SAFE 로 읽히지 않는다."""
+    lost = {c: _item("UNCERTAIN", "evaluation_failed", "UNKNOWN", unchecked=()) for c in cr.ITEMS if c[0] in "AB" and c != "B03"}
+    lost["B01"] = _item("UNCERTAIN", "evaluation_failed", "DANGER", unchecked=())
+    report, jr = _engine(items=lost, hits=[_hit("B01L01", "B01", 75.0, "DANGER", 1.0, 2.0)])
+    report["risk_scoring"]["evaluation_status"] = "partial"
+    report["two_tier"] = {"adjudicated": UNVERIFIED}
+    out = cr.build(dict(_job("e" * 32, status="partial"), error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것. " + TIER2_ERR),
+                   report, dict(jr, status="partial"))
+    by = {i["item_id"]: i for i in out["items"]}
+    b01 = by[cr.ITEM_ID["B01"]]
+    assert out["status"] == "partial" and out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["message"] != cr.GRADES_KEPT_MSG
+    assert (b01["level"], b01["check_status"]) == ("DANGER", "undetermined") and len(out["hits"]) == 1
+    assert (out["axes"]["B"]["level"], out["axes"]["B"]["check_status"], out["axes"]["A"]["level"]) == ("DANGER", "incomplete", None)
+    assert not [i for i in out["items"] if i["level"] == "SAFE" and i["axis"] != "C" and i["item_id"] != cr.ITEM_ID["B03"]]
+
+
 def test_tier2_hold_with_failed_copyright_reports_the_copyright_gap():
     out = _held(cr_ok=False)
     assert out["error"]["code"] == "COPYRIGHT_FAILED" and out["axes"]["A"]["level"] == "SAFE" and out["axes"]["B"]["level"] != "SAFE"

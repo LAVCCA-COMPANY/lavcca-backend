@@ -464,16 +464,19 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     }, retry, fail
 
 
+RISKY_LEVELS = ("CARE", "ALERT", "DANGER", "CRITICAL")
+
+
 def has_valid_judgment(report: dict) -> bool:
-    """A·B 축에 유효한 판정(검사 완료 + 등급)이 하나라도 있나 — '위험 없음(SAFE)'도 유효하다.
+    """A·B 축에 유효한 판정이 하나라도 있나 — 검사 완료 + 등급('위험 없음'도 유효), 또는 일부 구간을 못 봤어도(UNCERTAIN) 확정 히트로 나온 CARE 이상 등급.
     C 축 기록과 저작권 결과(B03 = copyright_detector)는 필수 판정이 아니므로 세지 않는다. 항목 정보가 없으면 False(추정하지 않는다)."""
     if (report.get("meta") or {}).get("natam_evaluation_status") not in ("ok", "partial"):
         return False
     scoring = report.get("risk_scoring")
     items = scoring.get("items") if isinstance(scoring, dict) else None
     return isinstance(items, dict) and any(
-        code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status") == "CHECKED"
-        and v.get("level") in ("SAFE", "CARE", "ALERT", "DANGER", "CRITICAL") and v.get("status_reason") != "copyright_detector"
+        code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status_reason") != "copyright_detector"
+        and v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
         for code, v in items.items())
 
 

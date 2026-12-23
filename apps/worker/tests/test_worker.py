@@ -627,6 +627,13 @@ def _judged(**levels):
     return {"items": {k: item(k, v) for k, v in levels.items()}}
 
 
+def _partly_seen(level, code="B01"):
+    """일부 구간을 못 본 항목 하나와 미검사 항목만 있는 결과. 확정 히트가 있으면 CARE 이상, 없으면 엔진이 UNKNOWN 으로 적는다."""
+    s = _judged(A01=None, **{code: None})
+    s["items"][code] = {"status": "UNCERTAIN", "status_reason": "evaluation_failed", "level": level, "hit_count": int(level != "UNKNOWN")}
+    return s
+
+
 def _held_run(tmp_path, monkeypatch, adjudicated, scoring, natam="ok", **meta):
     def analyze(out):
         rep, p = _report(out, natam=natam, adjudicated=adjudicated)
@@ -649,6 +656,10 @@ def _held_run(tmp_path, monkeypatch, adjudicated, scoring, natam="ok", **meta):
     ("보류 + C 축 기록만", [PERM], _judged(A01=None, B01=None, C01="CARE"), "partial", {"natam_failed_axes": ["A", "B"]}, (1, "failed", "판정 누락: ")),
     ("보류 + 저작권만 유효", [PERM], _judged(A01=None, B01=None, B03="DANGER"), "partial", {"natam_failed_axes": ["A", "B"]}, (1, "failed", "판정 누락: ")),
     ("보류 + 위험 히트도 전부 보류", [PERM], _judged(A01="UNKNOWN", B01=None), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 일부 구간 미검사, 확정 위험 있음", [PERM], _partly_seen("DANGER"), "partial", {}, (0, "partial", "NATAM 일부 미검사: ")),
+    ("보류 + 일부 구간 미검사, 확정 위험 없음", [PERM], _partly_seen("UNKNOWN"), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + 일부 구간 미검사인데 SAFE(형식 밖)", [PERM], _partly_seen("SAFE"), "partial", {}, (1, "failed", "판정 누락: ")),
+    ("보류 + C 축만 일부 구간 확정", [PERM], _partly_seen("CARE", "C01"), "partial", {}, (1, "failed", "판정 누락: ")),
     ("보류 + 필수 판정 0건", [PERM], _judged(A01=None, B01=None), "failed", {}, (1, "failed", "판정 누락: ")),
     ("보류 + 항목 정보 없음(추정하지 않는다)", [PERM], None, "ok", {}, (1, "failed", "판정 누락: ")),
     ("보류 + 예산 소진", [PERM, HELD], _judged(A01="SAFE"), "ok", {"llm_budget_exceeded": EVT}, (0, "partial", "LLM_BUDGET_EXCEEDED: ")),
