@@ -903,7 +903,10 @@ def run_job(args) -> dict:
         # PM R-D4·60차: 과금 여부를 모르면 자동 재실행하지 않는다(failed, 수동 재처리만). 일시 장애라도 미과금이 확실할 때만 retry_later
         unknown = (result_unknown(e) or (is_transient and not not_billed(e))) and BUDGET_EXCEEDED not in str(e)
         if unknown:
-            result["error"] = f"{RESULT_UNKNOWN}: LLM 결과 불명확(과금 여부 모름) — 자동 재실행 안 함. {result['error']}"[:500]
+            # 일시 장애로 끝난 것은 PM 61차 전까지 retry_later 라 일일 한도에서 빠졌다 → failed 가 돼도 자격만 잇는다(앞머리는
+            # customer_result.KEPT_EXEMPT_PREFIXES). 응답을 잃은 것(result_unknown)은 PM 60차 확정(A안)대로 차감한다
+            what = "LLM 결과 불명확" if result_unknown(e) else "전 항목 미판정"
+            result["error"] = f"{RESULT_UNKNOWN}: {what}(과금 여부 모름) — 자동 재실행 안 함. {result['error']}"[:500]
         if is_transient and BUDGET_EXCEEDED not in str(e) and not unknown:
             result["status"] = "retry_later"
             result["retry_after_sec"] = retry_after
