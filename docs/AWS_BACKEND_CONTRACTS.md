@@ -31,7 +31,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
   - `copyright` 는 그대로다: `status: "ok"`, `level` 은 찾은 등급(`CARE`·`ALERT`·`DANGER`), `suggestion` 포함.
   - `items[]` 의 저작권 항목만 `check_status: "undetermined"`, `check_reason: "undetermined"`, `needs_review: true` 이고, 그 항목의 `level` 은 `copyright.level` 과 **같다.**
   - 전체 결과는 부분 분석이다: `status: "partial"`, `error.code: "ANALYSIS_INCOMPLETE"`, `coverage.incomplete_items` 에 저작권 항목이 들어간다.
-  - **`SAFE` 로는 내보내지 않는다.** 검색을 끝내지 못했는데 등급이 `SAFE` 이거나 두 등급이 다르면 서버가 변환을 거부하고(고객 결과로 만들지 않는다) 고객에게는 결과 조회 실패로 보인다. 검색을 못 끝낸 원인은 고객에게 알리지 않는다.
+  - **`SAFE` 로는 내보내지 않는다.** 검색을 끝내지 못했는데 등급이 `SAFE` 이거나 두 등급이 다르면 서버가 변환을 거부하고(고객 결과로 만들지 않는다) `GET /jobs/{id}/result` 는 500 `INTERNAL` 로 답한다(고객에게는 결과 조회 실패). 검색을 못 끝낸 원인은 고객에게 알리지 않는다.
   - 뜻은 "찾은 위험은 있으나 검색을 끝내지 못했다"이다. 클라이언트는 이 조합을 "저작권 검사 완료"로만 표시하면 안 되고, 표시 문구는 서버가 주지 않는다(고객 문구는 PM 승인 대상).
   - `copyright.music_checked` 와는 **서로 독립이다.** 음악 분석을 껐는지와 이미지 검색을 끝냈는지는 다른 사실이라, 이 조합에서도 `music_checked: false` 가 실리거나 칸이 없을 수 있다. 한쪽으로 다른 쪽을 추정하지 않는다.
   - 기존 API 경로·칸·허용값은 바뀌지 않는다. 다만 `copyright.status` 가 `"ok"` 이면 저작권 항목이 `"checked"` 여야 한다고 검증하는 클라이언트는 이 결과 전체를 거부한다(프론트 `57000b5`·`d4cc997` 이 그렇다).
