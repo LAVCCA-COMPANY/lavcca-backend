@@ -234,7 +234,7 @@ def _upload_created(job_id, key, name, status=201, **extra):
 def _unconvertible_recent(user_id) -> list:
     """S-6(PM 2026-12-21 5차): 끝났지만 고객 결과로 변환할 수 없는 작업(고객에겐 실패로 보인다)의 id — 한도 면제 후보.
     DB 상태를 바꾸지 않으려고 만들 때마다 다시 판정한다. 본인·오늘·ok/partial 인지는 0019 함수가 다시 거른다.
-    이전 결과 형식(LEGACY)은 끝난 분석이라 넣지 않는다.
+    이전 결과 형식(LEGACY)은 끝난 분석이라 넣지 않는다. 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석도 넣는다(PM 70차 3절).
     L-5(PM 6차): 결과 원본이 영구히 없거나(S3 NoSuchKey) 깨진 것은 넣는다. 일시 조회 실패(권한·시간 초과·5xx)는 넣지 않는다."""
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")   # KST 오늘은 길어야 24시간 전부터
     rows = supabase().select("jobs", {"user_id": f"eq.{user_id}", "status": "in.(ok,partial)", "created_at": f"gte.{since}",
@@ -254,7 +254,8 @@ def _unconvertible_recent(user_id) -> list:
                 print(f"면제 판정: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job.get('id')} {type(e).__name__}")
             continue
         try:
-            customer_result.build(job, report, jr)
+            if customer_result.system_partial(job, customer_result.build(job, report, jr), jr):   # PM 70차 3절
+                out.append(job["id"])
         except customer_result.LegacyResult:
             pass
         except Exception:

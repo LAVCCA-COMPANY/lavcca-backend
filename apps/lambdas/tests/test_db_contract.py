@@ -69,6 +69,13 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
     from botocore.exceptions import ClientError, ReadTimeoutError, UnknownEndpointError
     files["ai-output/corrupt/_internal/report.json"] = b"{not json"
     files["ai-output/corrupt/_internal/job_result.json"] = b"{}"
+    late = _json.loads(_json.dumps(case))   # PM 70차 3절: 저작권 검사만 제한 시간에 걸린 부분 분석. 보통의 부분 분석(limit)은 넘기지 않는다
+    late["report"]["risk_scoring"]["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_failed", level=None)
+    for jid, why in (("late", "timeout"), ("capped", "limit")):
+        files[f"ai-output/{jid}/_internal/report.json"] = _json.dumps(late["report"]).encode()
+        files[f"ai-output/{jid}/_internal/job_result.json"] = _json.dumps(
+            {**late["job_result"], "copyright_requested": True, "copyright_ok": False, "copyright_fail_reason": why}).encode()
+        rows.append(dict(rows[0], id=jid, status="partial", include_copyright=True))
     rows += [dict(rows[0], id=j) for j in ("gone", "denied", "slow", "badcfg", "corrupt")]
     s3 = FakeS3(files)
     real_get = s3.get_object
@@ -85,7 +92,7 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
     s3.get_object = get_object
     api._clients = {"supa": sb, "s3": s3}
     r = api.handler(_ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}))
-    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken", "gone", "corrupt"]]   # 한도에 걸린 뒤에만 찾는다
+    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken", "late", "gone", "corrupt"]]   # 한도에 걸린 뒤에만 찾는다
     assert seen[0]["user_id"] == "eq.u-1" and seen[0]["status"] == "in.(ok,partial)" and seen[0]["limit"] == "10"
     assert sb.updates == []
     calls.clear(); seen.clear(); rows.clear()   # 변환 불가 작업이 없으면 다시 부르지 않고 429

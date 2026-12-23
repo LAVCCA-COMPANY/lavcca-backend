@@ -1154,3 +1154,61 @@ def test_music_checked_is_absent_without_a_copyright_result(requested):
     rep, jr = _engine(requested=requested, cr_ok=False)
     rep["copyright"] = {"music_enabled": False}   # 미요청·검사 실패인데 기록만 남은 경우
     assert "music_checked" not in cr.build(dict(_job("j1"), include_copyright=requested), rep, jr)["copyright"]
+
+
+# ── PM 70차 6절: 새 엔진의 음악 검사 상태 ─────────────────────────────
+@pytest.mark.parametrize("check,told", [
+    ({"status": "not_found", "incomplete": False}, True), ({"status": "found", "incomplete": False}, True),
+    ({"status": "found", "incomplete": True}, False), ({"status": "found"}, False), ({"status": "provider_error", "incomplete": True}, False),
+    ({"status": "response_error", "incomplete": True}, False), ({"status": "incomplete", "incomplete": True}, False),
+    ({"status": "disabled", "incomplete": False}, False), ({}, False), (None, False), ("found", False)])
+def test_music_that_did_not_finish_is_told_as_not_checked(check, told):
+    rep, jr = _engine(cr_level="HIGH")
+    before = cr.build(_job("j1"), rep, jr)
+    rep["copyright"].update(music_enabled=True, music_check=check)
+    out = cr.build(_job("j1"), rep, jr)
+    assert out["copyright"].pop("music_checked", None) is (None if told else False)   # 끝났어도 "검사함"이라고는 하지 않는다(기존 계약)
+    assert {**out, "generated_at": None} == {**before, "generated_at": None}          # 등급·상태는 그대로
+
+
+# ── PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석 ─────────────────────────────
+def _late(reason, items=None, error=None, **jr_more):
+    rep, jr = _engine(cr_ok=False, items={"A05": _item(level="ALERT"), **(items or {})})
+    jr.update(copyright_fail_reason=reason, **jr_more)
+    job = dict(_job("j1", status="partial"), error=error)
+    return job, cr.build(job, rep, jr), jr
+
+
+def test_late_copyright_keeps_grades_and_says_why():
+    job, out, jr = _late("timeout")
+    assert (out["status"], out["error"]["code"], out["error"]["message"]) == ("partial", "COPYRIGHT_FAILED", cr.COPYRIGHT_TIMEOUT_MSG)
+    assert out["axes"]["A"]["level"] == "ALERT" and out["copyright"]["status"] == "failed" and out["copyright"]["level"] is None
+    b03 = next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["B03"])
+    assert (b03["level"], b03["check_status"]) == (None, "failed")            # 검사하지 못한 저작권은 SAFE 가 아니다
+    rep, jr = _engine(cr_level="HIGH")                                        # 위험을 찾았지만 시간이 모자란 경우: 등급은 남고 까닭을 말한다
+    rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = True
+    found = cr.build(dict(_job("j1", status="partial"), error=None), rep, dict(jr, copyright_fail_reason="timeout"))
+    assert (found["error"]["message"], found["copyright"]["level"]) == (cr.COPYRIGHT_TIMEOUT_MSG, "DANGER")
+    _, mixed, _ = _late("timeout", {"A01": _item("UNCERTAIN", None, None)})   # 다른 항목도 덜 끝났으면 저작권만 말하지 않는다
+    assert mixed["error"]["message"] == cr.MESSAGES["ANALYSIS_INCOMPLETE"]
+    _, other, _ = _late("process")
+    assert other["error"]["message"] == cr.MESSAGES["COPYRIGHT_FAILED"]
+
+
+@pytest.mark.parametrize("reason,error,items,want", [
+    *[(r, None, None, True) for r in ("timeout", "process", "provider", "disabled")],
+    *[(r, None, None, False) for r in ("limit", "input", None, "새 값", ["timeout"])],
+    ("timeout", "NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것", None, True),
+    ("timeout", "NATAM 일부 미검사: 판정 불가 항목 있음. Tier2 판정 보류: x", None, False),
+    ("timeout", "Tier2 판정 보류: x", None, False), ("timeout", "LLM_BUDGET_EXCEEDED: x(단계 risk)", None, False),
+    ("timeout", "LLM_RESULT_UNKNOWN: x(단계 risk)", None, False),
+    ("timeout", None, {"A01": _item("UNCERTAIN", None, None)}, False), ("timeout", None, {"C01": _item("UNCERTAIN", None, None)}, False)])
+def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error, items, want):
+    job, out, jr = _late(reason, items, error)
+    assert cr.system_partial(job, out, jr) is want
+
+
+def test_complete_result_never_skips_the_daily_limit():
+    rep, jr = _engine()
+    job = dict(_job("j1"), error=None)
+    assert cr.system_partial(job, cr.build(job, rep, jr), dict(jr, copyright_fail_reason="timeout")) is False

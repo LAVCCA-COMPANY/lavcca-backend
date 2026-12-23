@@ -68,6 +68,11 @@ check "면제 상한 0: 옛 함수와 같음 → 거부" same "$(v2 n3 4 0)" f
 check "면제 상한 3 → 생성" same "$(v2 n3 3 3)" t
 setjob n2 partial "'LLM_BUDGET_EXCEEDED: x'"
 check "부분 분석은 면제 안 함" same "$(v2 n4 3 3)" f
+L19="$(sql postgres -c "select count(*) || '/' || coalesce(sum(amount_usd), 0) from public.cost_ledger")"
+check "API 가 고른 부분 분석(저작권 검사만 시스템 원인으로 미완료)은 면제 → 생성(PM 70차 3절)" same "$(v2 n4p 3 3 "$FAULT" "array['n2']")" t
+check "  그래도 상한은 지킴: 면제 3건에 상한 2 → 거부" same "$(v2 n4q 3 2 "$FAULT" "array['n2']")" f
+check "  한도 면제는 비용 원장을 바꾸지 않음" same "$(sql postgres -c "select count(*) || '/' || coalesce(sum(amount_usd), 0) from public.cost_ledger")" "$L19"
+sql postgres -c "delete from public.jobs where id = 'n4p'" >/dev/null
 setjob n3 retry_later "'대기열 지연 한도 초과'"
 check "retry_later(서버 귀책)는 면제 → 생성" same "$(v2 n4 3 3)" t
 setjob n4 failed "'BUDGET_HOLD: 예산 확인에서 실행 거부'"

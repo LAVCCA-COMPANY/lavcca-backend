@@ -143,6 +143,11 @@ SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3
 # retry_later 는 문구와 무관하게 면제한다(0019): 워커·dispatcher 가 일시 장애·중지·대기 한도에만 쓰는 상태라 상태 자체가 서버 기록이다 —
 # 같은 장애가 예외 경로("TransientAPIError: …")로 적혀도 다르게 차감되지 않는다(PM 5차)
 
+# PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석은 서버 귀책 실패와 같은 하루 상한 안에서 일일 한도를 쓰지 않는다.
+# 값은 엔진 CopyrightRunner.fail_reason → job_result.json 의 copyright_fail_reason. 횟수 상한(limit), 입력 문제(input), 모르는 값은 전처럼 차감한다
+SYSTEM_COPYRIGHT_REASONS = ("timeout", "process", "provider", "disabled")
+COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다."
+
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
             "reference_c", "items", "hits", "copyright", "error", "error_details"}
@@ -334,7 +339,10 @@ def _copyright(job, report, job_result) -> dict:
            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
     # B18 분리(PM 62차): 음악 검사를 끈 채 나온 결과를 음악까지 안전하다고 읽지 않게 한다. false 만 싣는다 —
     # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
-    if status == "ok" and cr.get("music_enabled") is False:
+    # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다
+    mc = cr.get("music_check", {"status": "found", "incomplete": False}) if status == "ok" else None
+    if status == "ok" and (cr.get("music_enabled") is False or not isinstance(mc, dict)
+                           or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False):
         out["music_checked"] = False
     return out
 
@@ -624,6 +632,15 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
+def system_partial(job: dict, out: dict, job_result: dict) -> bool:
+    """build 가 낸 부분 분석(out)이 저작권 검사의 시스템 원인만으로 미완료인가. 다른 항목도 덜 끝났으면 False(보통의 부분 분석 — 차감)."""
+    err, cov = str(job.get("error") or ""), out["coverage"]
+    return (job_result.get("copyright_fail_reason") in SYSTEM_COPYRIGHT_REASONS and out["status"] == "partial"
+            and [i["item_id"] for i in cov["incomplete_items"]] == [ITEM_ID["B03"]] and not cov["reference_incomplete_items"]
+            # 항목에 드러나지 않는 미완료(예산·응답 불명확·Tier2 보류)는 워커 문구에만 있다. B03 하나가 판정 불가일 때의 문구만 받는다
+            and (not err or err.startswith("NATAM 일부 미검사")) and TIER2_HELD not in err)
+
+
 def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
     """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
     하나라도 없거나 어긋나면 False(기존 동작 그대로). 저작권 결과는 따로 본다: 유효하면 B03 만 저작권 등급으로 채워져 있어야 한다."""
@@ -774,6 +791,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
                   else error_obj(primary) if primary else None),
         "error_details": [{"code": c, "items": reasons[c]} for c in order if c in reasons and c != primary],
     }
+    if reasons.get(primary) == ["B03"] and job_result.get("copyright_fail_reason") == "timeout":
+        out["error"]["message"] = COPYRIGHT_TIMEOUT_MSG
     _check_shape(out)
     return out
 

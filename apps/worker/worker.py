@@ -42,6 +42,7 @@ job_result.json 의 similar_cases_index(not configured / ok / 실패 사유)에 
 """
 import argparse
 import hashlib
+import inspect
 import json
 import math
 import mimetypes
@@ -622,6 +623,7 @@ class Deadline:
 
     def __init__(self, timeout_sec: int):
         self.timeout_sec = timeout_sec
+        self.ends = time.time() + timeout_sec if timeout_sec > 0 else None   # epoch 초
         self.interrupted = False
         self._old = {}
         self._hard = None
@@ -667,6 +669,15 @@ class Deadline:
         self._old.clear()
         if self._hard is not None:
             self._hard.cancel()
+
+
+def copyright_runner(v193, job_id: str, deadline: Deadline | None):
+    """저작권 검사는 제한 시간 전에 리포트를 쓰고 올릴 시간(HARD_GRACE_SEC)을 남기고 끝낸다 — 전에는 검사가 늦으면 제한 시간에 걸려
+    이미 끝난 위험 분석까지 버렸다(PM 70차 3절). stop_at 을 받지 않는 엔진은 전처럼 끝까지 기다린다."""
+    stop = {}
+    if deadline and deadline.ends and "stop_at" in inspect.signature(v193.CopyrightRunner).parameters:
+        stop["stop_at"] = deadline.ends - HARD_GRACE_SEC
+    return v193.CopyrightRunner(job_id=job_id, **stop)
 
 
 # ── 실행 ────────────────────────────────────────────────────────────
@@ -816,7 +827,7 @@ def run_job(args) -> dict:
         engine_started = True
         system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
 
-        runner = v193.CopyrightRunner(job_id=args.job_id) if do_copyright else None
+        runner = copyright_runner(v193, args.job_id, _last_deadline) if do_copyright else None
         report, json_path = steps.run(
             "analyze", v193.analyze_only, system, str(video),
             on_video_ready=runner.start if runner else None,
@@ -830,6 +841,8 @@ def run_job(args) -> dict:
         copyright_results = steps.run("copyright_wait", runner.result) if runner else None
         if runner:
             result["copyright_ok"] = copyright_results is not None
+            # 검사가 덜 끝난 까닭(엔진 기록, 없으면 None = 모름). 고객 문구와 일일 한도는 customer_result 가 이 값으로 정한다
+            result["copyright_fail_reason"] = getattr(runner, "fail_reason", None)
 
         md_path, pdf_path = steps.run(
             "finalize", v193.finalize_reports, report, json_path, copyright_results,

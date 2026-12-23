@@ -1159,3 +1159,53 @@ def test_refusal_before_send_is_not_rerun_when_the_job_already_spent(tmp_path, m
     assert (res["status"], code) == (want, 75 if want == "retry_later" else 1)
     if want == "failed":
         assert res["error"].startswith("LLM_RESULT_UNKNOWN: 전 항목 미판정")   # 재투입 금지, 한도 면제 자격은 유지
+
+
+# ── PM 70차 3절: 저작권 검사가 늦어도 끝난 위험 분석은 남긴다 ─────────────────────────────
+def _copyright_run(tmp_path, monkeypatch, runner_cls, timeout="1000"):
+    import json
+    _fake_engine(monkeypatch, _report)
+    sys.modules["mvp_ver_1_9_3"].CopyrightRunner = runner_cls
+    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "GOOGLE_CREDENTIALS_JSON"):
+        monkeypatch.delenv(k, raising=False)
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    code = worker.main(["--job-id", "j1", "--input", str(video), "--output-dir", str(tmp_path / "out"), "--timeout-sec", timeout])
+    return code, json.loads((tmp_path / "out" / "job_result.json").read_text(encoding="utf-8"))
+
+
+def test_late_copyright_check_keeps_the_finished_risk_analysis(tmp_path, monkeypatch):
+    import time
+    seen = []
+
+    class Runner:
+        started, fail_reason = True, "timeout"
+
+        def __init__(self, job_id=None, stop_at=None):
+            seen.append(stop_at - time.time())
+
+        def start(self, path):
+            pass
+
+        def result(self):
+            return None
+    code, res = _copyright_run(tmp_path, monkeypatch, Runner)
+    assert (code, res["status"], res.get("error"), res["copyright_ok"], res["copyright_fail_reason"]) == (0, "partial", None, False, "timeout")
+    assert 1000 - worker.HARD_GRACE_SEC - 30 < seen[0] <= 1000 - worker.HARD_GRACE_SEC   # 리포트를 쓰고 올릴 시간을 남긴다
+
+
+@pytest.mark.parametrize("answer,status", [({"summary": {}}, "ok"), (None, "partial")])
+def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answer, status):
+    class Old:
+        started = True
+
+        def __init__(self, force=False, job_id=None):
+            pass
+
+        def start(self, path):
+            pass
+
+        def result(self):
+            return answer
+    code, res = _copyright_run(tmp_path, monkeypatch, Old)
+    assert (code, res["status"], res["copyright_fail_reason"]) == (0, status, None)   # 까닭을 모르면 추정하지 않는다
