@@ -23,7 +23,18 @@ def _call(sb, ev, s3=None, sqs=None):
 
 
 # ── 취소 ─────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("status", ["uploading", "queued", "retry_later", "running"])
+def test_customer_retry_later_is_final_and_not_cancelable(env):
+    """M2(PM 2026-12-21 4차): 고객에게 실패로 보이는 작업을 취소로 바꾸지 않는다(면제 대상 실패가 차감 대상이 되지 않게). 내부 상태명도 내지 않는다."""
+    sb = FakeSupa(jobs={"j1": _job("retry_later")})
+    code, body = _call(sb, _ev("POST", "/jobs/j1/cancel"))
+    assert code == 409 and body["code"] == "NOT_CANCELABLE" and "retry_later" not in json.dumps(body, ensure_ascii=False)
+    assert sb.jobs["j1"]["status"] == "retry_later" and sb.updates == []
+    code, body = _call(sb, _ev("GET", "/jobs/j1/files"))
+    assert code == 409 and "retry_later" not in json.dumps(body, ensure_ascii=False)
+    assert "retry_later" in api.CANCELABLE   # 팀원(내부) lane 은 자동 재투입이 있어 그대로 취소 가능
+
+
+@pytest.mark.parametrize("status", ["uploading", "queued", "running"])
 def test_cancel_allowed_states(env, status):
     sb = FakeSupa(jobs={"j1": _job(status)})
     code, body = _call(sb, _ev("POST", "/jobs/j1/cancel"))
@@ -92,6 +103,7 @@ def test_canceled_running_task_is_stopped_and_settled(world, monkeypatch):
     ("failed", "HALTED: 예산 확인에서 실행 거부", "BUDGET", False),
     ("failed", "워커 시작 실패: ClientError", "INFRA_TRANSIENT", True),
     ("failed", "태스크 중지(exit=137): Essential container exited", "INFRA_TRANSIENT", True),
+    ("failed", "태스크 기동 실패: CannotPullContainerError", "INFRA_TRANSIENT", True),
     ("failed", "대기열에서 처리되지 않음(시간 초과)", "INFRA_TRANSIENT", True),
     ("failed", "S3 업로드 실패: EndpointConnectionError: x", "INFRA_TRANSIENT", True),
     ("failed", "NoSpeechError: 말소리를 찾지 못함(전사 0구간) — 분석할 발화 없음", "NO_SPEECH", False),   # ai #27 → 워커 형식
@@ -201,6 +213,16 @@ def test_submit_blocks_too_long_before_reservation(env, monkeypatch, lane_env, l
     if code == 400:
         assert json.loads(r["body"])["code"] == "VIDEO_TOO_LONG"
         assert sb.jobs["j1"]["status"] == "uploading" and sb.budget.rows("j1") == [] and sqs.sent == []   # 예약·큐 0 = 비용 0
+
+
+@pytest.mark.parametrize("seconds,code", [(899, 202), (901.5, 400)])
+def test_customer_submit_limit_is_900_seconds(env, monkeypatch, seconds, code):
+    """S-7(PM 2026-12-21): 고객 경로만 900초. 공용 lane 의 내부 제출 상한(1800, 위 시험)은 그대로."""
+    monkeypatch.setenv("MAX_VIDEO_SEC", "1800")
+    sb, s3 = FakeSupa(jobs={"j1": _job()}), RangeS3("uploads/j1/a.mp4", mp4(seconds))
+    status, body = _call(sb, _ev("POST", "/jobs/j1/submit", {}), s3=s3)[:2]
+    assert status == code and (code == 202 or body["code"] == "VIDEO_TOO_LONG")
+    assert code == 202 or (sb.jobs["j1"]["status"] == "uploading" and sb.budget.rows("j1") == [])
 
 
 def test_submit_unreadable_or_other_format_falls_back_to_worker(env, monkeypatch):

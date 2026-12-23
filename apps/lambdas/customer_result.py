@@ -1,24 +1,36 @@
 """
-customer_result.py — 내부 엔진 결과 → 고객용 결과 `lavcca.result/v1`(공통 데이터 계약 r3.4 §3·§4·§5, D1~D12).
+customer_result.py — 내부 엔진 결과 → 고객용 결과 `lavcca.result/v2`(공통 데이터 계약 r3.4 §3·§4·§5, D1~D12 + ai#49 비노출).
 
 API 가 요청 시점에 부른다(PM A1·R5, 2026-12-20: 계약 §10 순서 2→3 변경, 필드·값 불변). 순수 함수·표준 라이브러리만.
   build(job, report, job_result)   ok·partial 작업 — report = _internal/report.json, job_result = _internal/job_result.json
   build_failed(job, error)         failed 작업(분석 결과 없음, §6-4)
+  build_internal(...)              판정 규칙(§3)을 적용한 안쪽 모양(항목·라벨 코드, 점수, 엔진 버전 포함). 고객에게 내보내지 않는다 —
+                                   나가는 문은 _public 하나(ai#49, PM 2026-12-23): 내부 코드·점수·버전을 빼고 불투명 식별자로 바꾼다
   job_error(status, error_text)    failed·retry_later 의 주 오류 객체(§5). jobs.error 앞머리로 정한다(DB 변경 없음)
   risk_model(report)               report 의 risk-labels 버전 문자열(없으면 None)
 
 원칙: 허용 목록(D10) 밖 값은 내보내지 않는다. 계약 규칙에 없는 입력은 ConversionError — SAFE·완전 분석으로 추정하지 않는다.
 예외 메시지에는 항목 코드·키 이름만 넣는다(영상 내용·원문 없음 — 로그에 남겨도 된다).
 """
+import math
+import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-SCHEMA = "lavcca.result/v1"
+SCHEMA = "lavcca.result/v2"   # v2(ai#49): 내부 항목·라벨·장르 코드, 점수, 엔진 버전이 없다. v1 을 읽는 웹은 schema 불일치로 거부한다
 SUGGESTION_RULES = "suggestion-rules/v1"
-MIN_VERSION = (2, 3, 2)   # D6
-MAX_VERSION = (2, 3, 8)   # 검증한 최신 엔진(ai ae0711e). 새 엔진은 새 신호(v2.3.5 budget_exceeded·v2.3.8 transcript_gaps)를 더해 왔다 — 확인 전 변환 거부
-VERSION_RE = re.compile(r"risk-labels/v(\d+)\.(\d+)\.(\d+)\Z")
+MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 상한 = v2.3.9
+# 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
+# 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
+# E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
+# v2.4.2 = ai main 8798c8a(PR #37 병합, PM 8차 — 7차 잠정 기준 49b56a9 와 트리 동일). 합성 입력으로만 검증 — 실제 엔진 출력 검증은 미완료
+SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2))
+VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
+VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)
+VISUAL_FAILED = ("no_frames", "failed", "budget_exceeded")   # 화면 라벨을 보지 못한 상태 — 영향 항목에 visual_unchecked 가 붙는다
+VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 GENRE_RE = re.compile(r"G(0[1-9]|1\d|20)\Z")
 
 ITEMS = {   # 계약 §3-2 항목 15개(코드 → 축·이름). 순서 = 출력 순서
@@ -29,14 +41,17 @@ ITEMS = {   # 계약 §3-2 항목 15개(코드 → 축·이름). 순서 = 출력
     "B04": ("B", "성적 표현 및 성적 대상화 리스크"), "B05": ("B", "광고친화성 정책 리스크"),
     "C01": ("C", "맥락 절단·클립화 리스크"), "C02": ("C", "광고주 비친화성 리스크"),
 }
+# 고객용 항목 식별자(ai#49): 계약 항목 순서의 번호. 축·내부 번호 정보가 없다. **번호는 바꾸지 않는다** — item-11 = 저작권 항목(웹이 대조에 쓴다)
+ITEM_ID = {code: f"item-{n:02d}" for n, code in enumerate(ITEMS, 1)}
 AXIS_NAME = {"A": "커뮤니티", "B": "플랫폼"}
 LEVELS = ("SAFE", "CARE", "ALERT", "DANGER")
 RISKY = LEVELS[1:]
 CR_LEVEL = {"HIGH": "DANGER", "MEDIUM": "ALERT", "LOW": "CARE", "SAFE": "SAFE"}   # mvp_ver_1_9_3._CR_LEVEL_TO_NATAM
 INCOMPLETE = ("undetermined", "pending_review", "failed")   # A·B 의 partial 사유(§3-2)
 EXCLUDED = ("not_requested", "unsupported")                 # 검사 범위 밖(D3)
-NOT_CHECKED_RULE = {   # §3-6 ①~④. 이 밖의 사유(엔진 v2.3.5 budget_exceeded 등)는 변환 오류 — R1 PM 결정 전
+NOT_CHECKED_RULE = {   # §3-6 ①~④-2. 이 밖의 사유는 변환 오류
     "evaluation_failed": ("failed", "evaluation_failed"),
+    "budget_exceeded": ("failed", "limit_reached"),   # R1(PM 2026-12-21): 한도 도달로 못 본 항목 — 등급 없음
     "copyright_not_requested": ("not_requested", "copyright_not_requested"),
     "copyright_failed": ("failed", "copyright_failed"),
     "no_checkable_media": ("unsupported", "media_not_supported"),
@@ -53,69 +68,210 @@ SUGGESTION = {
 }
 COPYRIGHT_SUGGESTION = ("mute_or_replace", ("해당 음원·영상을 삭제하거나 사용 권한이 있는 소재로 바꾸세요",
                                             "사용 권한을 확인하고, 없으면 교체를 권장합니다", "출처 표기와 사용 범위를 확인하세요"))
+# E-5(PM 6차): 화면 히트(location frame)의 제안 — "발언"을 쓰지 않는다. 문구는 PM 12차 승인. 동작(action) 값은 같다
+_DEFAULT_FRAME_SUGGESTION = ("rephrase", ("해당 장면을 삭제하거나 가림·편집 처리하세요", "해당 장면의 편집을 권장합니다",
+                                          "장면이 오해를 부르지 않는지 검토하세요"))
+FRAME_SUGGESTION = {
+    "B02": ("remove", ("해당 장면 구간 삭제를 강력히 권고합니다", "삭제 또는 재편집을 권장합니다", "맥락 설명 추가를 검토하세요")),
+    "B05": SUGGESTION["B05"],
+    "A03": ("rephrase", ("개인을 식별할 수 있는 화면 정보를 가리거나 삭제하세요", "식별 정보 가림 처리를 권장합니다", "당사자 동의 여부를 확인하세요")),
+    "B04": ("rephrase", ("해당 장면을 삭제하거나 가림 처리하세요", "해당 장면의 편집을 권장합니다", "노출 수위를 검토하세요")),
+    "C01": SUGGESTION["C01"],
+}
 _TEXT_INDEX = {"DANGER": 0, "ALERT": 1, "CARE": 2}
 
-# §5 오류 코드 → (retryable, fault). 고객 문구는 PD-04 미승인(A6) — 아래 MESSAGES 는 전부 임시 문구다.
+# §5 오류 코드 → (retryable, fault). 고객 문구는 PD-04 승인(PM 6차 기본 방향·12차 최종).
 ERROR_POLICY = {
     "VIDEO_TOO_LONG": (False, "customer"), "VIDEO_UNREADABLE": (False, "customer"), "TIMEOUT": (False, "system"),
     "ANALYSIS_FAILED": (False, "system"), "REPORT_MISSING": (True, "system"), "UPLOAD_FAILED": (True, "system"),
-    "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (True, "system"),
-    "INTERRUPTED": (True, "system"), "ANALYSIS_INCOMPLETE": (False, "system"), "COPYRIGHT_FAILED": (True, "system"),
+    "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (False, "system"),
+    "INTERRUPTED": (False, "system"), "ANALYSIS_INCOMPLETE": (False, "system"),
+    "COPYRIGHT_FAILED": (False, "system"),   # PM 2026-12-21(4차): 부분 분석은 한도를 쓴다 — 유료 재요청을 권하지 않는다
+    # r3.5 후보(PM 2026-12-21 R2·R3). 모두 재요청을 권하지 않는다
+    "NO_AUDIO": (False, "customer"), "NO_SPEECH": (False, "customer"), "ANALYSIS_LIMIT_REACHED": (False, "system"),
+    "RESULT_UNCONFIRMED": (False, "system"), "REFERENCE_INCOMPLETE": (False, "system"),
 }
-WORDING_APPROVED = False   # PD-04 승인 전. 배포 전 PM 승인 문구로 바꾸고 True 로(infra/README 배포 절차 확인 항목)
-MESSAGES = {   # 임시 문구 — ANALYSIS_INCOMPLETE·VIDEO_UNREADABLE 은 계약 §6 예시(설명용 가상 값) 그대로
-    "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 잘라서 다시 요청해 주세요.",
-    "VIDEO_UNREADABLE": "영상 길이를 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
+WORDING_APPROVED = True    # PD-04: PM 12차(2026-12-22) 문구 6개·화면 편집 제안 최종 승인, 6차 기본 방향 승인 — 문구 값은 그대로
+MESSAGES = {   # r3.5 후보본 §D 문구(PM 승인 — WORDING_APPROVED)
+    "VIDEO_TOO_LONG": "영상이 지원 길이를 넘습니다. 길이를 줄여 다시 요청해 주세요.",
+    "VIDEO_UNREADABLE": "영상을 읽을 수 없습니다. 다른 파일로 다시 요청해 주세요.",
     "TIMEOUT": "처리 시간이 초과되어 분석을 마치지 못했습니다.",
     "ANALYSIS_FAILED": "분석을 완료하지 못했습니다.",
     "REPORT_MISSING": "결과를 만들지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "UPLOAD_FAILED": "결과를 저장하지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다. 잠시 후 다시 요청해 주세요.",
     "INTERNAL": "분석 중 오류가 발생했습니다. 잠시 후 다시 요청해 주세요.",
-    # retry_later(M2): 시스템이 같은 작업을 자동 재투입할 수 있다(dispatcher 4c) — 새 요청은 새 작업·일일 한도·비용이 된다 → 재요청을 권하지 않는다
-    "UPSTREAM_TRANSIENT": "외부 AI 서비스의 일시 오류로 분석이 멈춰 있습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
-    "INTERRUPTED": "분석이 중단되었습니다. 같은 영상을 새로 요청하기 전에 이 작업의 상태를 다시 확인해 주세요.",
-    "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다.",
-    "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다.",
+    # retry_later(M2, PM 2026-12-21 4차): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 최종 실패로 안내하고 재요청을 권하지 않는다
+    "UPSTREAM_TRANSIENT": "일시적인 문제로 분석을 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",
+    "INTERRUPTED": "분석이 중단되어 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",
+    "ANALYSIS_INCOMPLETE": "일부 항목을 검사하지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
+    "COPYRIGHT_FAILED": "요청한 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
+    "NO_AUDIO": "영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
+    "NO_SPEECH": "영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다.",
+    "ANALYSIS_LIMIT_REACHED": "서비스 사정으로 지금은 분석을 진행하지 못했습니다. 자동으로 다시 실행되지 않습니다. 문의해 주세요.",
+    "RESULT_UNCONFIRMED": "분석 응답을 확인하지 못해 분석을 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",   # 면제 대상이 아니다 — 재요청을 안내하지 않는다
+    "REFERENCE_INCOMPLETE": "참고 기록 항목 일부를 검사하지 못했습니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다.",
 }
-# R3 보류(PM 결정 전): r3.4 §5 에 없는 실패. INTERNAL(retryable=true)로 보내면 재시도·재과금을 유도한다 →
-# 재시도를 권하지 않는 r3.4 코드 ANALYSIS_FAILED 로 임시 대응. 결정이 나면 이 줄만 바꾼다
-HELD_FAILURES = ("NoSpeechError", "NoAudioError", "LLM_BUDGET_EXCEEDED", "LLM_RESULT_UNKNOWN", "BUDGET_", "HALTED")
+# R3(PM 2026-12-21): jobs.error 앞머리 → 고객 코드. 긴 앞머리가 먼저(BUDGET_EXCEEDED < BUDGET_)
+FAILURE_CODE = (("NoSpeechError", "NO_SPEECH"), ("NoAudioError", "NO_AUDIO"), ("LLM_BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"),
+                ("BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"), ("LLM_RESULT_UNKNOWN", "RESULT_UNCONFIRMED"),
+                # S-10(PM 2026-12-21): 보류·확인 장애·긴급 중단은 한도 도달 코드로 묶지 않는다
+                ("BUDGET_", "ANALYSIS_FAILED"), ("HALTED", "ANALYSIS_FAILED"),
+                ("VIDEO_TOO_LONG", "VIDEO_TOO_LONG"), ("VIDEO_UNREADABLE", "VIDEO_UNREADABLE"), ("판정 누락", "ANALYSIS_FAILED"),
+                ("리포트 3종 중 누락", "REPORT_MISSING"), ("S3 업로드 실패", "UPLOAD_FAILED"))
 
+# PM 2026-12-21(N-2): 교정·Tier2 단계 소진으로 등급이 유지되는 부분 분석 — 코드는 ANALYSIS_INCOMPLETE 그대로, 문구만 따로
+GRADES_KEPT_MSG = "일부 분석 과정이 완료되지 않았습니다. 확인된 위험 등급은 유지됩니다."
+# S-11(PM 2026-12-21): 한도 도달과 별개인 영구 실패(워커 quality_issues 문구)가 함께 적힌 failed 는 한도 도달로 덮어쓰지 않는다
+INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
+
+# S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
+# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)은
+# 서버 귀책을 가르는 기록이 없어 넣지 않는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
+# 필수 분석이 일시 장애로 전부 실패: 전에는 partial(변환 불가)로 면제 후보였다 → failed 로 바뀐 뒤에도 자격만 잇는다(PM 2026-12-23).
+# 워커 문구와 글자가 같아야 한다. 그 밖의 LLM_* 실패는 전처럼 차감
+KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: 전 항목 미판정", "LLM_RESULT_UNKNOWN: 전 항목 미판정")
+SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
+                         "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
+                         "태스크 중지 요청", "Gemini 일시 장애",
+                         "JOB_NOT_FOUND: 예산 확인",   # L-1(PM 6차): 실행 전 거부의 나머지 코드(dispatcher "<코드>: 예산 확인에서 실행 거부")
+                         "태스크 기동 실패")   # L-1(PM 7차): dispatcher 가 ECS 기동 실패 증명(TaskFailedToStart·종료 코드 없음·시작 기록 없음)일 때만 쓴다
+# retry_later 는 문구와 무관하게 면제한다(0019): 워커·dispatcher 가 일시 장애·중지·대기 한도에만 쓰는 상태라 상태 자체가 서버 기록이다 —
+# 같은 장애가 예외 경로("TransientAPIError: …")로 적혀도 다르게 차감되지 않는다(PM 5차)
+
+COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
             "reference_c", "items", "hits", "copyright", "error", "error_details"}
 AXIS_KEYS = {"name", "level", "check_status", "incomplete_items", "excluded_items", "driving_items"}
 ITEM_KEYS = {"code", "name", "axis", "level", "check_status", "check_reason", "needs_review", "hit_count"}
 HIT_KEYS = {"hit_id", "label_code", "label_name", "item_code", "axis", "hit_score", "hit_level", "occurrences",
             "evidence", "suggestion", "needs_review"}
+# 고객에게 나가는 모양(lavcca.result/v2) — 위 네 집합은 안쪽 모양(build_internal)
+PUBLIC_TOP_KEYS = TOP_KEYS - {"engine"}
+PUBLIC_ITEM_KEYS = (ITEM_KEYS - {"code"}) | {"item_id"}
+PUBLIC_HIT_KEYS = (HIT_KEYS - {"label_code", "item_code", "hit_score"}) | {"item_id"}
+# 근거 문장(모델이 쓴 글)에 내부 정보가 섞였는지. 걸리면 그 문장만 고정 안내로 바꾼다(원문은 _internal/report.json 에 그대로 남는다).
+# 인용부호 안은 영상 속 글·말이라 보지 않는다. 잘못 걸려도 문장 하나가 안내로 바뀔 뿐이다(안전한 쪽)
+# 기준(전각 문자는 NFKC 로 반각으로 바꾼 뒤 본다). 정규식으로 모든 내부 표기를 막을 수는 없다 — 독립 검수(2026-12-23)가 찾은 꼴까지다.
+#  ① 인용부호 안팎 모두: 라벨 코드(A05L01), 엔진·규칙 버전, 모델 이름 — 영상 속 말일 가능성이 거의 없다
+#  ② 인용부호 밖만: 항목 코드(계약 15개, A-05·a05 포함), 장르 코드(뒤에 장르·라벨·기준 등이 붙을 때만 — "G20 정상회의"는 둔다),
+#     계수(S=0.8, S는 0.8, 심각도 0.8), 숫자가 붙은 점수·위험도(점수 73, 총점 73, 73/100), 판정 문장 꼴의 "N점"(73점입니다·73점으로·73점 수준),
+#     내부 용어(가중치·계수·임계값), 내부 칸 이름(snake_case)
+#  ③ PM 52차: 한글로 쓴 수(점수 칠십삼, 칠십삼 점, 일흔세 점), 숫자가 든 인용 뒤의 판정 말("점수 73"으로 판정),
+#     구분자가 낀 코드(A_05, A.05, A05_L01), 보이지 않는 문자(폭 없는 공백)를 끼운 코드
+#  알려진 한계: "B02 비타민"처럼 항목 코드와 같은 꼴은 영상 내용이어도 가려진다(안전한 쪽).
+#     "2점을 넣은", "별점 1점을", "수능 100점으로 놀립니다", "3점 슛", "10점 만점", "이 점을", 숫자 없는 "점수"는 그대로 둔다
+#     영상이 AI 모델(GPT·Claude 등)이나 프롬프트를 다루면 그 근거 문장도 가려진다(안전한 쪽).
+#     막지 못하는 꼴: 한 글자 한글 수("점수 칠"), 풀어 쓴 설명("열 중 일곱 정도"), 판정 말이 붙지 않은 인용 안의 점수
+#  ④ PM 53차: 오류 원문(HTTP·Traceback·파싱 실패·모델 응답), 에두른 점수(점수는 대략 73, 73점대, 73점짜리, 점수(73), 높음(0.82), 확신도 82%),
+#     산식(심각도×확산도·곱해·합산), 한글로 쓴 모델 이름, 영문 식별자(camelCase), 키릴·그리스 문자, 띄어 쓴 코드(A 05), 척도·레벨·지시문
+#     영문 낱말 전체를 가리면 YouTube·iPhone 같은 흔한 이름이 가려진다(독립 검수) → 모델·오류 이름과 camelCase·snake_case 만 막는다.
+#     막지 못하는 꼴(독립 검수 4차 세트): "수치상 85", "0.9를 넘어 경고로", "에이공오 항목", "A항목 5번", "운영 규정 3조", "점수 seventy three"
+#     정규식은 처음 보는 꼴을 전부 막지 못한다. 이 검사는 비노출의 증명이 아니다
+_KNUM = (r"(?:[일이삼사오육칠팔구]?\s?[십백]\s?[일이삼사오육칠팔구십]*"
+         r"|(?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)\s?(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?)")
+_VERDICT = r"(?:계산|산정|판정|평가|분류|부여|매겼|매긴|봤|보았)"
+_METRIC = r"(?:심각도|위험도|신뢰도|확신도|유사도|빈도|확산도|파급력|confidence|severity|probability)"
+_INTERNAL_ANYWHERE_RE = re.compile(r"(?<![A-Za-z0-9])[A-CG][-_.]?[0-9]{2}[-_. ]?L[-_.]?[0-9]{2}(?![0-9])"
+                                   r"|[0-9][^'\"’”」』]{0,20}['\"’”」』]\s*(?:로|으로)\s*(?:계산|산정|판정|평가)"
+                                   r"|risk-?labels|suggestion-?rules|(?<![A-Za-z0-9.])v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?![0-9])"
+                                   r"|버전\s*[0-9]+\.[0-9]+|H\s*-?\s*(?:지수|index)|프롬프트"
+                                   r"|[\u0370-\u03ff\u0400-\u04ff]"   # 라틴 글자처럼 보이는 키릴·그리스 문자(А05)
+                                   r"|제미나이|클로드|챗?지피티|위스퍼|오픈에이아이|앤트로픽|소넷|오퍼스"
+                                   r"|(?<![A-Za-z])(?:http|json|traceback|api|null|none)(?![A-Za-z])|파싱|기본값|타임아웃"
+                                   r"|(?:AI|언어|분석)\s*모델|모델\s*(?:응답|출력|호출|판단)|응답이\s*비어"
+                                   # 영문 식별자는 소문자로 시작하는 camelCase(natamScore)만 — YouTube·iPhone 같은 이름은 둔다
+                                   r"|(?-i:(?<![A-Za-z])[a-z]{2,}[A-Z][A-Za-z]*)"
+                                   r"|(?<![A-Za-z])(?:whisper|err|error|exception|timeout)(?![A-Za-z])|exhausted"
+                                   r"|척도|(?:리스크|위험)\s*레벨|산출\s*값|합산|가중\s*합|곱셈|곱해|시스템\s*지시|지시문"
+                                   r"|토큰\s*한도|시간이?\s*초과|호출에?\s*실패|(?<![A-Za-z0-9])[SFPMH]\s*값|확률\S{0,2}\s*\S{1,6}\s*퍼센트"
+                                   r"|(?<![A-Za-z])(?:gpt|claude|sonnet|opus|haiku|gemini|openai|anthropic|llm)(?![A-Za-z])", re.IGNORECASE)
+_ITEM_CODE = "|".join(sorted({c[0] + "[-_. ]?" + c[1:] for c in ITEMS}))
+_INTERNAL_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:" + _ITEM_CODE + r"|CM[0-9])(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])G(?:0[1-9]|1[0-9]|20)(?![A-Za-z0-9])\s*(?:장르|라벨|항목|기준|코드|세트|규칙)"
+    r"|라벨\s*L[0-9]{2}|(?<![A-Za-z0-9])L[0-9]{2}\s*라벨"
+    r"|(?<![A-Za-z0-9])[SFPMH]\s*(?:는|은|가|이)?\s*[=:×]\s*[0-9]|(?<![A-Za-z0-9])[SFPMH]\s*(?:는|은|가|이)?\s*[0-9]*\.[0-9]"
+    r"|" + _METRIC + r"(?:\s*\([A-Za-z]\))?(?:는|가|은|이)?\s*[:=]?\s*(?:약\s*)?[0-9]"
+    r"|" + _METRIC + r"[^0-9.]{0,8}\(\s*[0-9]|[0-9]\s*%?\s*의\s*" + _METRIC + r""      # 위험도: 높음(0.82), 0.82의 확신도
+    r"|" + _METRIC + r"[^0-9.]{0,6}[0-9]*\.[0-9]"                                   # 위험도 상위 0.8
+    r"|" + _METRIC + r"\s*[×*+]|[×*+]\s*" + _METRIC + r""                                 # 산식
+    r"|확률(?:는|가|은|이)?\s*[:=]?\s*[0-9]*\.[0-9]"
+    r"|[0-9]*\.[0-9]+\s*(?:로|으로)\s*(?:계산|산정|판정|평가)"
+    r"|점수(?:는|가|은|이)?\s*[:=(]?\s*(?:(?:약|대략|거의)\s*)?(?:[0-9一二三四五六七八九十百]|" + _KNUM + r")|총점|[0-9]+\s*/\s*100(?![0-9])"
+    # 영상 내용의 점수("2점을 넣은", "100점으로 놀립니다")와 가르려고 조사 뒤에 판정 말이 올 때만 본다
+    r"|(?:[0-9]+(?:\.[0-9]+)?|" + _KNUM + r")\s*점(?=\s*(?:대|짜리|입니다|이다|이며|이고|이라|이므로|임|수준|이상|이하|미만|초과|[.,)]|$"
+    r"|(?:으로|을|를)\s*" + _VERDICT + r"|의\s*(?:위험|리스크|점수|수준|등급)))"
+    r"|가중\s*치|계수(?!기)|임계\s*(?:값|치|점수)|산정\s*(?:식|공식)"
+    r"|[A-Za-z]+_[A-Za-z_]+"
+    r"|(?<![A-Za-z])(?:score|weight|threshold|tier\s*[0-9]|stage\s*[0-9])(?![A-Za-z])", re.IGNORECASE)
+REASON_HIDDEN_MSG = "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."   # PM 53차 승인 문구(ai#49)
 
 
 class ConversionError(Exception):
     """계약 규칙으로 고객 결과를 만들 수 없음 → API 500 INTERNAL(SAFE 로 내보내지 않는다)."""
 
 
+class NoJudgment(ConversionError):
+    """partial 로 저장됐지만 필수 분석을 하나도 판정하지 못한 작업 → API 가 조회 때만 failed 로 읽는다(DB·S3 는 그대로)."""
+
+
 class LegacyResult(Exception):
-    """risk-labels v2.3.2 미만(또는 형식 다름) → API 409 LEGACY_RESULT(D6)."""
+    """이전 결과 형식(지원 하한 미만, 위험 라벨 이전 리포트, reason 이 내부 근거인 판) → API 409 LEGACY_RESULT(D6·N-1)."""
 
 
 def risk_model(report) -> str | None:
-    v = ((report or {}).get("risk_scoring") or {}).get("version") if isinstance(report, dict) else None
+    scoring = report.get("risk_scoring") if isinstance(report, dict) else None
+    v = scoring.get("version") if isinstance(scoring, dict) else None
     return v if isinstance(v, str) else None
 
 
 def _check_version(report) -> str:
-    v = risk_model(report)
-    m = VERSION_RE.match(v) if v else None
-    if not m or tuple(int(x) for x in m.groups()) < MIN_VERSION:   # 문자열 비교 금지, 형식이 다르면 미만
+    # 위험 라벨 이전 엔진의 리포트: risk_scoring 이 없고 그 시절 판정(natam_risk)이 있다. 둘 다 없으면 빈·잘린 리포트(N-3)
+    if isinstance(report, dict) and "risk_scoring" not in report and isinstance(report.get("natam_risk"), dict):
         raise LegacyResult()
-    if tuple(int(x) for x in m.groups()) > MAX_VERSION:
+    v = risk_model(report)
+    m = VERSION_RE.match(v) if v and len(v) < 40 else None
+    if not m:   # PM 2026-12-21(N-3): 버전이 없거나 형식이 깨진 결과는 구버전 정상 결과가 아니라 변환 실패
+        raise ConversionError("엔진 버전 형식")
+    num = tuple(int(x) for x in m.groups())   # 문자열 비교 금지
+    if num < MIN_VERSION:
+        raise LegacyResult()
+    if num not in SUPPORTED_VERSIONS:   # 미검증 새 엔진은 이전 결과 형식이 아니다 — 아래 형식 확인보다 먼저
         raise ConversionError(f"검증 안 된 엔진 버전 {v}")
+    hits = report["risk_scoring"].get("hits")
+    if hits is not None and (not isinstance(hits, list) or not all(isinstance(h, dict) for h in hits)):
+        raise ConversionError("hits 형식")   # 손상된 결과(N-3) — 히트 없음·이전 형식으로 읽지 않는다
+    if any("score_note" not in h for h in hits or []):
+        raise LegacyResult()   # reason 이 내부 근거인 판 — 고객에게 내지 않는다
     return v
+
+
+def has_internal_info(text) -> bool:
+    """모델이 쓴 문장에 내부 코드·점수·칸 이름 표기가 있는가(인용부호 안 제외). 문자열이 아니면 내보낼 수 없는 것으로 본다."""
+    if not isinstance(text, str):
+        return True
+    text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")   # 폭 없는 문자를 끼운 코드
+    return bool(_INTERNAL_ANYWHERE_RE.search(text) or _INTERNAL_WORD_RE.search(_QUOTED_RE.sub("", text)))
 
 
 def error_obj(code: str) -> dict:
     retryable, fault = ERROR_POLICY[code]
     return {"code": code, "message": MESSAGES[code], "retryable": retryable, "fault": fault}
+
+
+def fault_exempt_max() -> int:
+    """DAILY_FAULT_EXEMPT_MAX(0019 적용 뒤에만 설정): 1~3 이면 그 값, 비었거나 잘못된 값이면 0(면제 없음)."""
+    v = os.getenv("DAILY_FAULT_EXEMPT_MAX", "")
+    return int(v) if len(v) <= 2 and v.isascii() and v.isdigit() and 1 <= int(v) <= 3 else 0
+
+
+def _limit_note(exempt_eligible: bool) -> str:
+    """L-4(PM 6차): 재요청을 권하는 문구에 실제 차감 조건을 붙인다 — 상한을 넘어도 면제되는 것처럼 안내하지 않는다."""
+    n = fault_exempt_max()
+    if exempt_eligible and n:
+        return f" 서버 문제로 실패한 분석은 하루 {n}건까지 일일 분석 한도에서 빠지며, 그보다 많으면 한도에 포함됩니다."
+    return " 이번 분석은 일일 분석 한도에 포함됩니다."
 
 
 def job_error(status: str, error: str | None) -> dict | None:
@@ -125,25 +281,23 @@ def job_error(status: str, error: str | None) -> dict | None:
         return error_obj("UPSTREAM_TRANSIENT" if ("Gemini" in e or "429" in e) else "INTERRUPTED")
     if status != "failed":
         return None
-    if e.startswith(HELD_FAILURES):
-        code = "ANALYSIS_FAILED"
-    elif e.startswith("VIDEO_TOO_LONG"):
-        code = "VIDEO_TOO_LONG"
-    elif e.startswith("VIDEO_UNREADABLE"):
-        code = "VIDEO_UNREADABLE"
-    elif e.startswith("판정 누락"):
-        code = "ANALYSIS_FAILED"
-    elif e.startswith("리포트 3종 중 누락"):
-        code = "REPORT_MISSING"
-    elif e.startswith("S3 업로드 실패"):
-        code = "UPLOAD_FAILED"
-    elif "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
-        code = "QUEUE_TIMEOUT"
-    elif e.startswith("제한 시간") or "실행 시간 초과" in e:   # 워커 SIGALRM · reconcile
-        code = "TIMEOUT"
-    else:
-        code = "INTERNAL"
-    return error_obj(code)
+    code = next((c for prefix, c in FAILURE_CODE if e.startswith(prefix)), None)
+    if code == "ANALYSIS_LIMIT_REACHED" and e.startswith("LLM_BUDGET_EXCEEDED"):
+        # 워커 문구 "(단계 refine·tier2, …)": 소진 단계가 교정·Tier2 뿐이면 판정 실패는 한도 때문이 아니다
+        stage = re.search(r"\(단계 ([^,)]+)", e)
+        if any(m in e for m in INDEPENDENT_FAILURE_MARKS) or (stage and set(stage.group(1).split("·")) <= {"refine", "tier2"}):
+            code = "ANALYSIS_FAILED"
+    if code is None:
+        if "대기열" in e:               # dispatcher: 대기열에서 처리되지 않음(시간 초과)
+            code = "QUEUE_TIMEOUT"
+        elif e.startswith("제한 시간") or "실행 시간 초과" in e:   # 워커 SIGALRM · reconcile
+            code = "TIMEOUT"
+        else:   # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다(INTERNAL 은 retryable=true)
+            code = "ANALYSIS_FAILED"
+    out = error_obj(code)
+    if out["retryable"]:
+        out["message"] += _limit_note(e.startswith(SYSTEM_FAULT_PREFIXES))
+    return out
 
 
 def _now() -> str:
@@ -151,7 +305,8 @@ def _now() -> str:
 
 
 def _num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # inf·NaN 은 JSON 이 아니다. 정수는 isfinite 에 넣지 않는다(10**400 → OverflowError)
+    return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and math.isfinite(v))
 
 
 def _copyright(job, report, job_result) -> dict:
@@ -183,12 +338,14 @@ def _suggest(rule, level, location, needs_review) -> dict:
     return {"action": action, "text": ("사람 확인 후 " + text) if needs_review else text}
 
 
-def _item_status(code, v, copyright_status) -> tuple:
-    """§3-6 ①~⑨, 처음 맞는 규칙 하나."""
+def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
+    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4). visual = 이 항목의 화면 라벨을 보지 못함(E-3·E-4)."""
     st, why = v.get("status"), v.get("status_reason")
     if st == "NOT_CHECKED":
         if why not in NOT_CHECKED_RULE:
             raise ConversionError(f"{code}: NOT_CHECKED 사유가 계약 규칙 밖")
+        if why == "no_checkable_media" and visual:   # 화면 라벨만 있는 항목: 화면 검사가 실패해 엔진이 '검사할 매체 없음'으로 적었다(E-3)
+            return "undetermined", "visual_incomplete"
         return NOT_CHECKED_RULE[why]
     if st == "UNCERTAIN":
         return "undetermined", "undetermined"
@@ -205,13 +362,48 @@ def _item_status(code, v, copyright_status) -> tuple:
         if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
             raise ConversionError("B03: copyright_detector 인데 저작권 status 가 ok 아님")
         return "checked", None
+    if gaps:   # ⑦-2(R4): 자막 근거가 빠졌다 — 검사했다고도 SAFE 라고도 하지 않는다(CARE 이상 등급은 build 가 남긴다)
+        return "undetermined", "transcript_incomplete"
+    if visual:   # E-3·E-4(PM 6차): 화면 판정 실패·한도·프레임 없음 — 미지원 매체(media_not_supported)가 아니다. SAFE 를 내지 않는다
+        return "undetermined", "visual_incomplete"
     if v.get("unchecked_labels"):
         return "partially_checked", "media_not_supported"
     return "checked", None
 
 
-def _hits(job_id, scoring) -> list:
-    """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트."""
+# "[52] 칸에 …", "[52]~[53] 칸에서 …", "[52]번 칸에는 …" — 번호 뒤에 "칸" + 위치 조사가 붙은 꼴만
+SHEET_REF_RE = re.compile(r"\[([1-9][0-9]{0,5}|0)\](?:\s*[~\-–]\s*\[([1-9][0-9]{0,5}|0)\])?"
+                          r"\s*(?:번\s*)?칸(?:에서는|에서|에는|에)\s+(?=\S)")
+_NUM_MARK_RE = re.compile(r"[\[［【]\s*\d+\s*[\]］】]")
+# 괄호 없는 칸·프레임·시트 번호("3번 칸", "프레임 12") — 엔진 strip_frame_refs 는 [n] 만 지운다
+_FRAME_WORD_RE = re.compile(r"\d+\s*번?\s*째?\s*(?:칸|프레임|시트)|(?:칸|프레임|시트)\s*\d+"
+                            r"|[\[［【]\s*\d+(?:\s*[-~–,]\s*\d+)*\s*[\]］】]"   # [3-5]·[3, 4] — 엔진은 [n] 하나만 확실히 지운다
+                            r"|(?:frame|sheet|panel)\s*#?\s*\d+|\d+\s*(?:frame|sheet|panel)", re.IGNORECASE)
+_QUOTED_RE = re.compile(r"""'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』""")   # 엔진 risk_labels._QUOTED 와 같다
+
+
+def screen_quote(text, first, last) -> tuple:
+    """구버전 호환용(PM 2026-12-21: 우선안은 엔진이 번호를 근거 문장에 쓰지 않고 frame_idx 로만 넘기는 것). 변환기에 연결하지 않는다.
+    → (문장, 검토 필요). 문장 **맨 앞**의 번호 표기 하나가 "칸에/칸에서/칸에는"으로 이어지고, 그 히트 자신의
+    프레임 범위(first~last)와 맞고, 떼고 난 문장에 번호 표기가 없을 때만 뗀다. 그 밖에는 원문을 한 글자도 바꾸지 않고
+    검토 필요(True) — "[52] 번 버스", "[52]:00 시계"처럼 번호가 화면에 실제로 있는 글자일 수 있다.
+    shortcut: "[3] 칸에 주차하라는 표지판"처럼 화면 글자가 같은 꼴이면 구분하지 못한다, 연결하려면 엔진의 구조적 분리(frame_idx)가 먼저다."""
+    if not isinstance(text, str):
+        return text, True
+    text = text.strip()
+    if not _NUM_MARK_RE.search(text):
+        return text, not text          # 번호 없음: 그대로. 빈 근거는 검토 필요
+    m = SHEET_REF_RE.match(text)
+    nums = [int(n) for n in m.groups() if n is not None] if m else []
+    rest = text[m.end():] if m else ""
+    ok = (type(first) is int and type(last) is int and nums and nums == sorted(nums) and all(first <= n <= last for n in nums)
+          and not _NUM_MARK_RE.search(rest))
+    return (rest, False) if ok else (text, True)
+
+
+def _hits(job_id, scoring, frames=False) -> list:
+    """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트.
+    frames = 화면 히트(location frame)를 받는 판(E-2)."""
     by_label = {}
     for h in scoring.get("hits") or []:
         if not isinstance(h, dict) or h.get("status") != "hit" or h.get("counted") is not True or h.get("level") not in RISKY:
@@ -220,18 +412,30 @@ def _hits(job_id, scoring) -> list:
         if not isinstance(label, str) or item not in ITEMS or not _num(h.get("score")) or not 0 <= h["score"] <= 100:
             raise ConversionError("히트 형식(label·item·score)")
         start, end, loc = h.get("start_sec"), h.get("end_sec"), h.get("location")
-        if (loc not in (None, "title", "description") or not all(x is None or _num(x) for x in (start, end))
-                or (loc is not None and (start is not None or end is not None))):   # D9: 제목·설명 히트는 시간 없음
+        if (loc not in (None, "title", "description") + (("frame",) if frames else ())
+                or not all(x is None or _num(x) for x in (start, end))
+                or (loc in ("title", "description") and (start is not None or end is not None))   # D9: 제목·설명 히트는 시간 없음
+                or (loc == "frame" and not (_num(start) and _num(end) and 0 <= start <= end))):   # E-2: 화면 히트는 시간 필수
             raise ConversionError(f"{label}: 히트 위치 형식")
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
+        # E-2: 칸·시트 번호는 엔진이 지운다(strip_frame_refs). 인용부호 밖에 번호 표기가 남았으면 내부 번호일 수 있다 — 내보내지 않는다
+        bare = _QUOTED_RE.sub("", h["evidence"] + "\n" + h["reason"]) if loc == "frame" else ""
+        if bare and (_NUM_MARK_RE.search(bare) or _FRAME_WORD_RE.search(bare)):
+            raise ConversionError(f"{label}: 화면 히트 근거에 번호 표기")
+        # v2.3.9 는 판정 근거를 score_note 에 먼저 쓰게 한다. 비어 있으면 모델이 옛 형식으로 답한 것 — reason 이 내부 근거일 수 있다
+        if not (isinstance(h.get("score_note"), str) and h["score_note"].strip()):
+            raise ConversionError(f"{label}: score_note 없음(reason 을 고객 문장으로 볼 수 없음)")
         by_label.setdefault(label, []).append(h)
     out = []
     for label, hs in by_label.items():
         best = max(hs, key=lambda h: h["score"])   # 같은 점수면 먼저 나온 것
         if len({h["item"] for h in hs}) != 1:
             raise ConversionError(f"{label}: 라벨 하나가 여러 항목")
-        review = any(h.get("manual_review") is True for h in hs)
+        # 인물 추정(identity_guess)은 엔진이 이름을 지우고 사람 확인으로 돌린다 — 표식만 있어도 사람 확인
+        review = any(h.get("manual_review") is True or (isinstance(h.get("flags"), list) and "identity_guess" in h["flags"])
+                     for h in hs)
+        frame = any(h.get("location") == "frame" for h in hs)
         occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": h.get("location")} for h in hs),
                      key=lambda o: (o["start_sec"] is None, o["start_sec"] or 0))
         item = best["item"]
@@ -240,14 +444,54 @@ def _hits(job_id, scoring) -> list:
             "item_code": item, "axis": ITEMS[item][0],
             "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
             "hit_level": best["level"], "occurrences": occ,
-            "evidence": {"quote": best["evidence"], "reason": best["reason"]},
-            "suggestion": _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review),
+            # quote_checked = 발화 인용이고, 엔진이 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다.
+            # 제목·설명 인용은 엔진이 대조하지 않는다(구간 번호가 있을 때만 대조) → 확인된 인용이 아니다
+            "evidence": {"quote": best["evidence"], "reason": best["reason"],
+                         "quote_checked": best.get("location") is None and isinstance(best.get("flags", []), list)
+                                          and "evidence_not_in_transcript" not in best.get("flags", [])},
+            "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
+                           else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
             "needs_review": review,
         })
     return out
 
 
-def _axis(axis, items) -> dict:
+def _visual(scoring, version) -> tuple:
+    """화면 분석 기록(v2.4.2) → (visual.status 또는 None, 화면 라벨을 못 본 항목 코드 집합, 영향 범위 모름). 기록끼리 어긋나면 추정하지 않는다.
+    visual.status=ok 라도 화면 모델이 판정 불가로 적은 항목(visual.uncertain — 엔진은 항목 판정에 넣지 않는다)은 화면 라벨을 못 본 것이다.
+    항목 코드가 계약 15개 밖이면 어느 항목인지 모른다 → 영향 범위 모름(E-4 보수 판정)."""
+    visual = scoring.get("visual")
+    status = visual.get("status") if isinstance(visual, dict) else None
+    if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
+        raise ConversionError("visual 형식")
+    expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames"}.get(status)
+    items = set()
+    for code, v in scoring["items"].items():
+        vu = v.get("visual_unchecked") if isinstance(v, dict) else None
+        if vu is None:
+            continue
+        if not (expect and isinstance(vu, dict) and vu.get("reason") == expect and isinstance(vu.get("labels"), list) and vu["labels"]
+                and all(isinstance(x, str) for x in vu["labels"])):
+            raise ConversionError(f"{code}: visual_unchecked 가 화면 분석 상태와 맞지 않음")
+        items.add(code)
+    if status != "ok" and any(isinstance(h, dict) and h.get("location") == "frame" for h in scoring.get("hits") or []):
+        raise ConversionError("화면 분석이 끝나지 않았는데 화면 히트가 있음")
+    unscoped = status in VISUAL_FAILED and not items
+    unsure = visual.get("uncertain") if status == "ok" else None
+    if unsure is not None and not (isinstance(unsure, list) and all(isinstance(u, dict) for u in unsure)):
+        raise ConversionError("visual.uncertain 형식")
+    if len(unsure or []) >= 20:   # 엔진이 앞 20개만 남긴다(mvp [:20]) — 잘렸을 수 있다
+        unscoped = True
+    for u in unsure or []:
+        if isinstance(u.get("item"), str) and u["item"] in ITEMS:
+            items.add(u["item"])
+        else:
+            unscoped = True
+    return status, items, unscoped
+
+
+def _axis(axis, items, unexplained=False) -> dict:
+    """unexplained = 사유 항목 없이 partial(§3-4 ③) — 어느 항목이 빠졌는지 모르므로 축을 완전·SAFE 로 두지 않는다."""
     mine = [i for i in items if i["axis"] == axis]
     incomplete = [i["code"] for i in mine if i["check_status"] in INCOMPLETE]
     risky = [i["level"] for i in mine if i["level"] in RISKY]
@@ -255,8 +499,8 @@ def _axis(axis, items) -> dict:
     if top is None:
         # 확인된 위험 없음: 완전하면 SAFE. 단, 실제로 검사한 항목이 하나도 없으면 SAFE 로 쓰지 않는다(SAFE 금지 원칙)
         checked = any(i["check_status"] in ("checked", "partially_checked") for i in mine)
-        top = "SAFE" if not incomplete and checked else None
-    return {"name": AXIS_NAME[axis], "level": top, "check_status": "incomplete" if incomplete else "complete",
+        top = "SAFE" if not incomplete and checked and not unexplained else None
+    return {"name": AXIS_NAME[axis], "level": top, "check_status": "incomplete" if incomplete or unexplained else "complete",
             "incomplete_items": incomplete, "excluded_items": [i["code"] for i in mine if i["check_status"] in EXCLUDED],
             "driving_items": [i["code"] for i in mine if top in RISKY and i["level"] == top]}
 
@@ -275,35 +519,150 @@ def _genre(scoring):
     if not isinstance(g, dict) or not isinstance(g.get("code"), str) or not GENRE_RE.match(g["code"]) \
             or not isinstance(g.get("name"), str):
         raise ConversionError("genre 형식")
-    return {"code": g["code"], "name": g["name"]}
+    # 이름은 엔진의 고정 장르 표에서 오지만 변환기는 그 표를 모른다 → 내부 표기가 보이면 장르를 내지 않는다
+    return None if len(g["name"]) > 40 or has_internal_info(g["name"]) else {"code": g["code"], "name": g["name"]}
+
+
+OPTIONAL_PURPOSES = ("case_summary", "case_search")   # ai #51: 필수 판정 밖의 기능. worker.py 와 같아야 한다
+
+
+def split_optional(meta: dict, key: str) -> tuple[list, list]:
+    """meta.similar_index[key](PM 142차) → (선택 기능 실패, 필수로 되돌릴 기록). 허용한 용도이고 단계가 other 인 기록만 선택으로 믿는다 —
+    엔진이 필수 실패를 잘못 넣어도 정상으로 보이지 않게, 나머지는 영향 범위를 모르는 필수 실패(other)로 읽는다."""
+    idx = meta.get("similar_index")
+    raw = idx.get(key) if isinstance(idx, dict) else idx   # 칸 자체가 깨졌으면 아래에서 필수 실패로 읽는다
+    if not raw:
+        return [], []
+    good = [e for e in raw if isinstance(e, dict) and e.get("purpose") in OPTIONAL_PURPOSES
+            and e.get("stage") == "other"] if isinstance(raw, list) else []
+    return good, [] if isinstance(raw, list) and len(good) == len(raw) else [{"stage": "other"}]
+
+
+def _proven_stages(report, key, risk_marked, own_records=True):
+    """미완료 단계 기록(meta[key] = [{stage, …}])의 단계 집합. 영향 범위를 아는 단계(교정 refine·Tier2·항목 판정 risk)뿐이고
+    단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded,
+    risk: 그 사유가 붙은 항목(risk_marked). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름)."""
+    meta = report.get("meta")
+    events = meta.get(key) if isinstance(meta, dict) else None
+    if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
+        return None
+    stages = [e.get("stage") for e in events]
+    if not all(isinstance(x, str) for x in stages) or not set(stages) <= {"refine", "tier2", "risk"}:
+        return None
+    stages = set(stages)
+    n = meta.get("refine_failed_budget")
+    two_tier = report.get("two_tier")
+    held = (two_tier.get("adjudicated") if isinstance(two_tier, dict) else None) or []
+    proof = {"refine": own_records and type(n) is int and n > 0, "risk": risk_marked,
+             "tier2": own_records and isinstance(held, list)
+             and any(isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" for a in held)}
+    return stages if all(proof[s] for s in stages) else None
+
+
+def _public(out: dict) -> dict:
+    """안쪽 모양 → 고객 결과(lavcca.result/v2). 고객에게 나가는 값은 전부 여기서 정한다(ai#49):
+    engine(엔진·규칙 버전)·genre.code·label_code·hit_score 삭제, 항목 코드 → item_id, hit_id → 결과 안 순번(라벨 정보 없음),
+    모델이 쓴 문장(판정 근거, 화면 히트의 인용)은 내용과 무관하게 고정 안내로 바꾼다(PM 54차). 엔진 고정 표에서 오는
+    라벨 이름·장르 이름은 내부 표기가 보일 때만 항목 이름·null 로 바꾼다."""
+    def ids(codes):
+        return [ITEM_ID[c] for c in codes]
+
+    def refs(rows):
+        return [{"item_id": ITEM_ID[r["code"]], "check_status": r["check_status"]} for r in rows]
+
+    hits = []
+    for n, h in enumerate(out["hits"], 1):
+        frame = any(o["location"] == "frame" for o in h["occurrences"])   # 화면 히트의 인용은 모델이 쓴 장면 설명이다
+        quote = h["evidence"]["quote"]
+        hits.append({
+            "hit_id": f"hit-{n}", "item_id": ITEM_ID[h["item_code"]], "axis": h["axis"], "hit_level": h["hit_level"],
+            "label_name": ITEMS[h["item_code"]][1] if has_internal_info(h["label_name"]) else h["label_name"],
+            "occurrences": h["occurrences"],
+            # PM 54차 §4: 모델이 쓴 글(판정 근거, 화면 묘사)은 고객에게 보내지 않는다 — 문장 검사로는 비노출을 보장할 수 없다.
+            # 인용은 엔진이 전사문과 대조한 고객 영상의 말만 남긴다(화면 묘사, 제목·설명 인용, 대조 실패·표식 형식 이상은 고정 안내)
+            "evidence": {"quote": quote if not frame and h["evidence"]["quote_checked"] else REASON_HIDDEN_MSG,
+                         "reason": REASON_HIDDEN_MSG},
+            "suggestion": h["suggestion"], "needs_review": h["needs_review"]})
+    cov = out["coverage"]
+    pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS}
+    pub.update(
+        genre=None if out["genre"] is None else {"name": out["genre"]["name"]},
+        coverage={"status": cov["status"], **{k: refs(cov[k]) for k in ("incomplete_items", "reference_incomplete_items", "excluded_items")}},   # 순서 고정(집합 순회 금지)
+        axes=None if out["axes"] is None else {
+            a: dict(v, **{k: ids(v[k]) for k in ("incomplete_items", "excluded_items", "driving_items")}) for a, v in out["axes"].items()},
+        reference_c=None if out["reference_c"] is None else dict(out["reference_c"], items=ids(out["reference_c"]["items"])),
+        items=[dict({k: v for k, v in i.items() if k != "code"}, item_id=ITEM_ID[i["code"]]) for i in out["items"]],
+        hits=hits,
+        error_details=[{"code": d["code"], "items": ids(d["items"])} for d in out["error_details"]])
+    if set(pub) != PUBLIC_TOP_KEYS or any(set(i) != PUBLIC_ITEM_KEYS for i in pub["items"]) \
+            or any(set(h) != PUBLIC_HIT_KEYS for h in pub["hits"]) or (pub["genre"] is not None and set(pub["genre"]) != {"name"}):
+        raise ConversionError("고객 결과 키가 허용 목록과 다름")
+    return pub
 
 
 def build(job: dict, report: dict, job_result: dict) -> dict:
-    """ok·partial 작업 → lavcca.result/v1. LegacyResult(D6)·ConversionError 를 낸다."""
+    """ok·partial 작업 → 고객 결과 lavcca.result/v2. LegacyResult(D6)·ConversionError 를 낸다."""
+    return _public(build_internal(job, report, job_result))
+
+
+def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
+    """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
+    하나라도 없거나 어긋나면 False(기존 동작 그대로). 저작권 결과는 따로 본다: 유효하면 B03 만 저작권 등급으로 채워져 있어야 한다."""
+    try:
+        _check_version(report)
+        scoring, items = report["risk_scoring"], report["risk_scoring"]["items"]
+        required, cr, b03 = dict(items), _copyright(job, report, job_result), items["B03"]
+        if cr["status"] == "ok":
+            if (b03["status"], b03["status_reason"], b03["level"]) != ("CHECKED", "copyright_detector", cr["level"]):
+                return False
+            del required["B03"]
+        return (job["status"] == job_result["status"] == "partial" and job_result["job_id"] == job["id"]
+                and scoring["evaluation_status"] == report["meta"]["natam_evaluation_status"]
+                == job_result["quality"]["natam_evaluation_status"] == "failed"
+                and job_result["copyright_ok"] in (None, False, True)
+                and scoring["hits"] == [] and set(items) == set(ITEMS)
+                and all(v["status"] == "NOT_CHECKED" and v["level"] not in LEVELS for v in required.values()))
+    except (KeyError, TypeError, ConversionError, LegacyResult):
+        return False
+
+
+def build_internal(job: dict, report: dict, job_result: dict) -> dict:
+    """판정 규칙을 적용한 안쪽 모양(내부 코드·점수·버전 포함). 고객 응답으로 쓰지 않는다 — build 를 쓴다."""
     if job.get("status") not in ("ok", "partial"):
         raise ConversionError("ok·partial 작업만 변환")
     if not isinstance(report, dict) or not isinstance(job_result, dict):
         raise ConversionError("입력 형식")
     version = _check_version(report)
+    if isinstance(report.get("meta"), dict):   # 믿을 수 없는 선택 기록은 필수 기록으로 되돌린다(워커와 같은 규칙)
+        m = report["meta"]
+        back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
+        report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
+    if nothing_judged(job, report, job_result):
+        raise NoJudgment("필수 분석 전 항목 미판정")
     if scoring.get("evaluation_status") not in ("ok", "partial"):
         raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
-    if scoring.get("transcript_gaps"):   # R4(v2.3.8): 전사 못 한 구간 — 계약 규칙 없음, 완전 분석으로 내보내지 않는다
-        raise ConversionError("transcript_gaps 있음(계약 r3.4 규칙 없음)")
+    gaps = scoring.get("transcript_gaps", [])   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다
+    flags = [a.get("transcript_gaps") for a in (scoring.get("axes") or {}).values() if isinstance(a, dict)]
+    # 목록·축 표시의 형식이 다르거나 서로 어긋나면 추정하지 않는다
+    if not isinstance(gaps, list) or any(f is not None and type(f) is not bool for f in flags) or any(f is True for f in flags) != bool(gaps):
+        raise ConversionError("transcript_gaps 형식")
     eng = scoring.get("items")
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):
         raise ConversionError("항목 집합이 계약 15개와 다름")
     copyright_ = _copyright(job, report, job_result)
-    hits = _hits(job["id"], scoring)
+    # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
+    _, vis_items, visual_unscoped = _visual(scoring, version)
+    hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
 
     items = []
     for code, (axis, name) in ITEMS.items():
         v = eng[code]
         if not isinstance(v, dict):
             raise ConversionError(f"{code}: 항목 형식")
-        cs, reason = _item_status(code, v, copyright_["status"])
+        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps), code in vis_items)
         lv = v.get("level") if v.get("level") in LEVELS else None   # UNKNOWN·null·N/A → null
-        if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):
+        if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):   # SAFE → null
             lv = None
         mine = [h for h in hits if h["item_code"] == code]
         items.append({"code": code, "name": name, "axis": axis, "level": lv, "check_status": cs, "check_reason": reason,
@@ -317,15 +676,60 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         raise ConversionError("B03 ↔ 저작권 결과 불일치")
 
     final = [i for i in items if i["axis"] in AXIS_NAME]
-    incomplete = [{"code": i["code"], "check_status": i["check_status"]} for i in final if i["check_status"] in INCOMPLETE]
-    excluded = [{"code": i["code"], "check_status": i["check_status"]} for i in final if i["check_status"] in EXCLUDED]
-    status = "partial" if incomplete else "ok"   # §3-4: 작업 status 도 coverage 로(R2 — C-12 와의 충돌은 PM 결정 전)
+
+    def lists():
+        return ([{"code": i["code"], "check_status": i["check_status"]} for i in group if i["check_status"] in kinds]
+                for group, kinds in ((final, INCOMPLETE), ([i for i in items if i["axis"] == "C"], INCOMPLETE), (final, EXCLUDED)))
+    incomplete, reference, excluded = lists()
+    # §3-4(R2·R4, PM 2026-12-21): A·B 미완료, C 미완료, 작업 partial, 전사 누락 — 하나라도 있으면 partial. ok 로 올리지 않는다
+    # C 만 미완료라고 말하려면 워커 기록도 그래야 한다. 아니면 사유를 모르는 partial — 축을 완전·SAFE 로 두지 않는다
+    err = str(job.get("error") or "") if job["status"] == "partial" else ""
+    why = {i["check_reason"] for i in items}
+    meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
+    # 워커 기록: 기록용 항목만 판정 불가(PARTIAL_RECORD_ONLY), 또는 C 축 판정만 실패(엔진 meta.natam_failed_axes == ["C"])
+    c_only_record = err.startswith("PARTIAL_RECORD_ONLY") or (err.startswith("NATAM 일부 미검사") and meta.get("natam_failed_axes") == ["C"])
+    reference_only = bool(reference) and not incomplete and not gaps and c_only_record
+    # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
+    # PM 2026-12-21: 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다 → 등급·항목 보존, 상태는 partial.
+    # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
+    # PM 2026-12-21(4차): 미완료 단계가 축 평가에 영향을 줄 수 있으면 SAFE 를 내지 않는다. 영향 범위는 명시 기록으로만 정한다 —
+    # 항목 판정(risk) 단계는 사유가 붙은 항목까지만, 그 밖의 단계(전사·장르·stage1·other)나 기록 없음은 전 축에 영향(hidden)
+    # 워커 기록(jobs.error 앞머리)만 믿지 않는다: 워커는 판정 누락이 없는 응답 불명확(예: 장르 분류)을 ok 로 끝낸다.
+    # 리포트의 단계 기록이나 항목 사유가 있으면 같은 규칙을 적용한다
+    checks = {}   # 종류 → (단계 기록과 항목 사유가 서로 맞음, 사유가 붙은 항목 있음)
+    for kind, prefix, key, reason, own in (("budget", "LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "limit_reached", True),
+                                           ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False)):
+        marked = reason in why
+        if err.startswith(prefix) or meta.get(key) or (marked and kind == "budget"):
+            st = _proven_stages(report, key, marked, own)
+            checks[kind] = (st is not None and ("risk" in st) == marked, marked)
+    budget, unknown = "budget" in checks, "unknown" in checks
+    budget_only = not unknown and checks.get("budget") == (True, False) and scoring["evaluation_status"] == "ok"
+    hidden = (not budget_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
+    scoped = bool(checks) and not hidden and not budget_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
+    status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
+                           or scoring["evaluation_status"] == "partial" or checks or visual_unscoped) else "ok"
+    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not scoped))
+    if unexplained:
+        # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
+        # B03 은 저작권 탐지기 결과(위에서 저작권 status=ok 와 맞춰 봄) — 판정 단계와 별개로 끝난 것이 확인된 항목이라 그대로
+        for i in items:
+            if i["check_status"] in ("checked", "partially_checked") and not (
+                    i["code"] == "B03" and eng["B03"].get("status_reason") == "copyright_detector"):
+                i.update(check_status="undetermined", check_reason="undetermined", needs_review=True,
+                         level=i["level"] if i["level"] in RISKY else None)
+        incomplete, reference, excluded = lists()
 
     reasons = {}
     for i in incomplete:
         code = "COPYRIGHT_FAILED" if i["code"] == "B03" and b03["check_reason"] == "copyright_failed" else "ANALYSIS_INCOMPLETE"
         reasons.setdefault(code, []).append(i["code"])
-    primary = next((c for c in ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED") if c in reasons), None)
+    if reference:
+        reasons["REFERENCE_INCOMPLETE"] = [i["code"] for i in reference]
+    order = ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE")
+    # 한도·응답 불명확으로 끝난 partial 은 사유 항목이 어디에 있든 재요청을 권하는 코드(COPYRIGHT_FAILED)를 주 오류로 두지 않는다
+    limited = budget or unknown
+    primary = "ANALYSIS_INCOMPLETE" if unexplained or limited else next((c for c in order if c in reasons), None)
 
     out = {
         "schema": SCHEMA, "job_id": job["id"], "status": status,
@@ -333,14 +737,15 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
         "engine": {"risk_model": version, "suggestion_rules": SUGGESTION_RULES},
         "video": _video(job, report, job_result),
         "genre": _genre(scoring),
-        "coverage": {"status": "partial" if incomplete else "complete", "incomplete_items": incomplete,
-                     "excluded_items": excluded},
-        "axes": {a: _axis(a, items) for a in AXIS_NAME},
+        "coverage": {"status": "partial" if status == "partial" else "complete", "incomplete_items": incomplete,
+                     "reference_incomplete_items": reference, "excluded_items": excluded},
+        "axes": {a: _axis(a, items, unexplained) for a in AXIS_NAME},
         "reference_c": {"name": "참고 기록", "items": ["C01", "C02"]},
         "items": items, "hits": hits, "copyright": copyright_,
-        "error": error_obj(primary) if primary else None,
-        "error_details": [{"code": c, "items": reasons[c]} for c in ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED")
-                          if c in reasons and c != primary],
+        # 검사하지 못한 항목이 없는데 있다고 안내하지 않는다(N-2)
+        "error": (dict(error_obj(primary), message=GRADES_KEPT_MSG) if budget_only and not reasons
+                  else error_obj(primary) if primary else None),
+        "error_details": [{"code": c, "items": reasons[c]} for c in order if c in reasons and c != primary],
     }
     _check_shape(out)
     return out
@@ -357,19 +762,20 @@ def build_failed(job: dict, error: dict) -> dict:
         "schema": SCHEMA, "job_id": job["id"], "status": "failed", "generated_at": job.get("finished_at") or _now(),
         "engine": {"risk_model": None, "suggestion_rules": SUGGESTION_RULES},
         "video": {"input_name": job.get("input_name"), "duration_sec": None, "source_id": None},
-        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "excluded_items": []},
+        "genre": None, "coverage": {"status": "none", "incomplete_items": [], "reference_incomplete_items": [],
+                                    "excluded_items": []},
         "axes": None, "reference_c": None, "items": [], "hits": [],
         "copyright": {"requested": requested, "status": "failed" if requested else "not_requested", "level": None,
                       "suggestion": None},
         "error": error, "error_details": [],
     }
     _check_shape(out)
-    return out
+    return _public(out)
 
 
 def _check_shape(out: dict) -> None:
     """D10: 출력 키 = 계약 표. assert 가 아니라 예외(-O 에서도 동작)."""
-    bad = set(out) != TOP_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
+    bad = set(out) != TOP_KEYS or set(out["coverage"]) != COVERAGE_KEYS or any(set(i) != ITEM_KEYS for i in out["items"]) \
         or any(set(h) != HIT_KEYS for h in out["hits"]) \
         or (out["axes"] is not None and any(set(a) != AXIS_KEYS for a in out["axes"].values()))
     if bad:

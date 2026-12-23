@@ -74,7 +74,7 @@ PG16+ 에서 비 superuser 가 적을 수 없는 NOSUPERUSER·NOREPLICATION·NOB
 그 밖의 모르는 역할은 FAIL. 이어 public 정책 전체가 기대 집합(0001 4개 + 0007 이 있으면 데이터팀 4개)과 정확히 같은지, 0007 이 있으면 `0007_test` 를 본다.
 WSL 에 Docker 통합이 없어 Docker Desktop 의 `docker.exe` 를 쓰면 `-e PGPASSWORD` 가 값을 받도록 `WSLENV=PGPASSWORD` 가 필요하고, docker 호출은 `</dev/null` 로(표준입력을 먹지 않게) 실행한다.
 
-기대: `PASS 7 / FAIL 0` — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
+기대: **FAIL 0**(통과 수는 백업에 든 마이그레이션에 따라 다르다 — 2026-11-30 백업 7, 0017·0019 뒤 2026-12-22 dev 백업 21) — auth.users·public 복원, 복원된 `rls_auto_enable` md5 = dev 값, `post_restore.sql`, `0001_jobs_verify` 8/8,
 `0001_jobs_rls_test` PASS, 이벤트 트리거 있음·anon/authenticated 실행 불가, 행 수 출력.
 실행 기록(2026-11-30): 실제 dev 백업 **7/7 PASS**. 이미지의 `auth.users` 는 GoTrue 스키마가 아닌 자리표시자라, 덤프에 데이터 행이 없으면
 행 수(0)만 판정하고 열 호환은 미검증으로 표시한다. 행이 있으면 복원을 시도해 실패 시 FAIL(합성 백업 2행: 복원 PASS).
@@ -99,6 +99,8 @@ WSL 에 Docker 통합이 없어 Docker Desktop 의 `docker.exe` 를 쓰면 `-e P
 2. **`rollback/post_restore.sql` 실행.** 안 하면 대상의 기본 권한이 붙어 anon/authenticated 가 모든 테이블 권한과 특권 함수 EXECUTE 를 다시 얻고,
    `ensure_rls` 이벤트 트리거(덤프에 없음)가 빠진다 — 격리 테스트에서 재현됨.
 3. `0001_jobs_verify` 8/8, `0003_0004_verify` 전부 ok, 두 RLS 테스트 PASS 를 본 뒤에만 서비스를 연다.
+   `tests/fn_acl_verify.sql` 도 전부 `t` 여야 한다 — public 함수의 실행 권한이 함수(인자 타입)·역할별 허용 목록과 정확히 같은지 본다
+   (PUBLIC·anon·authenticated 는 0개, service_role·`lavcca_llm_proxy` 는 목록만). **새 마이그레이션이 함수를 만들면 `post_restore.sql` 맨 아래 목록과 이 파일을 함께 고친다.**
    0017(고객 jobs 열 단위 SELECT) 판단 근거는 jobs 표 주석 표식 `lavcca:migration=0017` 하나다(열 권한은 `pg_dump -x` 에서 사라짐).
    표식이 있으면 `0017_verify` 도 전부 ok 여야 한다. **표식이 없으면 post_restore 가 고객 jobs·copyright_matches 조회를 막고 경고만 남기며, 검증이 실패한다 = 서비스 재개 금지.**
    PM 이 마이그레이션 기록으로 0017 전 백업임을 확인한 경우에만 확인 줄(`post_restore.sql` 머리말)을 붙여 다시 실행하거나, 0017 을 다시 적용한다.
