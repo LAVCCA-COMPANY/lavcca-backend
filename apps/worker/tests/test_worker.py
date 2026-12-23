@@ -890,3 +890,74 @@ def test_permanent_failure_does_not_get_the_exempt_wording(tmp_path, monkeypatch
 def test_all_judgments_failed_transiently_still_retries(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, natam="failed", natam_transient=True))
     assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 불명확·예산이 없으면 기존 정책 그대로
+
+
+# ── PM 59차: PDF 만 실패하면 분석 결과를 버리지 않는다. JSON·MD 누락은 전처럼 failed ─────
+def _break_files(monkeypatch, *, pdf="none", md=True):
+    """가짜 엔진의 리포트 생성 뒤 PDF(또는 MD)를 없앤다. none=None 반환, gone=경로만 있고 파일 없음, empty=0바이트."""
+    fake = sys.modules["mvp_ver_1_9_3"]
+    real = fake.finalize_reports
+
+    def finalize(*a, **k):
+        m, p = real(*a, **k)
+        if pdf == "empty":
+            Path(p).write_bytes(b"")
+        elif pdf != "ok":
+            Path(p).unlink()
+        if not md:
+            Path(m).unlink()
+        return m, (None if pdf == "none" else p)
+    monkeypatch.setattr(fake, "finalize_reports", finalize)
+
+
+ONE_HELD = [{"adjudication": "unverified"}]
+SOFT = [{"adjudication": "unverified", "transient": True}]
+
+
+@pytest.mark.parametrize("pdf", ["none", "gone", "empty"])
+@pytest.mark.parametrize("report,want", [
+    (dict(), "ok"),
+    (dict(natam="partial"), "partial"),
+    (dict(natam="failed"), "failed"),
+    (dict(adjudicated=ONE_HELD), "failed"),        # 유효한 판정 정보가 없는 보류
+    (dict(natam="failed", natam_transient=True), "retry_later"),
+    (dict(adjudicated=SOFT), "retry_later"),
+])
+def test_pdf_failure_never_changes_status(tmp_path, monkeypatch, pdf, report, want):
+    """PDF 가 있을 때와 상태·오류·종료 코드가 같다. 업로드 목록에는 report.pdf 가 없다."""
+    runs = []
+    for name in ("ok", pdf):
+        d = tmp_path / name
+        d.mkdir()
+        _fake_engine(monkeypatch, lambda out: _report(out, **report))
+        _break_files(monkeypatch, pdf=name)
+        code, res = _run(d, monkeypatch)
+        assert res["pdf_ok"] is (name == "ok") and res["outputs"]["json"] and res["outputs"]["md"]
+        keys = {k for _, k in worker.upload_layout(d / "out", res["outputs"])}
+        assert {"report.md", "_internal/report.json"} <= keys and ("report.pdf" in keys) is (name == "ok")
+        runs.append((code, res["status"], res.get("error")))
+    assert runs[0] == runs[1] and runs[0][1] == want
+
+
+@pytest.mark.parametrize("stage,want", [("natam", "partial"), ("refine", "partial")])
+def test_pdf_failure_keeps_budget_record(tmp_path, monkeypatch, stage, want):
+    """전에는 PDF 누락 문구가 예산 소진 기록을 덮었다."""
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(), events=[{"stage": stage, "scope": "job_cap"}]))
+    _break_files(monkeypatch)
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == want and res["error"].startswith(worker.BUDGET_EXCEEDED)
+
+
+@pytest.mark.parametrize("pdf", ["ok", "none"])
+def test_missing_md_is_still_failed(tmp_path, monkeypatch, pdf):
+    _fake_engine(monkeypatch, lambda out: _report(out))
+    _break_files(monkeypatch, pdf=pdf, md=False)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("리포트 3종 중 누락")
+
+
+def test_pdf_not_reached_is_none(tmp_path, monkeypatch):
+    def analyze(out):
+        raise ValueError("x")
+    _fake_engine(monkeypatch, analyze)
+    assert _run(tmp_path, monkeypatch)[1]["pdf_ok"] is None

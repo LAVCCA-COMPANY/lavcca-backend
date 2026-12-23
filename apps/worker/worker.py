@@ -676,6 +676,7 @@ def run_job(args) -> dict:
         "copyright_requested": do_copyright,
         "genre_requested": args.genre,
         "copyright_ok": None,
+        "pdf_ok": None,   # None = 리포트 생성까지 가지 못함
         "outputs": {},
         "casedb": {"download": None, "search": None},   # None = 거기까지 가지 못함('사용 안 함'·'성공'으로 추정하지 않는다)
         "steps": [],
@@ -753,7 +754,11 @@ def run_job(args) -> dict:
             "finalize", v193.finalize_reports, report, json_path, copyright_results,
             include_copyright=do_copyright, report_dir=str(out))
 
-        result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path)
+        # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
+        result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))
+        if not result["pdf_ok"]:
+            print("⚠️ PDF 없음 — 분석 결과(JSON·MD)는 그대로 두고 상태는 판정으로만 정한다")
+        result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path if result["pdf_ok"] else None)
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
         q = result["quality"]
         q["axis_completeness"] = axis_completeness(report or {})
@@ -764,8 +769,8 @@ def run_job(args) -> dict:
         gap = "전 항목 미판정" if all_lost else None
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         unknown_hit = bool(q["llm_result_unknown"]) and bool(retry_reasons or fail_reasons)
-        if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
-            result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"
+        if not all(p and os.path.isfile(p) for p in (json_path, md_path)):
+            result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"   # 앞머리는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다
         elif budget_hit:
             # PM 2026-12-15: 예산 소진은 자동 재실행하지 않는다(retry_later 아님). 필수 판정(NATAM)이 전부 실패했거나
             # 예산과 무관한 영구 실패가 있으면 failed, 아니면 유효한 결과가 있으므로 partial. 미판정은 SAFE 가 아니다
