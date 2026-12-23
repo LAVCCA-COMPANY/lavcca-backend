@@ -7,6 +7,7 @@ Description: >-
 # 알람 13 x $0.10 + 지표 6 x $0.30 = 월 약 $3.10(무료 범위를 이미 썼을 때). 예산 거부 알람(AI-03)이 11번째,
 # LLM 결과 불명확 알람 2개(R-4e 1단계, 2026-12-18: Proxy UPSTREAM_ERROR · signer SIGNER_UPSTREAM)가 12·13번째.
 # DB 연결 실패 알람(DEF-PROXY-DB-NOALARM, 2026-12-23)이 14번째: 월 최대 $0.40 추가(위 합계에 넣지 않음).
+# 비정상 종료·정산 이상·정산 Lambda 오류 알람 3개 + 지표 2개(PM 69차): 월 최대 $0.90 추가(위 합계에 넣지 않음).
 # 증분: 알람 2 x $0.10 = $0.20 + 지표 2개(무료 범위 안이면 $0, 넘으면 $0.60) → 월 $0.20~$0.80.
 # 로그 문구는 코드에 맞춘다(바꾸면 같이 고칠 것):
 #   apps/lambdas/dispatcher.py  "retry_later: {job}" / "미룸({n}회): {job}"
@@ -182,6 +183,69 @@ Resources:
       LogGroupName: /lavcca/dev/sandbox-worker
       FilterPattern: '"Gemini 일시 오류(429"'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: Gemini429, MetricValue: "1" }]
+
+  # 비정상 종료·정산 이상(PM 69차 5.5). 정상 줄은 빼고 센다: 정산 줄에 SETTLED 가 없거나, sweep 이 예약 전액으로 닫았거나(고아 예약·정산 누락),
+  # reconcile 이 작업을 실패로 닫은 경우. 정산 함수가 예외로 죽으면 로그 줄이 없다 → 아래 Lambda 오류 알람이 잡는다
+  AbnormalEndDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-task-stopped
+      FilterPattern: '"비정상 종료:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: JobAbnormalEnd, MetricValue: "1" }]
+  TimeLimitDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /lavcca/dev/worker
+      FilterPattern: '"⛔ 제한 시간"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: JobAbnormalEnd, MetricValue: "1" }]
+  ReconcileFailedDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-reconciler
+      FilterPattern: '"reconcile:" -"failed\": 0,"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: JobAbnormalEnd, MetricValue: "1" }]
+  SettleOddDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-task-stopped
+      FilterPattern: '"정산" -"SETTLED" -"정산 표시"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
+  SweepFaultDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-reconciler
+      FilterPattern: '"budget sweep" -"fullcharged\": 0,"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
+  AbnormalEndSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-task-stopped
+      FilterPattern: '"비정상 종료:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: JobAbnormalEnd, MetricValue: "1" }]
+  TimeLimitSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /lavcca/dev/sandbox-worker
+      FilterPattern: '"⛔ 제한 시간"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: JobAbnormalEnd, MetricValue: "1" }]
+  ReconcileFailedSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
+      FilterPattern: '"reconcile:" -"failed\": 0,"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: JobAbnormalEnd, MetricValue: "1" }]
+  SettleOddSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-task-stopped
+      FilterPattern: '"정산" -"SETTLED" -"정산 표시"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
+  SweepFaultSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
+      FilterPattern: '"budget sweep" -"fullcharged\": 0,"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
 
   # ── 알람 10개 ──
   DevDlqAlarm:
@@ -391,6 +455,70 @@ Resources:
             Stat: Sum
           ReturnData: false
         - { Id: s, Expression: "FILL(e,0)+FILL(t,0)", Label: errors+throttles }
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  JobAbnormalEndAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-job-abnormal-end
+      AlarmDescription: 워커가 비정상 종료됐거나 제한 시간을 넘겼거나 정체로 닫힘. task-stopped·reconciler·worker 로그 확인. 다시 돌리면 새로 과금된다.
+      Namespace: Lavcca/Ops
+      MetricName: JobAbnormalEnd
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  SettleFaultAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-settle-fault
+      AlarmDescription: 정산이 거부됐거나 예약 전액으로 닫힘(고아 예약·정산 누락). 원장 행을 고치지 말고 OPS-CHECK SQL 4~8번부터 본다.
+      Namespace: Lavcca/Ops
+      MetricName: SettleFault
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  SettleLambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-settle-lambda-errors
+      AlarmDescription: 정산(task-stopped) 또는 정리(reconciler) Lambda 오류, 두 lane 합산. 정산이 끝내 안 되면 95분 뒤 예약 전액으로 닫힌다.
+      Metrics:
+        - Id: e0
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: lavcca-dev-task-stopped }] }
+            Period: 300
+            Stat: Sum
+          ReturnData: false
+        - Id: e1
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: lavcca-sandbox-task-stopped }] }
+            Period: 300
+            Stat: Sum
+          ReturnData: false
+        - Id: e2
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: lavcca-dev-reconciler }] }
+            Period: 300
+            Stat: Sum
+          ReturnData: false
+        - Id: e3
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: lavcca-sandbox-reconciler }] }
+            Period: 300
+            Stat: Sum
+          ReturnData: false
+        - { Id: s, Expression: "FILL(e0,0)+FILL(e1,0)+FILL(e2,0)+FILL(e3,0)", Label: errors }
       EvaluationPeriods: 1
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
