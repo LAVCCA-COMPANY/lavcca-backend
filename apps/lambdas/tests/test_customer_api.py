@@ -240,3 +240,67 @@ def test_files_not_ready_wording_hides_internal_state(status, msg):
     """PD-04 22번(PM 6차): 고객 문구에 내부 작업 상태값(retry_later 등)을 넣지 않는다. 실패한 작업에 "아직"이라고 하지 않는다."""
     code, body = _call(status, route="/files")
     assert (code, body) == (409, {"code": "RESULT_NOT_READY", "error": msg})
+
+
+# ── 과거 partial 인데 필수 분석이 전부 미판정인 작업(DEF-BE-PARTIAL-HIST) ─────────────────────────
+def _lost(r, j):
+    """저장된 원본을 '전부 일시 실패 + 불명확' 모양으로. 저작권은 실패."""
+    r["risk_scoring"].update(evaluation_status="failed", hits=[])
+    for v in r["risk_scoring"]["items"].values():
+        v.update(status="NOT_CHECKED", status_reason="evaluation_failed", level=None)
+    r["meta"]["natam_evaluation_status"] = "failed"
+    j.update(job_id="j1", status="partial", copyright_ok=False, quality={"natam_evaluation_status": "failed"})
+
+
+@pytest.mark.parametrize("error,want", [("LLM_RESULT_UNKNOWN: x(단계 risk)", "RESULT_UNCONFIRMED"),
+                                        ("LLM_BUDGET_EXCEEDED: x(단계 risk) — y", "ANALYSIS_LIMIT_REACHED")])
+def test_old_partial_without_any_judgment_reads_as_failed(monkeypatch, error, want):
+    code, res = _call("partial", route="/result", error=error, mutate=_lost)
+    assert (code, res["status"], res["error"]["code"], res["items"], res["axes"]) == (200, "failed", want, [], None)
+    code, job = _call("partial", error=error, mutate=_lost)
+    assert (code, job["status"], job["display_status"], job["error"]) == (200, "failed", "failed", res["error"])
+    code, body = _call("partial", route="/files", error=error, mutate=_lost)
+    assert code == 409 and (body["code"], body["error"]) == ("RESULT_NOT_READY", "결과 파일이 없습니다.")
+    assert api._clients["supa"].jobs["j1"]["status"] == "partial"             # 저장된 상태는 그대로
+    rows = [dict(api._clients["supa"].jobs["j1"])]                             # 가짜 DB 는 in.(…) 목록 조회를 모른다
+    monkeypatch.setattr(api._clients["supa"], "select", lambda table, params: rows)
+    assert api._unconvertible_recent("u-1") == ["j1"]                          # 일일 한도 면제 자격도 그대로
+
+
+DOUBT = {   # 하나라도 어긋나거나 없으면 단정하지 않는다
+    "항목 하나는 판정됨": lambda r, j: r["risk_scoring"]["items"]["A01"].update(status="CHECKED", level="SAFE"),
+    "등급이 남아 있음": lambda r, j: r["risk_scoring"]["items"]["A01"].update(level="CARE"),
+    "판정 불가 항목": lambda r, j: r["risk_scoring"]["items"]["A01"].update(status="UNCERTAIN"),
+    "히트가 있음": lambda r, j: r["risk_scoring"].update(hits=[{"label": "A01L01", "score_note": "x"}]),
+    "항목이 빠짐": lambda r, j: r["risk_scoring"]["items"].pop("C02"),
+    "리포트 기록 없음": lambda r, j: r["meta"].pop("natam_evaluation_status"),
+    "리포트 기록 어긋남": lambda r, j: r["meta"].update(natam_evaluation_status="partial"),
+    "워커 기록 없음": lambda r, j: j.pop("quality"),
+    "워커 기록 어긋남": lambda r, j: j["quality"].update(natam_evaluation_status="ok"),
+    "다른 작업의 기록": lambda r, j: j.update(job_id="j2"),
+    "저작권 결과는 유효": lambda r, j: j.update(copyright_ok=True),
+    "저작권 기록 없음": lambda r, j: j.pop("copyright_ok"),
+    "검증 안 된 엔진": lambda r, j: r["risk_scoring"].update(version="risk-labels/v9.9.9"),
+}
+
+
+@pytest.mark.parametrize("name", DOUBT)
+def test_doubtful_old_partial_keeps_the_old_behaviour(name):
+    def mutate(r, j):
+        _lost(r, j)
+        DOUBT[name](r, j)
+    assert _call("partial", route="/result", mutate=mutate)[0] == 500
+    code, job = _call("partial", mutate=mutate)
+    assert (code, job["status"], job["display_status"], job["error"]["code"]) == (200, "partial", "failed", "ANALYSIS_FAILED")
+    assert _call("partial", route="/files", mutate=mutate)[0] == 200
+
+
+@pytest.mark.parametrize("status,case", [("partial", "partial_b_failed"), ("partial", "c_only_uncertain"), ("ok", "ok_copyright_care")])
+def test_judged_jobs_keep_result_and_files(status, case):
+    assert _call(status, case, route="/result")[1]["status"] == status
+    assert _call(status, case, route="/files")[0] == 200
+
+
+def test_files_still_served_when_internal_record_is_unreadable(monkeypatch):
+    monkeypatch.setattr(api, "_load_internal", lambda job: (_ for _ in ()).throw(TimeoutError("x")))
+    assert _call("partial", route="/files", mutate=_lost)[0] == 200
