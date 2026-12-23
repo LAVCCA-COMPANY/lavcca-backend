@@ -1039,8 +1039,8 @@ SOFT = [{"adjudication": "unverified", "transient": True}]
     (dict(natam="partial"), "partial"),
     (dict(natam="failed"), "failed"),
     (dict(adjudicated=ONE_HELD), "failed"),        # 유효한 판정 정보가 없는 보류
-    (dict(natam="failed", natam_transient=True), "retry_later"),
-    (dict(adjudicated=SOFT), "retry_later"),
+    (dict(natam="failed", natam_transient=True), "failed"),   # 과금 여부 모름(PM 60차)
+    (dict(adjudicated=SOFT), "failed"),
 ])
 def test_pdf_failure_never_changes_status(tmp_path, monkeypatch, pdf, report, want):
     """PDF 가 있을 때와 상태·오류·종료 코드가 같다. 업로드 목록에는 report.pdf 가 없다."""
