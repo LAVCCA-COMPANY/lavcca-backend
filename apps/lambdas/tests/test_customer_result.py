@@ -886,7 +886,7 @@ def test_unknown_scope_removes_safe_from_items_but_keeps_detected_risk_and_copyr
     by = {i["code"]: i for i in out["items"]}
     assert len(by) == 15 and not [c for c, i in by.items() if i["level"] == "SAFE"]
     assert (by["B02"]["level"], by["A05"]["level"]) == ("ALERT", "CARE")   # 탐지된 위험 등급 보존
-    assert out["hits"][0]["evidence"] == {"quote": "(인용)", "reason": "(판정 이유)"} and by["B02"]["hit_count"] == 1   # 근거 보존
+    assert out["hits"][0]["evidence"] == {"quote": "(인용)", "reason": "(판정 이유)", "quote_checked": True} and by["B02"]["hit_count"] == 1   # 근거 보존
     assert (by["B03"]["check_status"], by["B03"]["level"]) == ("checked", "CARE")   # 독립 탐지기로 검사 완료가 확인된 항목
     others = [i for c, i in by.items() if c != "B03"]
     assert all((i["check_status"], i["check_reason"], i["needs_review"]) == ("undetermined", "undetermined", True) for i in others)
