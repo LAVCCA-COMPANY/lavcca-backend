@@ -1102,3 +1102,33 @@ def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, m
     code, res = _run(tmp_path, monkeypatch)
     assert code != 75 and res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: ")
     assert res["error"].startswith(kept) is exempt
+
+
+@pytest.mark.parametrize("copyright_started,llm_calls,want", [(False, 0, "retry_later"), (True, 0, "failed"), (False, 2, "failed")])
+def test_refusal_before_send_is_not_rerun_when_the_job_already_spent(tmp_path, monkeypatch, copyright_started, llm_calls, want):
+    """마지막 호출이 보내기 전에 거절됐어도(LLM_BUDGET_BUSY) 이 작업이 이미 쓴 유료 호출이 있으면 자동 재실행하지 않는다."""
+    import json
+    import types
+
+    def analyze(out):
+        raise TransientAPIError("Gemini 전사 일시 장애: 429 lavcca-proxy: LLM_BUDGET_BUSY", 30.0)
+    _fake_engine(monkeypatch, analyze)
+    fake = sys.modules["mvp_ver_1_9_3"]
+    fake.CopyrightRunner = lambda job_id: types.SimpleNamespace(started=copyright_started, start=None, result=None)
+    make = fake.mvp.CrisisConsultantSystem
+
+    def system(report_dir):
+        made = make(report_dir)
+        made.cost = types.SimpleNamespace(summary=lambda: {"est_usd": 0.01, "llm_calls": llm_calls})
+        return made
+    fake.mvp.CrisisConsultantSystem = system
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "GOOGLE_CREDENTIALS_JSON"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(worker, "require_env", lambda *a, **k: None)
+    code = worker.main(["--job-id", "j1", "--input", str(video), "--output-dir", str(tmp_path / "out")])
+    res = json.loads((tmp_path / "out" / "job_result.json").read_text(encoding="utf-8"))
+    assert (res["status"], code) == (want, 75 if want == "retry_later" else 1)
+    if want == "failed":
+        assert res["error"].startswith("LLM_RESULT_UNKNOWN: 전 항목 미판정")   # 재투입 금지, 한도 면제 자격은 유지
