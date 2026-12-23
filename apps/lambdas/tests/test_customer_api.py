@@ -257,6 +257,7 @@ def _lost(r, j):
 def test_old_partial_without_any_judgment_reads_as_failed(monkeypatch, error, want):
     code, res = _call("partial", route="/result", error=error, mutate=_lost)
     assert (code, res["status"], res["error"]["code"], res["items"], res["axes"]) == (200, "failed", want, [], None)
+    assert res["copyright"]["check_status"] == "failed" and res["copyright"]["status"] == "failed"   # 저작권 검사도 실패한 작업
     code, job = _call("partial", error=error, mutate=_lost)
     assert (code, job["status"], job["display_status"], job["error"]) == (200, "failed", "failed", res["error"])
     code, body = _call("partial", route="/files", error=error, mutate=_lost)
@@ -281,6 +282,8 @@ def test_old_partial_with_only_copyright_reads_as_failed(monkeypatch, error, wan
     code, res = _call("partial", route="/result", error=error, mutate=_lost_copyright_ok)
     assert (code, res["status"], res["error"]["code"], res["items"], res["axes"]) == (200, "failed", want, [], None)
     assert (res["copyright"]["level"], res["copyright"]["suggestion"]) == (None, None)
+    # PM 57차: 검사는 됐으나 제공하지 않음을 선택 칸으로 알린다. 기존 칸과 값은 그대로
+    assert res["copyright"] == {"requested": True, "status": "failed", "level": None, "suggestion": None, "check_status": "checked"}
     code, job = _call("partial", error=error, mutate=_lost_copyright_ok)
     assert (code, job["status"], job["display_status"], job["error"]) == (200, "failed", "failed", res["error"])
     code, body = _call("partial", route="/files", error=error, mutate=_lost_copyright_ok)
@@ -349,3 +352,12 @@ def test_judged_jobs_keep_result_and_files(status, case):
 def test_files_still_served_when_internal_record_is_unreadable(monkeypatch):
     monkeypatch.setattr(api, "_load_internal", lambda job: (_ for _ in ()).throw(TimeoutError("x")))
     assert _call("partial", route="/files", mutate=_lost)[0] == 200
+
+
+def test_copyright_check_status_is_only_on_failed_results_read_from_stored_originals():
+    """PM 57차 선택 칸: DB 가 failed 인 작업(원본을 읽지 않음)·정상 결과·요청하지 않은 작업에는 없다."""
+    assert "check_status" not in _call("failed", route="/result", error="판정 누락: x")[1]["copyright"]
+    assert "check_status" not in _call("ok", route="/result")[1]["copyright"]
+    job = {"id": "j1", "include_copyright": False}
+    assert "check_status" not in api.customer_result.build_failed(job, api.customer_result.error_obj("ANALYSIS_FAILED"), True)["copyright"]
+    assert api.customer_result.copyright_checked({"id": "j1", "include_copyright": True}, {"copyright": 3}, None) is None   # 읽을 수 없으면 단정하지 않는다

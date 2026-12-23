@@ -650,7 +650,8 @@ def job_result(user, job_id):
         return _err(409, "LEGACY_RESULT",   # PM 2026-12-21: 완료 상태는 유지, 이전 결과 형식임을 알린다
                     "분석은 끝난 작업이지만 이전 결과 형식이라 지금 화면에서는 볼 수 없습니다.")   # 유료 재분석을 권하지 않는다(N-1). L-6(PM 6차): 보존 기간 확정 전 보존 보장 문구 삭제
     except customer_result.NoJudgment:
-        return _resp(200, customer_result.build_failed(job, customer_result.job_error("failed", job.get("error"))))
+        return _resp(200, customer_result.build_failed(job, customer_result.job_error("failed", job.get("error")),
+                                                       customer_result.copyright_checked(job, report, jr)))
     except customer_result.ConversionError as e:
         print(f"결과 변환 실패: {job_id} {e}")
         return _err(500, "INTERNAL", "서버 오류")

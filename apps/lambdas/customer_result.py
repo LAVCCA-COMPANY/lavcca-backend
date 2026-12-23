@@ -769,7 +769,16 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     return out
 
 
-def build_failed(job: dict, error: dict) -> dict:
+def copyright_checked(job: dict, report: dict, job_result: dict) -> bool | None:
+    """저장된 원본 기준으로 저작권 검사가 유효하게 끝났나. 요청하지 않았거나 기록을 읽을 수 없으면 None(단정하지 않는다)."""
+    try:
+        cr = _copyright(job, report, job_result)
+    except (KeyError, TypeError, AttributeError, ConversionError):
+        return None
+    return None if cr["status"] == "not_requested" else cr["status"] == "ok"
+
+
+def build_failed(job: dict, error: dict, checked: bool | None = None) -> dict:
     """failed 작업(§6-4): 분석 결과 없음, 주 오류만.
     engine.risk_model: 계약 §3-6 출처는 report 의 risk_scoring.version 뿐인데 failed 작업은 고객 결과 폴더(report_prefix)가 없다 →
     null. jobs.model_version·엔진 ref 등 다른 값으로 만들어 내지 않는다(I2). §3-1·contract.ts 는 string — R35-2 계약 결정 전 배포 차단."""
@@ -787,6 +796,10 @@ def build_failed(job: dict, error: dict) -> dict:
                       "suggestion": None},
         "error": error, "error_details": [],
     }
+    # PM 57차 결정: 실패 결과에만 싣는 선택 칸. status 의 허용 값은 그대로다(구 프론트는 모르는 칸을 무시한다).
+    # 등급·제안은 주지 않는다 — 저작권 결과만 따로 제공하지 않는다는 정책은 그대로
+    if requested and checked is not None:
+        out["copyright"]["check_status"] = "checked" if checked else "failed"
     _check_shape(out)
     return _public(out)
 
