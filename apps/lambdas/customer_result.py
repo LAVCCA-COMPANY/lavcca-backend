@@ -125,6 +125,9 @@ GRADES_KEPT_MSG = "일부 분석 과정이 완료되지 않았습니다. 확인�
 # S-11(PM 2026-12-21): 한도 도달과 별개인 영구 실패(워커 quality_issues 문구)가 함께 적힌 failed 는 한도 도달로 덮어쓰지 않는다
 INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 
+# G-05(PM 58차): 위험 판정은 끝났고 Tier2 보류만 남은 partial 의 워커 기록 앞머리(worker.py 문구와 같아야 한다)
+TIER2_HELD = "Tier2 판정 보류: "
+
 # S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
 # 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)은
 # 서버 귀책을 가르는 기록이 없어 넣지 않는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
@@ -705,11 +708,16 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
             checks[kind] = (st is not None and ("risk" in st) == marked, marked)
     budget, unknown = "budget" in checks, "unknown" in checks
     budget_only = not unknown and checks.get("budget") == (True, False) and scoring["evaluation_status"] == "ok"
+    # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
+    two_tier = report.get("two_tier")
+    adjudicated = two_tier.get("adjudicated") if isinstance(two_tier, dict) else None
+    held_only = (err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and isinstance(adjudicated, list)
+                 and any(isinstance(a, dict) and a.get("adjudication") == "unverified" for a in adjudicated))
     hidden = (not budget_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not budget_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
                            or scoring["evaluation_status"] == "partial" or checks or visual_unscoped) else "ok"
-    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not scoped))
+    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not budget_only and not held_only and not scoped))
     if unexplained:
         # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
         # B03 은 저작권 탐지기 결과(위에서 저작권 status=ok 와 맞춰 봄) — 판정 단계와 별개로 끝난 것이 확인된 항목이라 그대로
@@ -729,7 +737,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     order = ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE")
     # 한도·응답 불명확으로 끝난 partial 은 사유 항목이 어디에 있든 재요청을 권하는 코드(COPYRIGHT_FAILED)를 주 오류로 두지 않는다
     limited = budget or unknown
-    primary = "ANALYSIS_INCOMPLETE" if unexplained or limited else next((c for c in order if c in reasons), None)
+    primary = ("ANALYSIS_INCOMPLETE" if unexplained or limited
+               else next((c for c in order if c in reasons), "ANALYSIS_INCOMPLETE" if held_only else None))
 
     out = {
         "schema": SCHEMA, "job_id": job["id"], "status": status,
@@ -743,7 +752,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         "reference_c": {"name": "참고 기록", "items": ["C01", "C02"]},
         "items": items, "hits": hits, "copyright": copyright_,
         # 검사하지 못한 항목이 없는데 있다고 안내하지 않는다(N-2)
-        "error": (dict(error_obj(primary), message=GRADES_KEPT_MSG) if budget_only and not reasons
+        "error": (dict(error_obj(primary), message=GRADES_KEPT_MSG) if (budget_only or held_only) and not reasons
                   else error_obj(primary) if primary else None),
         "error_details": [{"code": c, "items": reasons[c]} for c in order if c in reasons and c != primary],
     }
