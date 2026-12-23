@@ -71,7 +71,10 @@ def test_api_default_off_equals_main():
         import pytest
         pytest.skip("origin/main 없음")
     off = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": False}
-    assert rendered(_now("lavcca-api-dev.yaml"), off) == rendered(old, off)
+    new, was = rendered(_now("lavcca-api-dev.yaml"), off), rendered(old, off)
+    for r in (new, was):
+        r.pop("RouteMe", None)   # 고객 경로 GET /me(PM 58차)는 공용 Proxy 와 무관한 추가 — 병합 전후 모두 이 비교에서 뺀다
+    assert new == was
 
 
 def test_worker_on_has_no_real_llm_or_service_keys():
