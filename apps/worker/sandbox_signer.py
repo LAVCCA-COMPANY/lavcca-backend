@@ -17,6 +17,7 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 """
 import contextlib
 import http.server
+import itertools
 import json
 import os
 import random
@@ -93,6 +94,38 @@ def caller_gone(conn) -> bool:
         return True
 
 
+class Line:
+    """자리가 없어 거절된 요청의 줄(작업마다 하나). 저마다 다시 물으면 방금 끝난 요청의 다음 것이 빈자리를 먼저 채워, 필수 판정 하나가
+    수십 분 기다릴 수 있다(PM 71차 7절 모의). 맨 앞 하나만 묻는다: 필수 판정·상태 기록이 Vision 보다, 같은 종류는 온 순서대로.
+    shortcut: 다른 작업의 줄은 모른다(묻는 간격이 같아 고르게 얻는다), 작업별 몫을 정하려면 DB 나 대기열이 필요하다"""
+
+    def __init__(self):
+        self.lock, self.waiting, self.next_ask = threading.Lock(), set(), 0.0
+
+    def my_turn(self, me) -> bool:
+        with self.lock:
+            now = time.monotonic()
+            if now < self.next_ask or any(w < me for w in self.waiting):
+                self.waiting.add(me)
+                return False
+            if self.waiting:   # 거절은 바로 온다 — 0.3초 안에 안 오면 들어간 것으로 보고 다음 요청이 묻는다
+                self.waiting.discard(me)
+                self.next_ask = now + 0.3
+            return True
+
+    def refused(self, me):
+        with self.lock:
+            self.waiting.add(me)
+            self.next_ask = time.monotonic() + random.uniform(0.3, 1)   # 작업끼리 같은 때에 몰리지 않게 흩는다
+
+    def leave(self, me):
+        with self.lock:
+            self.waiting.discard(me)
+
+
+LINE, ARRIVAL = Line(), itertools.count()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "lavcca-signer"
     cfg: dict = {}
@@ -122,16 +155,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         vision = path_qs.startswith("/v1/")
         try:
             with VISION_SLOTS if vision else contextlib.nullcontext():
-                while True:
-                    if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
-                        sys.stderr.write("signer dropped: caller gone\n")
-                        self.close_connection = True
-                        return
-                    code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
-                                            creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"], **({"timeout": VISION_TIMEOUT_SEC} if vision else {}))
-                    if not proxy_full(code, data):
-                        break
-                    time.sleep(random.uniform(0.3, 1))   # 작업끼리 같은 때에 몰리지 않게 흩는다
+                me = (vision, next(ARRIVAL))
+                try:
+                    while True:
+                        if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
+                            sys.stderr.write("signer dropped: caller gone\n")
+                            self.close_connection = True
+                            return
+                        if not LINE.my_turn(me):
+                            time.sleep(0.1)
+                            continue
+                        code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
+                                                creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"], **({"timeout": VISION_TIMEOUT_SEC} if vision else {}))
+                        if not proxy_full(code, data):
+                            break
+                        LINE.refused(me)
+                finally:
+                    LINE.leave(me)
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
             kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1") else "db"
