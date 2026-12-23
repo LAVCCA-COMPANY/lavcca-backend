@@ -652,6 +652,12 @@ def reconcile(event=None, context=None):
         print(f"budget sweep: {json.dumps(supabase().rpc('lavcca_budget_sweep', {}), ensure_ascii=False)}")
     except Exception as e:
         print(f"budget sweep 실패: {type(e).__name__}")
+    try:   # 0025: 로그에 남지 않는 원장 불일치(PM 70차 5절). 문구는 알람 필터(LedgerCheck*)와 같아야 한다. 0025 적용 전에는 함수가 없어 "못 함"만 남는다
+        r = supabase().rpc("lavcca_ledger_check", {})
+        if any(r.values()):
+            print(f"원장 불일치: {json.dumps(r)}")
+    except Exception as e:
+        print(f"원장 점검 못 함: {type(e).__name__}")
     return out
 
 

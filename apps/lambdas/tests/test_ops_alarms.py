@@ -61,11 +61,11 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 18 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+    assert len(alarms) == 20 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
                                               "DbUnavailable", "JobAbnormalEnd", "SettleFault"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 18 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 20 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -76,8 +76,9 @@ def test_existing_eleven_alarms_preserved():
            "lavcca-dev-llm-proxy-errors-or-throttles"}
     assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable",
                                                       "lavcca-dev-public-llm-proxy-errors-or-throttles",
-                                                      "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors"}
-    assert len(names) == len(set(names)) == 18
+                                                      "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors",
+                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent"}
+    assert len(names) == len(set(names)) == 20
 
 
 def test_public_proxy_alarms_off_by_default_and_match_sandbox():
@@ -115,11 +116,12 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
 
     class Db:
         settle, sweep = {"code": "SETTLED", "settled_usd": 0.1}, {"released": 1, "fullcharged": 0, "program_hold_set": False}
+        ledger = {"open_too_long": 0, "ran_not_settled": 0}
         def select(self, *a, **k): return []
         def count(self, *a, **k): return 0
         def update(self, *a, **k): return [1]
         def rpc(self, fn, args):
-            r = self.sweep if fn.endswith("sweep") else self.settle
+            r = self.sweep if fn.endswith("sweep") else self.ledger if fn == "lavcca_ledger_check" else self.settle
             if isinstance(r, Exception):
                 raise r
             return r
@@ -152,8 +154,14 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
         dispatcher.reconcile()
         lines = capsys.readouterr().out.splitlines()
         assert (n("SweepFaultDev", lines), n("ReconcileFailedDev", lines)) == (want, 0), lines
+    db.sweep = {"released": 0, "fullcharged": 0, "program_hold_set": False}
+    for ledger, want in ((db.ledger, 0), ({"open_too_long": 0, "ran_not_settled": 2}, 1), (OSError("0025 적용 전"), 0), (None, 0)):
+        db.ledger = ledger
+        out = dispatcher.reconcile()                  # 점검이 실패해도 정리 결과는 그대로
+        lines = capsys.readouterr().out.splitlines()
+        assert (n("LedgerCheckDev", lines), n("SweepFaultDev", lines), out["failed"]) == (want, 0, []), lines
     assert _terms_hit("ReconcileFailedDev", 'reconcile: {"requeued": 0, "failed": 2, "stopped": 0, "retried": 0}')
     assert 'f"제한 시간 {self.timeout_sec}초 초과"' in WORKER and 'print(f"⛔ {e.reason} → {e.status}")' in WORKER
-    for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault"):   # 두 lane 이 같은 문구를 본다
+    for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault", "LedgerCheck"):   # 두 lane 이 같은 문구를 본다
         a, b = (re.search(rf"  {res}{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
         assert a == b

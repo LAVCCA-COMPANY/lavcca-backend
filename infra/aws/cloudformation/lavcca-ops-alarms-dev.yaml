@@ -8,6 +8,7 @@ Description: >-
 # LLM 결과 불명확 알람 2개(R-4e 1단계, 2026-12-18: Proxy UPSTREAM_ERROR · signer SIGNER_UPSTREAM)가 12·13번째.
 # DB 연결 실패 알람(DEF-PROXY-DB-NOALARM, 2026-12-23)이 14번째: 월 최대 $0.40 추가(위 합계에 넣지 않음).
 # 비정상 종료·정산 이상·정산 Lambda 오류 알람 3개 + 지표 2개(PM 69차): 월 최대 $0.90 추가(위 합계에 넣지 않음).
+# 정리 Lambda 멈춤 알람 2개(PM 70차): 월 최대 $0.20 추가. 원장 불일치(0025 적용 뒤)는 기존 SettleFault 지표를 쓴다.
 # 증분: 알람 2 x $0.10 = $0.20 + 지표 2개(무료 범위 안이면 $0, 넘으면 $0.60) → 월 $0.20~$0.80.
 # 로그 문구는 코드에 맞춘다(바꾸면 같이 고칠 것):
 #   apps/lambdas/dispatcher.py  "retry_later: {job}" / "미룸({n}회): {job}"
@@ -245,6 +246,18 @@ Resources:
     Properties:
       LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
       FilterPattern: '"budget sweep" -"fullcharged\": 0,"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
+  LedgerCheckDev:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-reconciler
+      FilterPattern: '"원장 불일치:"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
+  LedgerCheckSandbox:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-sandbox-reconciler
+      FilterPattern: '"원장 불일치:"'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SettleFault, MetricValue: "1" }]
 
   # ── 알람 10개 ──
@@ -487,6 +500,36 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  ReconcilerSilentDevAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-dev-reconciler-silent
+      AlarmDescription: 정리 Lambda(10분 주기)가 30분 동안 한 번도 실행되지 않음 — 정체 작업과 정산 누락이 정리되지 않는다. EventBridge 규칙 확인.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions: [{ Name: FunctionName, Value: lavcca-dev-reconciler }]
+      Statistic: Sum
+      Period: 1800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref OpsTopic]
+  ReconcilerSilentSandboxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-sandbox-reconciler-silent
+      AlarmDescription: 정리 Lambda(10분 주기)가 30분 동안 한 번도 실행되지 않음 — 정체 작업과 정산 누락이 정리되지 않는다. EventBridge 규칙 확인.
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions: [{ Name: FunctionName, Value: lavcca-sandbox-reconciler }]
+      Statistic: Sum
+      Period: 1800
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
       AlarmActions: [!Ref OpsTopic]
   SettleLambdaErrorsAlarm:
     Type: AWS::CloudWatch::Alarm

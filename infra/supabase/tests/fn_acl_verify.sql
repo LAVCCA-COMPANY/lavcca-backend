@@ -19,6 +19,7 @@ with allow(sig, grantee) as (values
   ('lavcca_budget_status(text)', 'service_role'),
   ('lavcca_budget_submit(text, text, uuid, bigint)', 'service_role'),
   ('lavcca_budget_sweep()', 'service_role'),
+  ('lavcca_ledger_check()', 'service_role'),   -- 0025
   ('lavcca_budget_used(date, text, text, boolean)', ''),
   ('lavcca_create_internal_job(text, text, text, text, boolean)', 'service_role'),
   ('lavcca_create_job(text, uuid, text, text, boolean, integer)', 'service_role'),
