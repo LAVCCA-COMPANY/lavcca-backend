@@ -507,6 +507,8 @@ def task_stopped(event, context=None):
         reason = (f"태스크 중지(exit={exit_code}): " if started else "태스크 기동 실패: ") + str(d.get("stoppedReason", ""))
         reason = reason[:500]
         out["marked_failed"] = _jobs(job_id, "eq.running", _failed(reason), attempt_id)
+        if out["marked_failed"]:   # 워커가 스스로 끝을 적지 못했다(강제 종료·메모리 부족·기동 실패) → 알람 lavcca-job-abnormal-end
+            print(f"비정상 종료: {job_id} exit={exit_code}")
     out["settle"] = _settle(job_id, attempt_id, d, exit_code)
     return out
 

@@ -61,11 +61,11 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 15 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
-                                              "DbUnavailable"}
+    assert len(alarms) == 18 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 15 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 18 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -75,8 +75,9 @@ def test_existing_eleven_alarms_preserved():
            "lavcca-gemini-429-burst", "lavcca-dev-dispatcher-errors", "lavcca-sandbox-dispatcher-errors",
            "lavcca-dev-llm-proxy-errors-or-throttles"}
     assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable",
-                                                      "lavcca-dev-public-llm-proxy-errors-or-throttles"}
-    assert len(names) == len(set(names)) == 15
+                                                      "lavcca-dev-public-llm-proxy-errors-or-throttles",
+                                                      "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors"}
+    assert len(names) == len(set(names)) == 18
 
 
 def test_public_proxy_alarms_off_by_default_and_match_sandbox():
@@ -98,3 +99,61 @@ def test_public_proxy_alarms_off_by_default_and_match_sandbox():
         assert new[pub] == {**on[sb]["Properties"], "LogGroupName": group}
     worker = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
     assert "LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy" in worker and "FunctionName: lavcca-dev-public-llm-proxy" in worker
+
+
+def _terms_hit(resource: str, line: str) -> bool:
+    """'"넣을 말" -"뺄 말"' 문법만 흉내 낸다(따옴표 안의 \\" 포함). CloudWatch 실물로는 배포 때 test-metric-filter 로 확인한다."""
+    pattern = re.search(rf"  {resource}:.*?FilterPattern: '(.+?)'\n", T, re.S)[1]
+    terms = [(neg, s.replace('\\"', '"')) for neg, s in re.findall(r'(-?)"((?:[^"\\]|\\.)*)"', pattern)]
+    return all((s in line) != bool(neg) for neg, s in terms)
+
+
+def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsys):
+    """실제 dispatcher 함수가 찍는 줄로 본다: 정상 정산·빈 sweep·빈 reconcile 은 조용하고, 이상한 것만 센다."""
+    monkeypatch.syspath_prepend(str(ROOT / "apps/lambdas"))
+    import dispatcher
+
+    class Db:
+        settle, sweep = {"code": "SETTLED", "settled_usd": 0.1}, {"released": 1, "fullcharged": 0, "program_hold_set": False}
+        def select(self, *a, **k): return []
+        def count(self, *a, **k): return 0
+        def update(self, *a, **k): return [1]
+        def rpc(self, fn, args):
+            r = self.sweep if fn.endswith("sweep") else self.settle
+            if isinstance(r, Exception):
+                raise r
+            return r
+    db = Db()
+    monkeypatch.setattr(dispatcher, "supabase", lambda: db)
+
+    def stop(code, signer=False, lane="public"):
+        monkeypatch.setenv("LANE", lane)
+        extra = [{"name": "signer"}] if signer else []
+        dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "taskArn": "t", "startedAt": "2026-12-24T00:00:00Z", "stoppedAt": "2026-12-24T00:02:00Z",
+            "containers": [{"name": "worker", "exitCode": code}], "overrides": {"containerOverrides": [
+                {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", "aaaaaaaa-0000-4000-8000-000000000001"]}, *extra]}}})
+        return capsys.readouterr().out.splitlines()
+    n = lambda res, lines: sum(_terms_hit(res, x) for x in lines)  # noqa: E731
+    for signer, lane in ((False, "public"), (True, "public"), (False, "sandbox")):
+        for ok in ("SETTLED", "ALREADY_SETTLED"):
+            db.settle = {"code": ok}
+            lines = stop(0, signer, lane)
+            assert n("SettleOddDev", lines) == n("AbnormalEndDev", lines) == 0, lines
+        for bad in ({"code": "NO_RESERVATION"}, {"code": "NO_OPEN_RESERVATION"}, None):
+            db.settle = bad
+            assert n("SettleOddDev", stop(0, signer, lane)) == 1
+    db.settle = {"code": "SETTLED"}
+    assert n("AbnormalEndDev", stop(137)) == 1
+    monkeypatch.setattr(db, "update", lambda *a, **k: [], raising=False)
+    assert n("AbnormalEndDev", stop(1)) == 0          # 워커가 이미 끝을 적었다
+    for sweep, want in ((db.sweep, 0), ({"released": 0, "fullcharged": 1, "program_hold_set": False}, 1),
+                        ({"released": 0, "fullcharged": 10, "program_hold_set": True}, 1), (OSError("x"), 1)):
+        db.sweep = sweep
+        dispatcher.reconcile()
+        lines = capsys.readouterr().out.splitlines()
+        assert (n("SweepFaultDev", lines), n("ReconcileFailedDev", lines)) == (want, 0), lines
+    assert _terms_hit("ReconcileFailedDev", 'reconcile: {"requeued": 0, "failed": 2, "stopped": 0, "retried": 0}')
+    assert 'f"제한 시간 {self.timeout_sec}초 초과"' in WORKER and 'print(f"⛔ {e.reason} → {e.status}")' in WORKER
+    for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault"):   # 두 lane 이 같은 문구를 본다
+        a, b = (re.search(rf"  {res}{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
+        assert a == b
