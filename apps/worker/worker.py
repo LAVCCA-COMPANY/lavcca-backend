@@ -498,15 +498,20 @@ BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분�
 # 자동 재실행(retry_later)하지 않는다: 같은 분석을 다시 돌리면 새 예약으로 또 과금된다. 다른 일시 장애의 재시도는 그대로
 RESULT_UNKNOWN = "LLM_RESULT_UNKNOWN"
 _UNKNOWN_RE = re.compile(r"lavcca-proxy: (UPSTREAM_ERROR|SIGNER_UPSTREAM)\b")
+# 요청을 보낸 뒤 응답을 잃은 httpx 예외. 연결 전 실패(ConnectError·ConnectTimeout·PoolTimeout)는 과금이 없으므로 넣지 않는다
+# shortcut: httpx 예외만 본다(지금 SDK 의 전송 계층), SDK 가 다른 전송 계층을 쓰면 목록을 늘린다
+_LOST_AFTER_SEND = {"ReadTimeout", "WriteTimeout", "ReadError", "WriteError", "CloseError", "RemoteProtocolError"}
 
 
 def result_unknown(e: BaseException | None) -> bool:
-    """마지막 예외(감싼 원인 포함)가 Proxy 504 UPSTREAM_ERROR·signer 502 SIGNER_UPSTREAM 인가.
+    """마지막 예외(감싼 원인 포함)가 Proxy 504 UPSTREAM_ERROR·signer 502 SIGNER_UPSTREAM, 또는 보낸 뒤 끊김·시간 초과인가.
     엔진(ai #32)은 2번째 결과 불명확에서 그 예외를 그대로(또는 TransientAPIError 로 메시지째 감싸) 올린다."""
     seen = 0
     while e is not None and seen < 5:
         if _UNKNOWN_RE.search(str(e)):
             return True
+        if type(e).__module__.split(".")[0] == "httpx":   # 엔진이 TransientAPIError 로 감싸도 원인(from e)에 남는다
+            return type(e).__name__ in _LOST_AFTER_SEND
         e, seen = e.__cause__ or e.__context__, seen + 1
     return False
 

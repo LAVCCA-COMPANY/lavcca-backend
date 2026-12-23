@@ -969,6 +969,24 @@ def test_all_judgments_failed_transiently_still_retries(tmp_path, monkeypatch):
     assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 불명확·예산이 없으면 기존 정책 그대로
 
 
+# ── PM 59차: 보낸 뒤 응답을 잃으면(과금 여부 모름) 작업 전체를 다시 돌리지 않는다. 연결 전 실패는 전처럼 retry_later ─────
+@pytest.mark.parametrize("name,want", [
+    ("ReadTimeout", "failed"), ("WriteTimeout", "failed"), ("ReadError", "failed"), ("WriteError", "failed"),
+    ("CloseError", "failed"), ("RemoteProtocolError", "failed"),
+    ("ConnectError", "retry_later"), ("ConnectTimeout", "retry_later"), ("PoolTimeout", "retry_later")])
+def test_lost_response_is_not_rerun(tmp_path, monkeypatch, name, want):
+    lost = type(name, (Exception,), {"__module__": "httpx"})
+
+    def analyze(out):   # 엔진 _gemini_generate_retry 와 같은 모양
+        try:
+            raise lost("")
+        except Exception as e:
+            raise TransientAPIError("Gemini 전사 일시 장애: ", None) from e
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == want and code == (1 if want == "failed" else 75)
+    assert res["error"].startswith(worker.RESULT_UNKNOWN) is (want == "failed")
+
 # ── PM 59차: PDF 만 실패하면 분석 결과를 버리지 않는다. JSON·MD 누락은 전처럼 failed ─────
 def _break_files(monkeypatch, *, pdf="none", md=True):
     """가짜 엔진의 리포트 생성 뒤 PDF(또는 MD)를 없앤다. none=None 반환, gone=경로만 있고 파일 없음, empty=0바이트."""
