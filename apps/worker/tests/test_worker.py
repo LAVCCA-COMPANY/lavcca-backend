@@ -933,7 +933,8 @@ def test_pdf_failure_never_changes_status(tmp_path, monkeypatch, pdf, report, wa
         _break_files(monkeypatch, pdf=name)
         code, res = _run(d, monkeypatch)
         assert res["pdf_ok"] is (name == "ok") and res["outputs"]["json"] and res["outputs"]["md"]
-        keys = {k for _, k in worker.upload_layout(d / "out", res["outputs"])}
+        local = {"json": "report_x.json", "md": "FINAL.md", "pdf": "FINAL.pdf"}   # job_result.json 의 이름은 로컬 경로가 아닐 수 있다
+        keys = {k for _, k in worker.upload_layout(d / "out", {k: str(d / "out" / v) for k, v in local.items() if res["outputs"][k]})}
         assert {"report.md", "_internal/report.json"} <= keys
         assert [k for k in keys if k.endswith(".pdf")] == (["report.pdf"] if name == "ok" else [])   # _internal/ 에도 없다
         runs.append((code, res["status"], res.get("error")))
