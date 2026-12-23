@@ -240,3 +240,112 @@ def test_files_not_ready_wording_hides_internal_state(status, msg):
     """PD-04 22번(PM 6차): 고객 문구에 내부 작업 상태값(retry_later 등)을 넣지 않는다. 실패한 작업에 "아직"이라고 하지 않는다."""
     code, body = _call(status, route="/files")
     assert (code, body) == (409, {"code": "RESULT_NOT_READY", "error": msg})
+
+
+# ── 과거 partial 인데 필수 분석이 전부 미판정인 작업(DEF-BE-PARTIAL-HIST) ─────────────────────────
+def _lost(r, j):
+    """저장된 원본을 '전부 일시 실패 + 불명확' 모양으로. 저작권은 실패."""
+    r["risk_scoring"].update(evaluation_status="failed", hits=[])
+    for v in r["risk_scoring"]["items"].values():
+        v.update(status="NOT_CHECKED", status_reason="evaluation_failed", level=None)
+    r["meta"]["natam_evaluation_status"] = "failed"
+    j.update(job_id="j1", status="partial", copyright_ok=False, quality={"natam_evaluation_status": "failed"})
+
+
+@pytest.mark.parametrize("error,want", [("LLM_RESULT_UNKNOWN: x(단계 risk)", "RESULT_UNCONFIRMED"),
+                                        ("LLM_BUDGET_EXCEEDED: x(단계 risk) — y", "ANALYSIS_LIMIT_REACHED")])
+def test_old_partial_without_any_judgment_reads_as_failed(monkeypatch, error, want):
+    code, res = _call("partial", route="/result", error=error, mutate=_lost)
+    assert (code, res["status"], res["error"]["code"], res["items"], res["axes"]) == (200, "failed", want, [], None)
+    code, job = _call("partial", error=error, mutate=_lost)
+    assert (code, job["status"], job["display_status"], job["error"]) == (200, "failed", "failed", res["error"])
+    code, body = _call("partial", route="/files", error=error, mutate=_lost)
+    assert code == 409 and (body["code"], body["error"]) == ("RESULT_NOT_READY", "결과 파일이 없습니다.")
+    assert api._clients["supa"].jobs["j1"]["status"] == "partial"             # 저장된 상태는 그대로
+    rows = [dict(api._clients["supa"].jobs["j1"])]                             # 가짜 DB 는 in.(…) 목록 조회를 모른다
+    monkeypatch.setattr(api._clients["supa"], "select", lambda table, params: rows)
+    assert api._unconvertible_recent("u-1") == ["j1"]                          # 일일 한도 면제 자격도 그대로
+
+
+def _lost_copyright_ok(r, j):
+    """실제 엔진 모양(v2.3.9·v2.4.2 확인): 필수 분석이 전부 실패해도 저작권이 유효하면 B03 만 저작권 등급으로 채워진다."""
+    _lost(r, j)
+    r["risk_scoring"]["items"]["B03"].update(status="CHECKED", status_reason="copyright_detector", level="CARE")
+    j.update(copyright_ok=True)
+
+
+@pytest.mark.parametrize("error,want", [("LLM_RESULT_UNKNOWN: x(단계 risk)", "RESULT_UNCONFIRMED"),
+                                        ("LLM_BUDGET_EXCEEDED: x(단계 risk) — y", "ANALYSIS_LIMIT_REACHED")])
+def test_old_partial_with_only_copyright_reads_as_failed(monkeypatch, error, want):
+    """DEF-BE-COPYRIGHT-ONLY-HIST: 500 이 아니라 전체 분석 실패. 저작권 결과는 고객에게 주지 않고(별도 계약 전) 원본은 그대로 둔다."""
+    code, res = _call("partial", route="/result", error=error, mutate=_lost_copyright_ok)
+    assert (code, res["status"], res["error"]["code"], res["items"], res["axes"]) == (200, "failed", want, [], None)
+    assert (res["copyright"]["level"], res["copyright"]["suggestion"]) == (None, None)
+    code, job = _call("partial", error=error, mutate=_lost_copyright_ok)
+    assert (code, job["status"], job["display_status"], job["error"]) == (200, "failed", "failed", res["error"])
+    code, body = _call("partial", route="/files", error=error, mutate=_lost_copyright_ok)
+    assert (code, body["code"]) == (409, "RESULT_NOT_READY")
+    assert api._clients["supa"].jobs["j1"]["status"] == "partial"
+    raw = json.loads(api._clients["s3"].objects["ai-output/j1/_internal/report.json"])
+    assert raw["copyright"]["summary"]["overall_risk_level"] == "LOW"
+    rows = [dict(api._clients["supa"].jobs["j1"])]
+    monkeypatch.setattr(api._clients["supa"], "select", lambda table, params: rows)
+    assert api._unconvertible_recent("u-1") == ["j1"]
+
+
+CLASH = {   # 저작권 기록끼리 어긋나면 단정하지 않는다
+    "저작권 등급과 B03 이 다름": lambda r, j: r["risk_scoring"]["items"]["B03"].update(level="ALERT"),
+    "B03 이 다른 판정으로 검사됨": lambda r, j: r["risk_scoring"]["items"]["B03"].update(status_reason=None),
+    "저작권 실패인데 B03 검사됨": lambda r, j: j.update(copyright_ok=False),
+    "저작권 요청 여부가 다름": lambda r, j: j.update(copyright_requested=False),
+    "다른 항목도 판정됨": lambda r, j: r["risk_scoring"]["items"]["A01"].update(status="CHECKED", level="SAFE"),
+}
+
+
+@pytest.mark.parametrize("name", CLASH)
+def test_clashing_copyright_records_keep_the_old_behaviour(name):
+    def mutate(r, j):
+        _lost_copyright_ok(r, j)
+        CLASH[name](r, j)
+    assert _call("partial", route="/result", mutate=mutate)[0] == 500
+    assert _call("partial", mutate=mutate)[1]["error"]["code"] == "ANALYSIS_FAILED"
+
+
+DOUBT = {   # 하나라도 어긋나거나 없으면 단정하지 않는다
+    "항목 하나는 판정됨": lambda r, j: r["risk_scoring"]["items"]["A01"].update(status="CHECKED", level="SAFE"),
+    "등급이 남아 있음": lambda r, j: r["risk_scoring"]["items"]["A01"].update(level="CARE"),
+    "판정 불가 항목": lambda r, j: r["risk_scoring"]["items"]["A01"].update(status="UNCERTAIN"),
+    "히트가 있음": lambda r, j: r["risk_scoring"].update(hits=[{"label": "A01L01", "score_note": "x"}]),
+    "항목이 빠짐": lambda r, j: r["risk_scoring"]["items"].pop("C02"),
+    "리포트 기록 없음": lambda r, j: r["meta"].pop("natam_evaluation_status"),
+    "리포트 기록 어긋남": lambda r, j: r["meta"].update(natam_evaluation_status="partial"),
+    "워커 기록 없음": lambda r, j: j.pop("quality"),
+    "워커 기록 어긋남": lambda r, j: j["quality"].update(natam_evaluation_status="ok"),
+    "다른 작업의 기록": lambda r, j: j.update(job_id="j2"),
+    "저작권은 유효한데 B03 미검사": lambda r, j: j.update(copyright_ok=True),
+    "저작권 기록 없음": lambda r, j: j.pop("copyright_ok"),
+    "저작권 요청 여부가 다름": lambda r, j: j.update(copyright_requested=False),
+    "검증 안 된 엔진": lambda r, j: r["risk_scoring"].update(version="risk-labels/v9.9.9"),
+}
+
+
+@pytest.mark.parametrize("name", DOUBT)
+def test_doubtful_old_partial_keeps_the_old_behaviour(name):
+    def mutate(r, j):
+        _lost(r, j)
+        DOUBT[name](r, j)
+    assert _call("partial", route="/result", mutate=mutate)[0] == 500
+    code, job = _call("partial", mutate=mutate)
+    assert (code, job["status"], job["display_status"], job["error"]["code"]) == (200, "partial", "failed", "ANALYSIS_FAILED")
+    assert _call("partial", route="/files", mutate=mutate)[0] == 200
+
+
+@pytest.mark.parametrize("status,case", [("partial", "partial_b_failed"), ("partial", "c_only_uncertain"), ("ok", "ok_copyright_care")])
+def test_judged_jobs_keep_result_and_files(status, case):
+    assert _call(status, case, route="/result")[1]["status"] == status
+    assert _call(status, case, route="/files")[0] == 200
+
+
+def test_files_still_served_when_internal_record_is_unreadable(monkeypatch):
+    monkeypatch.setattr(api, "_load_internal", lambda job: (_ for _ in ()).throw(TimeoutError("x")))
+    assert _call("partial", route="/files", mutate=_lost)[0] == 200

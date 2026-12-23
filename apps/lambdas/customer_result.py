@@ -135,7 +135,10 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 # S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
 # 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)·응답 불명확(LLM_RESULT_UNKNOWN)은
 # 서버 귀책을 가르는 기록이 없어 넣지 않는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
-SYSTEM_FAULT_PREFIXES = ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
+# 필수 분석이 일시 장애로 전부 실패: 전에는 partial(변환 불가)로 면제 후보였다 → failed 로 바뀐 뒤에도 자격만 잇는다(PM 2026-12-23).
+# 워커 문구와 글자가 같아야 한다. 그 밖의 LLM_* 실패는 전처럼 차감
+KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: 전 항목 미판정", "LLM_RESULT_UNKNOWN: 전 항목 미판정")
+SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
                          "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
                          "태스크 중지 요청", "Gemini 일시 장애",
                          "JOB_NOT_FOUND: 예산 확인",   # L-1(PM 6차): 실행 전 거부의 나머지 코드(dispatcher "<코드>: 예산 확인에서 실행 거부")
@@ -167,35 +170,57 @@ PUBLIC_HIT_KEYS = (HIT_KEYS - {"label_code", "item_code", "hit_score"}) | {"item
 #     "2점을 넣은", "별점 1점을", "수능 100점으로 놀립니다", "3점 슛", "10점 만점", "이 점을", 숫자 없는 "점수"는 그대로 둔다
 #     영상이 AI 모델(GPT·Claude 등)이나 프롬프트를 다루면 그 근거 문장도 가려진다(안전한 쪽).
 #     막지 못하는 꼴: 한 글자 한글 수("점수 칠"), 풀어 쓴 설명("열 중 일곱 정도"), 판정 말이 붙지 않은 인용 안의 점수
+#  ④ PM 53차: 오류 원문(HTTP·Traceback·파싱 실패·모델 응답), 에두른 점수(점수는 대략 73, 73점대, 73점짜리, 점수(73), 높음(0.82), 확신도 82%),
+#     산식(심각도×확산도·곱해·합산), 한글로 쓴 모델 이름, 영문 식별자(camelCase), 키릴·그리스 문자, 띄어 쓴 코드(A 05), 척도·레벨·지시문
+#     영문 낱말 전체를 가리면 YouTube·iPhone 같은 흔한 이름이 가려진다(독립 검수) → 모델·오류 이름과 camelCase·snake_case 만 막는다.
+#     막지 못하는 꼴(독립 검수 4차 세트): "수치상 85", "0.9를 넘어 경고로", "에이공오 항목", "A항목 5번", "운영 규정 3조", "점수 seventy three"
+#     정규식은 처음 보는 꼴을 전부 막지 못한다. 이 검사는 비노출의 증명이 아니다
 _KNUM = (r"(?:[일이삼사오육칠팔구]?\s?[십백]\s?[일이삼사오육칠팔구십]*"
          r"|(?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)\s?(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?)")
 _VERDICT = r"(?:계산|산정|판정|평가|분류|부여|매겼|매긴|봤|보았)"
+_METRIC = r"(?:심각도|위험도|신뢰도|확신도|유사도|빈도|확산도|파급력|confidence|severity|probability)"
 _INTERNAL_ANYWHERE_RE = re.compile(r"(?<![A-Za-z0-9])[A-CG][-_.]?[0-9]{2}[-_. ]?L[-_.]?[0-9]{2}(?![0-9])"
                                    r"|[0-9][^'\"’”」』]{0,20}['\"’”」』]\s*(?:로|으로)\s*(?:계산|산정|판정|평가)"
                                    r"|risk-?labels|suggestion-?rules|(?<![A-Za-z0-9.])v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?![0-9])"
                                    r"|버전\s*[0-9]+\.[0-9]+|H\s*-?\s*(?:지수|index)|프롬프트"
+                                   r"|[\u0370-\u03ff\u0400-\u04ff]"   # 라틴 글자처럼 보이는 키릴·그리스 문자(А05)
+                                   r"|제미나이|클로드|챗?지피티|위스퍼|오픈에이아이|앤트로픽|소넷|오퍼스"
+                                   r"|(?<![A-Za-z])(?:http|json|traceback|api|null|none)(?![A-Za-z])|파싱|기본값|타임아웃"
+                                   r"|(?:AI|언어|분석)\s*모델|모델\s*(?:응답|출력|호출|판단)|응답이\s*비어"
+                                   # 영문 식별자는 소문자로 시작하는 camelCase(natamScore)만 — YouTube·iPhone 같은 이름은 둔다
+                                   r"|(?-i:(?<![A-Za-z])[a-z]{2,}[A-Z][A-Za-z]*)"
+                                   r"|(?<![A-Za-z])(?:whisper|err|error|exception|timeout)(?![A-Za-z])|exhausted"
+                                   r"|척도|(?:리스크|위험)\s*레벨|산출\s*값|합산|가중\s*합|곱셈|곱해|시스템\s*지시|지시문"
+                                   r"|토큰\s*한도|시간이?\s*초과|호출에?\s*실패|(?<![A-Za-z0-9])[SFPMH]\s*값|확률\S{0,2}\s*\S{1,6}\s*퍼센트"
                                    r"|(?<![A-Za-z])(?:gpt|claude|sonnet|opus|haiku|gemini|openai|anthropic|llm)(?![A-Za-z])", re.IGNORECASE)
-_ITEM_CODE = "|".join(sorted({c[0] + "[-_.]?" + c[1:] for c in ITEMS}))
+_ITEM_CODE = "|".join(sorted({c[0] + "[-_. ]?" + c[1:] for c in ITEMS}))
 _INTERNAL_WORD_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:" + _ITEM_CODE + r"|CM[0-9])(?![A-Za-z0-9])"
     r"|(?<![A-Za-z0-9])G(?:0[1-9]|1[0-9]|20)(?![A-Za-z0-9])\s*(?:장르|라벨|항목|기준|코드|세트|규칙)"
     r"|라벨\s*L[0-9]{2}|(?<![A-Za-z0-9])L[0-9]{2}\s*라벨"
     r"|(?<![A-Za-z0-9])[SFPMH]\s*(?:는|은|가|이)?\s*[=:×]\s*[0-9]|(?<![A-Za-z0-9])[SFPMH]\s*(?:는|은|가|이)?\s*[0-9]*\.[0-9]"
-    r"|(?:심각도|위험도|신뢰도|유사도|빈도|확산도|파급력|confidence|severity|probability)(?:\s*\([A-Za-z]\))?(?:는|가|은|이)?\s*[:=]?\s*(?:약\s*)?[0-9]"
+    r"|" + _METRIC + r"(?:\s*\([A-Za-z]\))?(?:는|가|은|이)?\s*[:=]?\s*(?:약\s*)?[0-9]"
+    r"|" + _METRIC + r"[^0-9.]{0,8}\(\s*[0-9]|[0-9]\s*%?\s*의\s*" + _METRIC + r""      # 위험도: 높음(0.82), 0.82의 확신도
+    r"|" + _METRIC + r"[^0-9.]{0,6}[0-9]*\.[0-9]"                                   # 위험도 상위 0.8
+    r"|" + _METRIC + r"\s*[×*+]|[×*+]\s*" + _METRIC + r""                                 # 산식
     r"|확률(?:는|가|은|이)?\s*[:=]?\s*[0-9]*\.[0-9]"
     r"|[0-9]*\.[0-9]+\s*(?:로|으로)\s*(?:계산|산정|판정|평가)"
-    r"|점수(?:는|가|은|이)?\s*[:=]?\s*(?:약\s*)?(?:[0-9]|" + _KNUM + r")|총점|[0-9]+\s*/\s*100(?![0-9])"
+    r"|점수(?:는|가|은|이)?\s*[:=(]?\s*(?:(?:약|대략|거의)\s*)?(?:[0-9一二三四五六七八九十百]|" + _KNUM + r")|총점|[0-9]+\s*/\s*100(?![0-9])"
     # 영상 내용의 점수("2점을 넣은", "100점으로 놀립니다")와 가르려고 조사 뒤에 판정 말이 올 때만 본다
-    r"|(?:[0-9]+(?:\.[0-9]+)?|" + _KNUM + r")\s*점(?=\s*(?:입니다|이다|이며|이고|이라|이므로|임|수준|이상|이하|미만|초과|[.,)]|$"
+    r"|(?:[0-9]+(?:\.[0-9]+)?|" + _KNUM + r")\s*점(?=\s*(?:대|짜리|입니다|이다|이며|이고|이라|이므로|임|수준|이상|이하|미만|초과|[.,)]|$"
     r"|(?:으로|을|를)\s*" + _VERDICT + r"|의\s*(?:위험|리스크|점수|수준|등급)))"
-    r"|가중치|계수|임계\s*(?:값|치|점수)|산정\s*(?:식|공식)"
+    r"|가중\s*치|계수(?!기)|임계\s*(?:값|치|점수)|산정\s*(?:식|공식)"
     r"|[A-Za-z]+_[A-Za-z_]+"
     r"|(?<![A-Za-z])(?:score|weight|threshold|tier\s*[0-9]|stage\s*[0-9])(?![A-Za-z])", re.IGNORECASE)
-REASON_HIDDEN_MSG = "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."   # 문구 후보 — PM 승인 전(ai#49)
+REASON_HIDDEN_MSG = "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."   # PM 53차 승인 문구(ai#49)
 
 
 class ConversionError(Exception):
     """계약 규칙으로 고객 결과를 만들 수 없음 → API 500 INTERNAL(SAFE 로 내보내지 않는다)."""
+
+
+class NoJudgment(ConversionError):
+    """partial 로 저장됐지만 필수 분석을 하나도 판정하지 못한 작업 → API 가 조회 때만 failed 로 읽는다(DB·S3 는 그대로)."""
 
 
 class LegacyResult(Exception):
@@ -434,7 +459,11 @@ def _hits(job_id, scoring, frames=False, split=False) -> list:
             "item_code": item, "axis": ITEMS[item][0],
             "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
             "hit_level": best["level"], "occurrences": occ,
-            "evidence": {"quote": best["evidence"], "reason": best["reason"]},
+            # quote_checked = 발화 인용이고, 엔진이 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다.
+            # 제목·설명 인용은 엔진이 대조하지 않는다(구간 번호가 있을 때만 대조) → 확인된 인용이 아니다
+            "evidence": {"quote": best["evidence"], "reason": best["reason"],
+                         "quote_checked": best.get("location") is None and isinstance(best.get("flags", []), list)
+                                          and "evidence_not_in_transcript" not in best.get("flags", [])},
             "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
                            else _suggest(_UNSEEN_SUGGESTION, best["level"], None, review) if where & set(DESCRIBED)
                            else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
@@ -517,7 +546,8 @@ def _genre(scoring):
     if not isinstance(g, dict) or not isinstance(g.get("code"), str) or not GENRE_RE.match(g["code"]) \
             or not isinstance(g.get("name"), str):
         raise ConversionError("genre 형식")
-    return {"code": g["code"], "name": g["name"]}
+    # 이름은 엔진의 고정 장르 표에서 오지만 변환기는 그 표를 모른다 → 내부 표기가 보이면 장르를 내지 않는다
+    return None if len(g["name"]) > 40 or has_internal_info(g["name"]) else {"code": g["code"], "name": g["name"]}
 
 
 OPTIONAL_PURPOSES = ("case_summary", "case_search")   # ai #51: 필수 판정 밖의 기능. worker.py 와 같아야 한다
@@ -559,7 +589,8 @@ def _proven_stages(report, key, risk_marked, own_records=True):
 def _public(out: dict) -> dict:
     """안쪽 모양 → 고객 결과(lavcca.result/v2). 고객에게 나가는 값은 전부 여기서 정한다(ai#49):
     engine(엔진·규칙 버전)·genre.code·label_code·hit_score 삭제, 항목 코드 → item_id, hit_id → 결과 안 순번(라벨 정보 없음),
-    모델이 쓴 문장(근거, 화면 히트의 인용, 라벨 이름)에 내부 표기가 있으면 고정 안내·항목 이름으로 바꾼다."""
+    모델이 쓴 문장(판정 근거, 화면 히트의 인용)은 내용과 무관하게 고정 안내로 바꾼다(PM 54차). 엔진 고정 표에서 오는
+    라벨 이름·장르 이름은 내부 표기가 보일 때만 항목 이름·null 로 바꾼다."""
     def ids(codes):
         return [ITEM_ID[c] for c in codes]
 
@@ -569,13 +600,15 @@ def _public(out: dict) -> dict:
     hits = []
     for n, h in enumerate(out["hits"], 1):
         frame = any(o["location"] in DESCRIBED for o in h["occurrences"])   # 화면·소리 히트의 인용은 모델이 쓴 묘사다
-        quote, reason = h["evidence"]["quote"], h["evidence"]["reason"]
+        quote = h["evidence"]["quote"]
         hits.append({
             "hit_id": f"hit-{n}", "item_id": ITEM_ID[h["item_code"]], "axis": h["axis"], "hit_level": h["hit_level"],
             "label_name": ITEMS[h["item_code"]][1] if has_internal_info(h["label_name"]) else h["label_name"],
             "occurrences": h["occurrences"],
-            "evidence": {"quote": REASON_HIDDEN_MSG if frame and has_internal_info(quote) else quote,
-                         "reason": REASON_HIDDEN_MSG if has_internal_info(reason) else reason},
+            # PM 54차 §4: 모델이 쓴 글(판정 근거, 화면 묘사)은 고객에게 보내지 않는다 — 문장 검사로는 비노출을 보장할 수 없다.
+            # 인용은 엔진이 전사문과 대조한 고객 영상의 말만 남긴다(화면 묘사, 제목·설명 인용, 대조 실패·표식 형식 이상은 고정 안내)
+            "evidence": {"quote": quote if not frame and h["evidence"]["quote_checked"] else REASON_HIDDEN_MSG,
+                         "reason": REASON_HIDDEN_MSG},
             "suggestion": h["suggestion"], "needs_review": h["needs_review"]})
     cov = out["coverage"]
     pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS}
@@ -599,6 +632,27 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
+def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
+    """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
+    하나라도 없거나 어긋나면 False(기존 동작 그대로). 저작권 결과는 따로 본다: 유효하면 B03 만 저작권 등급으로 채워져 있어야 한다."""
+    try:
+        _check_version(report)
+        scoring, items = report["risk_scoring"], report["risk_scoring"]["items"]
+        required, cr, b03 = dict(items), _copyright(job, report, job_result), items["B03"]
+        if cr["status"] == "ok":
+            if (b03["status"], b03["status_reason"], b03["level"]) != ("CHECKED", "copyright_detector", cr["level"]):
+                return False
+            del required["B03"]
+        return (job["status"] == job_result["status"] == "partial" and job_result["job_id"] == job["id"]
+                and scoring["evaluation_status"] == report["meta"]["natam_evaluation_status"]
+                == job_result["quality"]["natam_evaluation_status"] == "failed"
+                and job_result["copyright_ok"] in (None, False, True)
+                and scoring["hits"] == [] and set(items) == set(ITEMS)
+                and all(v["status"] == "NOT_CHECKED" and v["level"] not in LEVELS for v in required.values()))
+    except (KeyError, TypeError, ConversionError, LegacyResult):
+        return False
+
+
 def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     """판정 규칙을 적용한 안쪽 모양(내부 코드·점수·버전 포함). 고객 응답으로 쓰지 않는다 — build 를 쓴다."""
     if job.get("status") not in ("ok", "partial"):
@@ -611,6 +665,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
         report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
+    if nothing_judged(job, report, job_result):
+        raise NoJudgment("필수 분석 전 항목 미판정")
     if scoring.get("evaluation_status") not in ("ok", "partial"):
         raise ConversionError("엔진 evaluation_status 가 ok·partial 아님")
     gaps = scoring.get("transcript_gaps", [])   # R4(v2.3.8). v2.3.7 이하에는 이 키가 없다

@@ -72,11 +72,11 @@ def test_evidence_type_only_changes_where_not_the_verdict():
     assert [(h["item_id"], h["hit_level"]) for h in base["hits"]] == [(h["item_id"], h["hit_level"]) for h in heard["hits"]]
 
 
-def test_model_written_sound_description_is_checked_like_a_scene_description():
+def test_model_written_sound_description_is_never_shown():
     c = copy.deepcopy(CASES["c16_no_meta_visual_ok"])
     c["report"]["risk_scoring"]["version"] = NEW
     h = next(h for h in c["report"]["risk_scoring"]["hits"] if h.get("location") == "frame")
-    h.update(evidence_media="audio", evidence="위험도 0.82 로 본 소리")
+    h.update(evidence_media="audio", evidence="박수 소리가 이어집니다")   # 내용과 무관하게(PM 54차 §4)
     job = dict(JOB, status="ok", include_copyright=c["job_result"]["copyright_requested"], error=None)
     out = cr.build(job, c["report"], c["job_result"])
     assert _described(out)[0]["evidence"]["quote"] == cr.REASON_HIDDEN_MSG
