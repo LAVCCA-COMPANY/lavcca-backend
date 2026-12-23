@@ -600,16 +600,21 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
 
 def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
     """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
-    하나라도 없거나 어긋나거나, 저작권 결과가 유효하면 False(기존 동작 그대로)."""
+    하나라도 없거나 어긋나면 False(기존 동작 그대로). 저작권 결과는 따로 본다: 유효하면 B03 만 저작권 등급으로 채워져 있어야 한다."""
     try:
         _check_version(report)
         scoring, items = report["risk_scoring"], report["risk_scoring"]["items"]
+        required, cr, b03 = dict(items), _copyright(job, report, job_result), items["B03"]
+        if cr["status"] == "ok":
+            if (b03["status"], b03["status_reason"], b03["level"]) != ("CHECKED", "copyright_detector", cr["level"]):
+                return False
+            del required["B03"]
         return (job["status"] == job_result["status"] == "partial" and job_result["job_id"] == job["id"]
                 and scoring["evaluation_status"] == report["meta"]["natam_evaluation_status"]
                 == job_result["quality"]["natam_evaluation_status"] == "failed"
-                and job_result["copyright_ok"] in (None, False)
+                and job_result["copyright_ok"] in (None, False, True)
                 and scoring["hits"] == [] and set(items) == set(ITEMS)
-                and all(v["status"] == "NOT_CHECKED" and v["level"] not in LEVELS for v in items.values()))
+                and all(v["status"] == "NOT_CHECKED" and v["level"] not in LEVELS for v in required.values()))
     except (KeyError, TypeError, ConversionError, LegacyResult):
         return False
 
