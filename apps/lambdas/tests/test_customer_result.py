@@ -982,3 +982,57 @@ def test_all_judgments_lost_keeps_exemption_without_widening_it():
         for charged in (f"{head}: 분석 예산 한도로 일부 미판정(단계 risk)", f"{head}: LLM 결과 불명확으로 일부 미판정(단계 risk)",
                         f"{head}: 분석 예산 한도로 중단. x", f"{head}: x"):
             assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
+
+
+# ── G-05(PM 58차): Tier2 보류만 남은 partial 은 등급을 유지한다 ─────────────────
+TIER2_ERR = cr.TIER2_HELD + "Tier2 판정 보류 1건 — 자동 재실행 안 함"
+UNVERIFIED = [{"adjudication": "unverified", "transient": False, "hold_reason": None}]
+
+
+def _held(error=TIER2_ERR, adjudicated=UNVERIFIED, **engine):
+    report, jr = _engine(**engine)
+    report["two_tier"] = {"adjudicated": adjudicated}
+    return cr.build(dict(_job("e" * 32, status="partial"), error=error), report, dict(jr, status="partial"))
+
+
+def test_tier2_hold_keeps_grades_and_is_partial():
+    out = _held(items={"A05": _item(level="CARE")}, hits=[_hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)])
+    full = cr.build(_job("e" * 32), *_engine(items={"A05": _item(level="CARE")}, hits=[_hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)]))
+    assert out["status"] == "partial" and (out["axes"], out["items"], out["hits"]) == (full["axes"], full["items"], full["hits"])
+    assert out["error"]["code"] == "ANALYSIS_INCOMPLETE" and out["error"]["message"] == cr.GRADES_KEPT_MSG
+    assert "Tier2" not in json.dumps(out, ensure_ascii=False) and "unverified" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("adjudicated", [[], None, "깨진 값", [{"adjudication": "ok"}]])
+def test_tier2_hold_text_without_a_matching_record_is_not_trusted(adjudicated):
+    out = _held(adjudicated=adjudicated)
+    assert all(a["level"] is None for a in out["axes"].values())
+    assert not [i for i in out["items"] if i["level"] == "SAFE" and i["item_id"] != cr.ITEM_ID["B03"]]
+
+
+def test_tier2_hold_does_not_hide_an_unchecked_item():
+    out = _held(items={"A05": _item("NOT_CHECKED", "evaluation_failed", None, unchecked=())},
+                error="NATAM 일부 미검사: A축 판정 실패 — SAFE 로 읽지 말 것. " + TIER2_ERR)
+    by = {i["item_id"]: i for i in out["items"]}
+    assert by[cr.ITEM_ID["A05"]]["level"] is None and out["axes"]["A"]["level"] != "SAFE"
+    assert out["axes"]["B"]["level"] == "SAFE"
+    assert out["error"]["message"] != cr.GRADES_KEPT_MSG   # 미검사 항목이 있으면 '등급은 유지' 문구를 쓰지 않는다
+
+
+def test_tier2_hold_with_failed_copyright_reports_the_copyright_gap():
+    out = _held(cr_ok=False)
+    assert out["error"]["code"] == "COPYRIGHT_FAILED" and out["axes"]["A"]["level"] == "SAFE" and out["axes"]["B"]["level"] != "SAFE"
+
+
+@pytest.mark.parametrize("key", ["llm_budget_exceeded", "llm_result_unknown"])
+def test_tier2_hold_does_not_weaken_the_unknown_scope_rule(key):
+    report, jr = _engine()
+    report["meta"][key] = [{"stage": "other"}]
+    report["two_tier"] = {"adjudicated": UNVERIFIED}
+    out = cr.build(dict(_job("e" * 32, status="partial"), error=TIER2_ERR), report, dict(jr, status="partial"))
+    assert all(a["level"] is None for a in out["axes"].values())
+
+
+def test_worker_and_converter_share_the_tier2_hold_prefix():
+    src = (Path(__file__).resolve().parents[2] / "worker/worker.py").read_text(encoding="utf-8")
+    assert f'"{cr.TIER2_HELD}"' in src

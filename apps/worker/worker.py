@@ -18,9 +18,9 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
   _internal/report.json, _internal/transcripts/…, _internal/job_result.json   내부용
   logs/ 는 올리지 않는다(CloudWatch 에 같은 내용). job_result.json 은 맨 마지막 = 완료 표시.
 
-상태: ok(리포트 3종 + 저작권 결과 + NATAM 완전) / partial(리포트 3종, 저작권 실패 또는 NATAM partial 의 영구 미검사·판정 불가) / failed(리포트 누락·예외·업로드 실패·영구 판정 누락)
+상태: ok(리포트 3종 + 저작권 결과 + NATAM 완전) / partial(리포트 3종, 저작권 실패 또는 NATAM partial 의 영구 미검사·판정 불가, 유효한 판정이 있는 Tier2 보류) / failed(리포트 누락·예외·업로드 실패·영구 판정 누락)
       / retry_later(Gemini 429·5xx 만 — 전사 예외, 또는 판정 누락이 전부 일시 장애로 표시된 경우. NATAM partial 의 일시 장애 축 포함).
-      400·JSON 파싱 실패로 비어 있는 판정은 failed. 영구 실패가 하나라도 있으면 재시도하지 않는다.
+      400·JSON 파싱 실패로 비어 있는 판정은 failed(A·B 에 유효한 판정이 남은 Tier2 보류는 partial). 영구 실패가 하나라도 있으면 재시도하지 않는다.
       retry_later 는 나중에 같은 작업을 다시 돌리라는 뜻(재투입은 T5 큐 쪽 몫). 컨테이너는 WHISPER_FALLBACK=0.
 종료 코드: ok·partial → 0, retry_later → 75(EX_TEMPFAIL), failed → 1.
 제한 시간: --timeout-sec(기본 env WORKER_TIMEOUT_SEC, 없으면 3600초, 0=끔). Fargate 는 태스크 실행 시간 제한이 없어서
@@ -464,6 +464,19 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     }, retry, fail
 
 
+def has_valid_judgment(report: dict) -> bool:
+    """A·B 축에 유효한 판정(검사 완료 + 등급)이 하나라도 있나 — '위험 없음(SAFE)'도 유효하다.
+    C 축 기록과 저작권 결과(B03 = copyright_detector)는 필수 판정이 아니므로 세지 않는다. 항목 정보가 없으면 False(추정하지 않는다)."""
+    if (report.get("meta") or {}).get("natam_evaluation_status") not in ("ok", "partial"):
+        return False
+    scoring = report.get("risk_scoring")
+    items = scoring.get("items") if isinstance(scoring, dict) else None
+    return isinstance(items, dict) and any(
+        code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status") == "CHECKED"
+        and v.get("level") in ("SAFE", "CARE", "ALERT", "DANGER", "CRITICAL") and v.get("status_reason") != "copyright_detector"
+        for code, v in items.items())
+
+
 def axis_completeness(report: dict) -> dict:
     """C-12(PM 2026-12-18): 축별 검사 완전성 — 엔진이 이미 낸 축 정보(risk_scoring.axes, 옛 형식은 natam_risk.axes)를 옮겨 적기만 한다.
     등급·작업 상태 계산은 바꾸지 않는다. 축 정보가 없는 옛 엔진 결과는 {}."""
@@ -759,7 +772,10 @@ def run_job(args) -> dict:
         q["axis_completeness"] = axis_completeness(report or {})
         # 전 항목 미판정이면 보여 줄 결과가 없다 → partial 이 아니라 failed(partial 이면 변환기가 거부해 고객 /result 가 500)
         all_lost = q["natam_evaluation_status"] == "failed" and not fail_reasons   # 일시 장애로만 전부 실패
-        ended = "failed" if fail_reasons or all_lost else "partial"
+        # G-05(PM 58차): 유효한 필수 판정이 있으면 Tier2 보류가 결과 전체를 버리지 않는다 → partial, 자동 재실행 없음(일시 장애가 섞여도).
+        # 위험 판정이 ok·partial 이면 fail_reasons 는 Tier2 보류와 그에 딸린 일시 장애뿐이다
+        tier2_held = bool(fail_reasons) and has_valid_judgment(report or {})
+        ended = "failed" if (fail_reasons and not tier2_held) or all_lost else "partial"
         # 이 문구는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다 — 전에 partial(변환 불가)로 받던 일일 한도 면제 자격을 잇는다
         gap = "전 항목 미판정" if all_lost else None
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
@@ -779,7 +795,7 @@ def run_job(args) -> dict:
             result["status"] = ended
             result["error"] = (f"{RESULT_UNKNOWN}: {gap or 'LLM 결과 불명확으로 일부 미판정'}(단계 {'·'.join(q['llm_result_unknown'])}) — "
                                "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(fail_reasons + retry_reasons))[:500]
-        elif fail_reasons:
+        elif fail_reasons and not tier2_held:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
         elif retry_reasons and search and (search["llm_budget_exceeded"] or search["llm_result_unknown"]):
             # PM 136차·155차(12-23 확정): 선택 기능이라도 예산 소진이나 과금 불명확이 있었으면 다시 돌리지 않는다(전체 재분석은 새 과금)
@@ -793,7 +809,7 @@ def run_job(args) -> dict:
         else:
             # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
             incomplete = result["quality"]["natam_evaluation_status"] == "partial"
-            result["status"] = "ok" if result["copyright_ok"] is not False and not incomplete else "partial"
+            result["status"] = "ok" if result["copyright_ok"] is not False and not incomplete and not tier2_held else "partial"
             gaps = {a: v for a, v in q["axis_completeness"].items() if not v["complete"]}
             if incomplete and gaps and all(v["record_only"] for v in gaps.values()) \
                     and not (report.get("meta") or {}).get("natam_failed_axes") and result["copyright_ok"] is not False:
@@ -805,6 +821,9 @@ def run_job(args) -> dict:
                 axes = (report.get("meta") or {}).get("natam_failed_axes") or []
                 result["error"] = ("NATAM 일부 미검사: " + (f"{'·'.join(axes)}축 판정 실패" if axes
                                                              else "판정 불가 항목 있음") + " — SAFE 로 읽지 말 것")
+            if tier2_held:   # 앞머리는 customer_result.TIER2_HELD 와 같아야 한다. 축 미검사 문구가 있으면 그 뒤에 붙인다(앞머리로 범위를 읽는다)
+                what = "Tier2 판정 보류: " + ", ".join(fail_reasons) + " — 자동 재실행 안 함"
+                result["error"] = (f"{result['error']}. {what}" if result.get("error") else what)[:500]
     except WorkerInterrupted as e:
         print(f"⛔ {e.reason} → {e.status}")
         result["status"] = e.status
