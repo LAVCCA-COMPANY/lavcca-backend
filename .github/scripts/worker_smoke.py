@@ -3,9 +3,30 @@
 import os, subprocess, tempfile, warnings
 warnings.filterwarnings("ignore")
 import mvp_ver_1_9_3                      # whisper·torch·faiss·cv2·genai import
-# 워커는 장르를 고른 작업에 analyze_only(genre=) 를 넘긴다 → 엔진 고정이 genre 인자 없는 옛 커밋이면 TypeError(C18)
-import inspect, risk_labels
-assert "genre" in inspect.signature(mvp_ver_1_9_3.analyze_only).parameters, "엔진 analyze_only 에 genre 인자 없음 — ai-engine.ref 확인"
+import inspect, operator, risk_labels
+# worker.py run_job 이 엔진을 부르는 모양: (위치 인자 수, 이름 인자). worker.py 와 같은지는 test_worker_smoke.py 가 본다
+ENGINE_CALLS = {
+    "mvp.CrisisConsultantSystem": (0, ("report_dir",)),
+    "CopyrightRunner": (0, ("job_id",)),
+    "analyze_only": (2, ("on_video_ready", "transcript_dir", "genre")),
+    "finalize_reports": (3, ("include_copyright", "report_dir")),
+}
+
+
+def check_engine_calls(engine):
+    """인자만 맞춰 본다(실행·과금 없음). 안 맞는 엔진이 승격되면 모든 작업이 TypeError 로 실패한다(N-079·C18)."""
+    for name, (n, kw) in ENGINE_CALLS.items():
+        try:
+            inspect.signature(operator.attrgetter(name)(engine)).bind(*[None] * n, **dict.fromkeys(kw))
+        except (AttributeError, TypeError) as e:
+            raise AssertionError(f"엔진 {name} 이 워커 호출과 맞지 않음({e}) — ai-engine.ref 확인") from None
+    runner = engine.CopyrightRunner(job_id="smoke")
+    inspect.signature(runner.start).bind("video.mp4")
+    assert runner.result() is None, "시작하지 않은 CopyrightRunner.result() 는 None 이어야 함"
+    assert engine.mvp.CostTracker().summary()["est_usd"] == 0   # 워커가 jobs.llm_cost_usd 로 적는 칸
+
+
+check_engine_calls(mvp_ver_1_9_3)
 print("engine rules:", risk_labels.VERSION)
 import torch, joblib
 assert not torch.cuda.is_available()
