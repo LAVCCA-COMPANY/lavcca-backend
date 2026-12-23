@@ -96,8 +96,16 @@ Parameters:
     Description: >-
       Web origins allowed to call the customer API from a browser, comma separated, exact (no wildcard, no path). http:// only for localhost / 127.0.0.1 (local dev); any other host must be https://.
       Empty = no CORS (default). Dev web http://localhost:5173 only after PM approval (P0-04); production domain is a separate approval.
+  CustomerCancelEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Opens the customer route POST /jobs/{id}/cancel. Default false = route does not exist (today's behaviour).
+      Set true only after PM approval of customer cancel (S-12); needs migration 0016 (canceled status), already applied in dev.
 
 Conditions:
+  CustomerCancelOn: !Equals [!Ref CustomerCancelEnabled, "true"]
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
   PublicProxyOn: !Not [!Equals [!Ref PublicJobTokenSecretArn, ""]]
   HasSandbox: !Not [!Equals [!Ref SandboxQueueArn, ""]]
@@ -569,7 +577,10 @@ Resources:
   RouteListJobs:    # 고객 작업 목록(S-8, PM 2026-12-21 승인 · 9차 경로 추가). 본인 작업만(api.list_jobs 가 user_id 로 거름)
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: GET /jobs, Target: !Sub "integrations/${ApiIntegration}" }
-  # 고객 취소(POST /jobs/{id}/cancel)는 경로를 열지 않는다 — S-12, 0016 적용·별도 승인 전(PM 9차)
+  RouteCancelJob:   # 고객 취소(S-12). 기본은 닫힘 — CustomerCancelEnabled=true 는 별도 PM 승인 뒤에만(PM 9차·58차 후속)
+    Type: AWS::ApiGatewayV2::Route
+    Condition: CustomerCancelOn
+    Properties: { ApiId: !Ref HttpApi, RouteKey: "POST /jobs/{id}/cancel", Target: !Sub "integrations/${ApiIntegration}" }
   RouteMe:          # 마이페이지: 베타 권한과 오늘 사용량(PM 58차). 본인 것만(api.me 가 토큰의 사용자로 센다)
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: GET /me, Target: !Sub "integrations/${ApiIntegration}" }

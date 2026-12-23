@@ -70,7 +70,8 @@ def test_api_default_off_equals_main():
     if old is None:
         import pytest
         pytest.skip("origin/main 없음")
-    off = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": False}
+    off = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": False,
+           "CustomerCancelOn": False}   # 고객 취소 경로는 기본 닫힘 — 꺼진 상태가 main 과 같아야 한다
     new, was = rendered(_now("lavcca-api-dev.yaml"), off), rendered(old, off)
     for r in (new, was):
         r.pop("RouteMe", None)   # 고객 경로 GET /me(PM 58차)는 공용 Proxy 와 무관한 추가 — 병합 전후 모두 이 비교에서 뺀다
