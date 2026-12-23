@@ -19,7 +19,7 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
   logs/ 는 올리지 않는다(CloudWatch 에 같은 내용). job_result.json 은 맨 마지막 = 완료 표시.
 
 상태: ok(리포트 3종 + 저작권 결과 + NATAM 완전) / partial(리포트 3종, 저작권 실패 또는 NATAM partial 의 영구 미검사·판정 불가) / failed(리포트 누락·예외·업로드 실패·영구 판정 누락)
-      / retry_later(Gemini 429·5xx 만 — 전사 예외, 또는 판정 누락이 전부 일시 장애로 표시된 경우. NATAM partial 의 일시 장애 축 포함).
+      / retry_later(PM 60차: 과금 없음이 확실한 실패만 — Proxy 의 사전 거절·연결 전 실패. 그 밖의 429·5xx·끊김은 failed 또는 partial).
       400·JSON 파싱 실패로 비어 있는 판정은 failed. 영구 실패가 하나라도 있으면 재시도하지 않는다.
       retry_later 는 나중에 같은 작업을 다시 돌리라는 뜻(재투입은 T5 큐 쪽 몫). 컨테이너는 WHISPER_FALLBACK=0.
 종료 코드: ok·partial → 0, retry_later → 75(EX_TEMPFAIL), failed → 1.
@@ -477,12 +477,29 @@ def axis_completeness(report: dict) -> dict:
 RECORD_ONLY_PARTIAL = "PARTIAL_RECORD_ONLY"   # jobs.error 앞머리(C-12) — 최종 등급 축은 완전, 기록 전용 축만 판정 불가
 BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분류·원장 정산 기록이 이것으로 예산 소진을 가른다
 # jobs.error 앞머리 — LLM 호출 결과 불명확(공급자 과금 여부 모름) 재시도 상한 소진(R-4e, PM R-D4 2026-12-18).
-# 자동 재실행(retry_later)하지 않는다: 같은 분석을 다시 돌리면 새 예약으로 또 과금된다. 다른 일시 장애의 재시도는 그대로
+# 자동 재실행(retry_later)하지 않는다: 같은 분석을 다시 돌리면 새 예약으로 또 과금된다
 RESULT_UNKNOWN = "LLM_RESULT_UNKNOWN"
 _UNKNOWN_RE = re.compile(r"lavcca-proxy: (UPSTREAM_ERROR|SIGNER_UPSTREAM)\b")
 # 요청을 보낸 뒤 응답을 잃은 httpx 예외. 연결 전 실패(ConnectError·ConnectTimeout·PoolTimeout)는 과금이 없으므로 넣지 않는다
 # shortcut: httpx 예외만 본다(지금 SDK 의 전송 계층), SDK 가 다른 전송 계층을 쓰면 목록을 늘린다
 _LOST_AFTER_SEND = {"ReadTimeout", "WriteTimeout", "ReadError", "WriteError", "CloseError", "RemoteProtocolError"}
+
+
+# Proxy 가 Gemini 생성 호출 전에 스스로 거절한 코드 = 과금 없음이 확실하다(countTokens 는 무료)
+_UNSENT_RE = re.compile(r"lavcca-proxy: (LLM_BUDGET_BUSY|TOO_MANY_INFLIGHT|COUNT_TOKENS_RATE|COUNT_TOKENS_FAILED)\b")
+
+
+def not_billed(e: BaseException | None) -> bool:
+    """마지막 실패가 보내기 전이었음이 확실한가(PM 60차: 이때만 자동 재실행). 상태 코드(429·500·503)만으로는 미과금으로 보지 않는다.
+    shortcut: 마지막 예외만 본다, 엔진이 첫 과금 불명확에서 멈추기 전에는 그 앞 시도의 과금 여부를 알 수 없다."""
+    seen = 0
+    while e is not None and seen < 5:
+        if _UNSENT_RE.search(str(e)):
+            return True
+        if type(e).__module__.split(".")[0] == "httpx":
+            return type(e).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout")
+        e, seen = e.__cause__ or e.__context__, seen + 1
+    return False
 
 
 def result_unknown(e: BaseException | None) -> bool:
@@ -793,8 +810,10 @@ def run_job(args) -> dict:
             result["status"] = "failed" if q["natam_evaluation_status"] == "failed" else "partial"
             result["error"] = ("판정 누락: " + ", ".join(retry_reasons) + " — 선택 기능의 예산 초과·결과 불명확이 겹쳐 자동 재실행 안 함, SAFE 로 읽지 말 것")[:500]
         elif retry_reasons:
-            result["status"] = "retry_later"
-            result["error"] = "Gemini 일시 장애로 판정 누락: " + ", ".join(retry_reasons)
+            # PM 60차(D59-06): 엔진의 일시 장애 표시는 429·5xx·끊김을 가르지 않아 미과금을 입증하지 못한다 → 다시 돌리지 않는다
+            result["status"] = ended
+            result["error"] = (f"{RESULT_UNKNOWN}: {gap or '일시 장애로 일부 미판정'}(과금 여부 확인 불가) — "
+                               "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(retry_reasons))[:500]
         else:
             # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
             incomplete = result["quality"]["natam_evaluation_status"] == "partial"
@@ -819,10 +838,11 @@ def run_job(args) -> dict:
         result["error"] = f"{type(e).__name__}: {e}"
         if BUDGET_EXCEEDED in str(e):   # 예산 소진이 분석 전체를 멈춤(예: 전사 403) — 재시도하지 않는다
             result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
-        unknown = result_unknown(e) and BUDGET_EXCEEDED not in str(e)
-        if unknown:   # PM R-D4: 결과 불명확 상한 소진은 자동 재실행하지 않는다(failed, 수동 재처리만)
-            result["error"] = f"{RESULT_UNKNOWN}: LLM 결과 불명확(과금 여부 모름) 재시도 상한 소진 — 자동 재실행 안 함. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
+        # PM R-D4·60차: 과금 여부를 모르면 자동 재실행하지 않는다(failed, 수동 재처리만). 일시 장애라도 미과금이 확실할 때만 retry_later
+        unknown = (result_unknown(e) or (is_transient and not not_billed(e))) and BUDGET_EXCEEDED not in str(e)
+        if unknown:
+            result["error"] = f"{RESULT_UNKNOWN}: LLM 결과 불명확(과금 여부 모름) — 자동 재실행 안 함. {result['error']}"[:500]
         if is_transient and BUDGET_EXCEEDED not in str(e) and not unknown:
             result["status"] = "retry_later"
             result["retry_after_sec"] = retry_after

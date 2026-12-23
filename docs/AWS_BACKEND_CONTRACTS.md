@@ -349,10 +349,11 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | 분석이 예외로 끝남 — 예외(또는 `__cause__`·`__context__` 5단계 안)의 메시지에 `lavcca-proxy: UPSTREAM_ERROR`·`lavcca-proxy: SIGNER_UPSTREAM` | `result_unknown(e)` | **failed**(retry_later 아님, 수동 재처리만) | `LLM_RESULT_UNKNOWN:` | SYSTEM_FAILURE |
 | 리포트는 나옴 — `meta.llm_result_unknown`(엔진이 상한 소진 단계를 `{stage, reason, model}` 목록으로, ai 쪽 추가 필요) **그리고** 일시 장애 판정 누락이 있음 | `quality.llm_result_unknown` | 영구 누락 있으면 failed, 아니면 **partial** | `LLM_RESULT_UNKNOWN:` (… SAFE 로 읽지 말 것) | SYSTEM_FAILURE / PARTIAL_JUDGMENT |
 | 예산 소진(`LLM_BUDGET_EXCEEDED`)이 같이 있음 | 예산 우선 | 기존 | `LLM_BUDGET_EXCEEDED:` | 기존 |
-| 그 밖의 일시 장애(429·BUSY·503·Gemini 5xx·SIGTERM 등) | 변경 없음 | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
+| 그 밖의 일시 장애(공급자 429·500·503, 리포트의 일시 장애 판정 누락) — PM 60차 | 미과금을 입증하지 못함 | failed, 유효한 결과가 있으면 **partial** | `LLM_RESULT_UNKNOWN:` | 위와 같음 |
+| 보내기 전 실패가 확실함(Proxy `LLM_BUDGET_BUSY`·`TOO_MANY_INFLIGHT`·`COUNT_TOKENS_*`, 연결 전 실패) · SIGTERM | `not_billed(e)` | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
 
 - DB 상태·스키마 변경 없음(`failed`·`partial` 기존 값). 정산은 기존 task-stopped 그대로(원장 최악값 포함).
-- 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 엔진이 meta 를 내보내야 동작(없으면 지금처럼 retry_later).
+- 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 meta 가 없어도 다시 돌리지 않는다(PM 60차).
 - 전용 고객 코드(예: `LLM_RESULT_UNKNOWN` — "일시적 문제로 분석을 끝내지 못했습니다. 다시 제출하면 비용이 다시 들 수 있습니다")는 **새 고객 계약 → 별도 PM 승인 후보**. 그 전에는 현행 SYSTEM_FAILURE("고객센터 문의")·PARTIAL_JUDGMENT 로 보인다.
 
 ### 감시

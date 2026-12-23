@@ -176,7 +176,7 @@ S3 Gateway 엔드포인트는 두지 않는다: 같은 리전 S3 전송은 원�
 기본 VPC 라우팅 테이블(기존 리소스)을 바꿔야 한다. NAT 를 도입할 때 함께 다시 본다.
 
 ### 7. 검증
-1. `aws ecs describe-tasks` → `containers[0].exitCode` 0(ok·partial), 75 면 Gemini 일시 장애(retry_later), 1 이면 실패.
+1. `aws ecs describe-tasks` → `containers[0].exitCode` 0(ok·partial), 75 면 과금 없는 일시 장애·중지(retry_later), 1 이면 실패.
 2. `aws s3 ls s3://lavcca-dev-datalake/ai-output/test-001/ --recursive` → `report.pdf`, `report.md`, `_internal/report.json`, `_internal/job_result.json`.
 3. `job_result.json` 의 `status`, 단계별 소요·메모리(`steps`), `llm_cost`.
 4. CloudWatch Logs `/lavcca/dev/worker` 에 키 형태 문자열(`AIza`, 새 Gemini Auth Key `AQ.` 등)이 없는지 검색.
@@ -267,7 +267,7 @@ Gemini 가 429·5xx·네트워크 오류를 내면 아래 순서로 넘어간다
 2. `GEN_MODEL_FALLBACK`(기본 `models/gemini-3.6-flash`)으로 같은 횟수. 쓰였는지는 `job_result.json` 의 `llm_cost.by_model`.
 3. 전사만: `TRANSCRIBE_FALLBACK=aws` 이면 오디오를 `AWS_TRANSCRIBE_S3` 에 올려 AWS Transcribe(ko-KR)로 받아쓰고 지운다.
    어떤 엔진이 받아썼는지는 전사 결과 `video_info.asr_engine`(gemini | aws_transcribe | whisper).
-4. 그래도 실패하면 `retry_later`(종료 코드 75). 컨테이너는 로컬 Whisper 를 쓰지 않는다(`WHISPER_FALLBACK=0`).
+4. 그래도 실패하면 `failed`(과금 여부 모름), 보내기 전 실패가 확실할 때만 `retry_later`(종료 코드 75). 컨테이너는 로컬 Whisper 를 쓰지 않는다(`WHISPER_FALLBACK=0`).
 
 Transcribe 는 쓸 때만 과금(분 단위). 고객 음성이라 임시 오디오는 고객 업로드 버킷에 둔다
 (`s3://lavcca-dev-customer-uploads/transcribe-tmp/`). 워커 태스크 역할에 그 경로의 S3 권한과
@@ -295,7 +295,7 @@ Fargate 는 이미지를 캐시하지 않아 작업마다 약 5GB 를 ECR 에서
 
 ## 아직 안 한 것 (코드)
 
-- `retry_later` 재투입: 워커는 Gemini 429·5xx 일시 장애(전사 실패, NATAM 평가 실패, Tier2 판정 보류)면
+- `retry_later` 재투입: 워커는 과금 없음이 확실한 일시 장애(Proxy 사전 거절, 연결 전 실패)와 태스크 중지면
   `jobs.status=retry_later`·종료 코드 75 로 끝낸다(`job_result.json` 에 `retry_after_sec`·`quality`).
   그 작업을 언제·몇 번까지 큐에 다시 넣을지는 아직 없다(T5).
 - W0 영상 해시 캐시(`video_sha256` 컬럼만 준비).
