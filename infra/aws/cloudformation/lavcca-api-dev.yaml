@@ -102,7 +102,7 @@ Parameters:
     AllowedValues: ["true", "false"]
     Description: >-
       Opens the customer route POST /jobs/{id}/cancel. Default false = route does not exist (today's behaviour).
-      Set true only after PM approval of customer cancel (S-12); needs migration 0016 (canceled status), already applied in dev.
+      Set true only after PM approval of customer cancel (S-12); needs migration 0016 (canceled status) applied in the target DB - check the DB before turning this on.
 
 Conditions:
   CustomerCancelOn: !Equals [!Ref CustomerCancelEnabled, "true"]
