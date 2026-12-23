@@ -51,7 +51,7 @@ def test_public_proxy_alarms_off_by_default_and_match_sandbox():
     off, on = rendered(T, {"PublicProxyOn": False}), rendered(T, {"PublicProxyOn": True})
     old = main_text("lavcca-ops-alarms-dev.yaml")
     if old is not None:
-        assert off == rendered(old, {})
+        assert off == rendered(old, {"PublicProxyOn": False})   # 병합 뒤에는 main 에도 이 조건이 있다
     assert yaml.load(T, Loader=_Cfn)["Parameters"]["PublicLlmProxy"]["Default"] == "false"
     new = {k: on[k]["Properties"] for k in set(on) - set(off)}
     assert set(new) == {"BudgetDeniedPublicProxy", "LlmUpstreamErrorPublicProxy", "LlmSignerUpstreamPublic", "PublicProxyErrorsAlarm"}
