@@ -363,6 +363,28 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 |---|---|---|---|
 | `lavcca-llm-proxy-upstream-error` | `LlmUpstreamError` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용 Proxy) · `"UPSTREAM_ERROR"` — 사건당 로그 1줄(`code=UPSTREAM_ERROR`) | 5분 합 > 0 |
 | `lavcca-llm-signer-upstream` | `LlmSignerUpstream` | `/lavcca/dev/sandbox-worker` 의 signer 스트림 · `"signer upstream SIGNER_UPSTREAM"` — LLM 경로만(상태 기록 실패는 `signer upstream db`, 안 셈) | 5분 합 > 0 |
+| `lavcca-llm-proxy-db-unavailable` | `DbUnavailable` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용) · `{ $.proxy.err = "db *" }` — DB 연결 실패·끊김·시간 초과 | 5분 합 > 0 |
+
+#### DB 연결 실패 알람 운영 절차 (`lavcca-llm-proxy-db-unavailable`, PM 56차 D56-06 — 코드만, 적용은 별도 승인)
+
+Proxy 는 DB 장애를 503 으로 정상 응답하므로 Lambda `Errors` 에는 보이지 않는다. 이 알람만 알려 준다.
+
+1. 새 작업 제출을 멈춘다. 진행 중인 작업은 강제로 끝내지 않는다.
+2. Proxy 로그에서 `proxy.err` 의 앞부분만 본다(값·주소·비밀값은 찍히지 않는다).
+
+| `err` | 뜻 | 할 일 |
+|---|---|---|
+| `db 53300` | 연결 자리 부족(역할 상한 8) | Proxy 동시성이 8 이하인지, 배포 직후라 옛 연결이 남았는지 확인. 상한·동시성 변경은 PM 승인 |
+| `db 57014` | 문장 제한 15초 초과(잠금 대기) | 오래 열린 트랜잭션 확인 |
+| `db 28…` | 인증 실패 | 비밀번호 교체 여부 확인(`SANDBOX_PROXY_DB_TLS_RUNBOOK.md` 4·5절) |
+| `db InterfaceError`·`db …Error` | 끊김·네트워크·TLS | DB 공급자 상태, CA 인증서 확인 |
+
+3. `record: "FAILED"` 와 같이 찍혔으면 모델은 이미 응답했다. 그 호출은 최대액이 pending 으로 남으므로 **다시 보내지 않고** 정산에서 확인한다.
+4. 5분 동안 새 기록이 없고 시험 작업 1건(비용이 들면 승인 뒤)이 통과하면 제출을 다시 연다.
+
+세지 않는 것: 인자·권한 거절(`DB_REJECTED`), 예산 거부, 시크릿·ECS 조회 실패, 409 중복. 공용 Proxy 는 아직 세지 않는다(켤 때 같은 필터를 추가).
+적용 전에 AWS `test-metric-filter` 로 위 문구가 맞는지 한 번 확인한다(자원을 바꾸지 않음). 되돌리기: 필터와 알람 두 자원만 지운다.
+비용(목록가): 알람 $0.10 + 지표 $0.30 = 월 최대 $0.40.
 
 중복 집계: 지표를 나눠 섞이지 않게 함. 한 호출이 두 지표에 다 찍히는 경우는 Proxy 가 Lambda 제한 20초 전에 504 로 답하므로 Lambda 자체가 멈출 때뿐(관측 0).
 비용: 알람 13·지표 6. 증분 = 알람 2 × $0.10 + 지표 2 × (무료 범위 10개 안이면 $0, 넘으면 $0.30) = **월 $0.20~$0.80**. 로그 지표 필터 자체는 무료.
