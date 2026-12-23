@@ -802,7 +802,7 @@ def test_casedb_search_never_guesses(tmp_path, monkeypatch, idx, search, status)
         return rep, p
     _fake_engine(monkeypatch, analyze)
     res = _run(tmp_path, monkeypatch)[1]
-    assert (res["casedb"], res["status"]) == ({"search": search}, status) and "similar_cases_index" in res
+    assert (res["casedb"]["search"], res["status"]) == (search, status) and "similar_cases_index" in res
 
 
 @pytest.mark.parametrize("key,event", [("llm_budget_exceeded", OPT), ("llm_result_unknown", UNK_OPT)])
@@ -841,9 +841,10 @@ def test_casedb_search_keeps_codes_only_and_records_what_it_rejected():
     assert out["rejected"] == [{"list": "llm_budget_exceeded", "stage": "other", "purpose": "risk"}, {"list": "llm_budget_exceeded"}]
 
 
+@pytest.mark.parametrize("finalize", [lambda *a, **k: 1 / 0, lambda *a, **k: (None, None)], ids=["예외", "MD·PDF 없음"])
 @pytest.mark.parametrize("idx", [{"status": "matched", "llm_budget_exceeded": [{**OPT, "purpose": "risk"}]}, "깨진 값"])
-def test_rejected_evidence_survives_report_exception(tmp_path, monkeypatch, idx):
-    """PM 5항(T8): 리포트 생성이 예외로 끝나도 원본은 _internal/report.json 에, 필수 실패로 읽은 사실은 job_result.json 에 남는다."""
+def test_rejected_evidence_survives_report_failure(tmp_path, monkeypatch, idx, finalize):
+    """PM 5항(T8): 리포트 생성이 실패해도 원본은 _internal/report.json 에, 필수 실패로 읽은 사실은 job_result.json 에 남는다."""
     import json
     def analyze(out):
         rep, p = _report(out)
@@ -851,8 +852,41 @@ def test_rejected_evidence_survives_report_exception(tmp_path, monkeypatch, idx)
         Path(p).write_text(json.dumps(rep), encoding="utf-8")
         return rep, p
     _fake_engine(monkeypatch, analyze)
-    monkeypatch.setattr(sys.modules["mvp_ver_1_9_3"], "finalize_reports", lambda *a, **k: 1 / 0)
-    code, res = _run(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys.modules["mvp_ver_1_9_3"], "finalize_reports", finalize)
+    sent = {}   # 실제로 업로드에 넘어가는 값(job_result.json 의 outputs 가 아니라)
+    monkeypatch.setattr(worker, "upload_outputs", lambda d, uri, outputs, **k: sent.update({n: f for f, n in worker.upload_layout(d, outputs)}) or 1)
+    code, res = _run(tmp_path, monkeypatch, "--output-s3", "s3://b/reports/j1/")
     assert (code, res["status"], res["quality"]["llm_budget_exceeded"]) == (1, "failed", ["other"])
-    raw = {k: p for p, k in worker.upload_layout((tmp_path / "out").resolve(), res["outputs"])}["_internal/report.json"]
-    assert json.loads(raw.read_text(encoding="utf-8"))["meta"]["similar_index"] == idx
+    assert json.loads(sent["_internal/report.json"].read_text(encoding="utf-8"))["meta"]["similar_index"] == idx
+
+
+@pytest.mark.parametrize("key,prefix", [("llm_result_unknown", "LLM_RESULT_UNKNOWN: "), ("llm_budget_exceeded", "LLM_BUDGET_EXCEEDED: ")])
+@pytest.mark.parametrize("natam,axes,want", [("failed", ["A", "B", "C"], ("failed", 1)), ("partial", ["B"], ("partial", 0))])
+def test_required_gap_without_any_judgment_is_failed(tmp_path, monkeypatch, key, prefix, natam, axes, want):
+    """전 항목 미판정(failed)과 일부 판정(partial)을 가른다. 어느 쪽도 자동 재투입(75)이 아니다."""
+    def analyze(out):
+        rep, p = _report(out, natam=natam, natam_transient=True)
+        rep["meta"].update({"natam_failed_axes": axes, key: [{"stage": "risk", "reason": "UPSTREAM_ERROR", "scope": "job_cap", "model": "m"}]})
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (res["status"], code) == want and res["error"].startswith(prefix)
+    # 한도 면제 문구는 새로 failed 가 된 작업에만(customer_result.SYSTEM_FAULT_PREFIXES 와 같은 글자)
+    assert res["error"].startswith(prefix + "전 항목 미판정(단계 risk") == (natam == "failed")
+
+
+@pytest.mark.parametrize("key", ["llm_result_unknown", "llm_budget_exceeded"])
+def test_permanent_failure_does_not_get_the_exempt_wording(tmp_path, monkeypatch, key):
+    """일시 장애가 아닌 전부 실패는 전에도 failed·차감이었다 — 면제 대상을 넓히지 않는다."""
+    def analyze(out):
+        rep, p = _report(out, natam="failed", natam_transient=False)
+        rep["meta"][key] = [{"stage": "risk", "reason": "UPSTREAM_ERROR", "scope": "job_cap", "model": "m"}]
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    res = _run(tmp_path, monkeypatch)[1]
+    assert res["status"] == "failed" and res["error"].startswith("LLM_") and "일부 미판정(단계" in res["error"]
+
+
+def test_all_judgments_failed_transiently_still_retries(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _report(out, natam="failed", natam_transient=True))
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 불명확·예산이 없으면 기존 정책 그대로
