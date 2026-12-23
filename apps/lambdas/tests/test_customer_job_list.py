@@ -1,5 +1,5 @@
 """
-S-8(PM 2026-12-21) 고객 작업 목록 GET /jobs: 본인 작업만·키셋 커서·S3 를 읽지 않음·끝난 작업은 중립 표시.
+S-8(PM 2026-12-21) 고객 작업 목록 GET /jobs: 본인 작업만·키셋 커서·끝난 작업은 중립 표시. S3 는 partial 행의 미판정 확인에만 읽는다(PM 55차).
 """
 import json
 import sys
@@ -9,7 +9,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import copy   # noqa: E402
+
 import api   # noqa: E402
+from test_customer_api import FIX, _lost, _lost_copyright_ok   # noqa: E402
 from test_lambdas import FakeSupa, _ev, env   # noqa: E402,F401
 from test_fault_injection import _match   # noqa: E402
 
@@ -61,7 +64,7 @@ def test_lists_only_own_jobs_newest_first_without_s3(env):
     assert all(set(j) == ITEM_KEYS for j in body["jobs"]) and body["jobs"][0]["size_bytes"] == 1002
     sent = sb.selects[-1]
     assert sent["user_id"] == "eq.u-1" and sent["limit"] == "21"   # 소유자 필터는 서버가 붙인다, 기본 20(+1 = 다음 쪽 확인)
-    assert not {"error", "user_id", "input_key", "report_prefix", "llm_cost_usd"} & set(sent["select"].split(","))
+    assert not {"error", "user_id", "input_key", "llm_cost_usd"} & set(sent["select"].split(","))
 
 
 def test_query_cannot_widen_owner(env):
@@ -115,3 +118,63 @@ def test_limit_max_and_auth(env):
     assert code == 200 and len(body["jobs"]) == 50 and body["next_cursor"]
     r = api.handler(dict(_ev("GET", "/jobs"), headers={}))
     assert r["statusCode"] == 401
+
+
+# ── PM 55차: 과거 partial 중 필수 분석 전부 미판정 작업은 목록에서도 실패 ─────────────────────────
+class CountS3:
+    def __init__(self, objects):
+        self.objects, self.reads = objects, []
+
+    def get_object(self, Bucket, Key):
+        self.reads.append(Key)
+        return {"Body": __import__("io").BytesIO(self.objects[Key])}
+
+
+def _stored(jid, case, mutate=None):
+    c = copy.deepcopy(FIX[case])
+    if mutate:
+        mutate(c["report"], c["job_result"])
+        c["job_result"]["job_id"] = jid
+    return {f"ai-output/{jid}/_internal/{n}.json": json.dumps(c[n]).encode() for n in ("report", "job_result")}
+
+
+def _row(jid, status, at):
+    return {"id": jid, "user_id": "u-1", "status": status, "include_copyright": True, "report_prefix": None,
+            "created_at": f"2026-12-20T01:00:0{at}+00:00"}
+
+
+def test_past_partial_without_required_judgment_is_failed_in_the_list_too(env):
+    sb = _world(0, a=_row("a", "partial", 1), b=_row("b", "partial", 2), c=_row("c", "partial", 3), d=_row("d", "partial", 4),
+                e=_row("e", "ok", 5))
+    s3 = CountS3({**_stored("a", "ok_copyright_care", _lost), **_stored("b", "ok_copyright_care", _lost_copyright_ok),
+                  **_stored("c", "partial_b_failed")})   # d 는 원본이 없다 → 단정하지 않는다
+    api._clients["s3"] = s3
+    code, body = _get()
+    assert code == 200 and {j["job_id"]: j["display_status"] for j in body["jobs"]} == {
+        "a": "failed", "b": "failed", "c": "finished", "d": "finished", "e": "finished"}
+    assert all(set(j) == ITEM_KEYS for j in body["jobs"]) and not [k for k in s3.reads if "/e/" in k]   # ok 행은 읽지 않는다
+    assert all(sb.jobs[k]["status"] == "partial" for k in "abcd")   # 저장된 상태는 그대로
+
+
+def test_a_stuck_read_does_not_hold_the_list(env, monkeypatch):
+    """QA(PM 55차): 원본 읽기 하나가 멈춰도 목록은 상한 안에 답하고, 확인 못 한 행은 전처럼 분석 종료다."""
+    import threading
+    import time
+    gate = threading.Event()
+
+    class Stuck(CountS3):
+        def get_object(self, Bucket, Key):
+            if "/b/" in Key:
+                gate.wait(30)
+            return super().get_object(Bucket, Key)
+
+    _world(0, a=_row("a", "partial", 1), b=_row("b", "partial", 2))
+    api._clients["s3"] = Stuck({**_stored("a", "ok_copyright_care", _lost), **_stored("b", "ok_copyright_care", _lost)})
+    monkeypatch.setattr(api, "LIST_CHECK_SEC", 0.5)
+    t = time.monotonic()
+    try:
+        code, body = _get()
+    finally:
+        took = time.monotonic() - t
+        gate.set()
+    assert code == 200 and took < 5 and {j["job_id"]: j["display_status"] for j in body["jobs"]} == {"a": "failed", "b": "finished"}
