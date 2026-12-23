@@ -61,7 +61,7 @@ def test_worker_default_off_equals_main():
     if old is None:
         import pytest
         pytest.skip("origin/main 없음")
-    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False}   # 병합 뒤에는 main 에도 두 조건이 있다
+    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False, "VisionProxyOn": False}   # 병합 뒤에는 main 에도 두 조건이 있다
     assert rendered(_now("lavcca-worker-dev.yaml"), off) == rendered(old, off)
 
 
@@ -79,7 +79,8 @@ def test_api_default_off_equals_main():
 
 
 def test_worker_on_has_no_real_llm_or_service_keys():
-    r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True, "HasPrices": False})
+    r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True, "HasPrices": False,
+                                                   "VisionProxyOn": False})
     signer, worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"]
     assert signer["Name"] == "signer" and signer["EntryPoint"] == ["python", "sandbox_signer.py"] and "Secrets" not in signer
     assert worker["DependsOn"] == [{"ContainerName": "signer", "Condition": "HEALTHY"}]
@@ -99,6 +100,18 @@ def test_worker_on_has_no_real_llm_or_service_keys():
     assert all(p["Principal"] == {"Fn::GetAtt": "WorkerTaskRole.Arn"} for p in perms)
     task_sids = [s["Sid"] for s in r["WorkerTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]]
     assert {"CallPublicProxyUrl", "CallPublicProxyOnlyViaUrl"} <= set(task_sids)
+
+
+def test_vision_proxy_on_leaves_no_google_key_in_task():
+    r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True, "HasPrices": False,
+                                                   "VisionProxyOn": True})
+    worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"][1]
+    env = {e["Name"]: e["Value"] for e in worker["Environment"]}
+    assert {s["Name"] for s in worker["Secrets"]} == {"YOUTUBE_API_KEY"}
+    assert env["GOOGLE_API_KEY"] == "public-proxy-dummy" and env["VISION_API_URL"] == "http://127.0.0.1:8787/v1/images:annotate"
+    t = yaml.load(_now("lavcca-worker-dev.yaml"), Loader=_Cfn)
+    assert t["Parameters"]["PublicVisionProxy"]["Default"] == "false"
+    assert t["Rules"]["VisionNeedsProxy"]["Assertions"][0]["Assert"] == {"Fn::Equals": [{"Ref": "PublicLlmProxy"}, "true"]}
 
 
 def test_worker_on_requires_inputs_by_rule():

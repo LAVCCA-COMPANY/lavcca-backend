@@ -680,6 +680,15 @@ def require_env(names) -> None:
         raise RuntimeError("필수 환경변수 비어 있음: " + ", ".join(missing))
 
 
+def check_vision_route(engine: Path) -> None:
+    """Vision 을 공용 Proxy 로 보내는 설정(VISION_API_URL)인데 엔진이 그 값을 읽지 않으면 분석 전에 멈춘다.
+    저작권 검사기는 하위 프로세스라 여기서 주소를 바꿔 넣을 수 없다 — 환경변수만 전달된다."""
+    if os.getenv("VISION_API_URL", "").strip():
+        src = engine / "copyright_detector/utils/google_vision_searcher.py"
+        if 'getenv("VISION_API_URL"' not in src.read_text(encoding="utf-8"):
+            raise RuntimeError("엔진이 VISION_API_URL 을 읽지 않음 — Vision Proxy 를 끄거나 엔진을 바꾼다")
+
+
 def scope_transcribe_prefix(job_id: str) -> str:
     """AWS_TRANSCRIBE_S3(s3://버킷/접두사/)가 있으면 끝에 {job_id}/ 를 붙인다(작업별 임시 오디오 경로)."""
     base = os.getenv("AWS_TRANSCRIBE_S3", "")
@@ -763,6 +772,7 @@ def run_job(args) -> dict:
         # 무거운 import(whisper·torch·faiss·cv2)는 인자 검사 뒤에
         import mvp_ver_1_9_3 as v193
         mvp = v193.mvp
+        check_vision_route(Path(__file__).resolve().parent)   # 이미지의 /app = 엔진 루트 + worker.py
         require_env(REQUIRED_ENV)   # .env 로드(엔진 import) 뒤, 다운로드·분석 전
         result["similar_cases_index"] = "not configured"
         set_casedb_download(result, "not_configured")   # 엔진 import(.env 로드) 뒤, 엔진 생성 전

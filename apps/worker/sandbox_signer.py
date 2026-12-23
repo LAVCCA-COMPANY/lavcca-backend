@@ -3,7 +3,7 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 
 엔진(google-genai base_url)과 워커 상태 기록(SUPABASE_URL)이 http://127.0.0.1:8787 로 보내면, 허용 경로만 골라
 태스크 역할 자격증명으로 SigV4(service=lambda) 서명해 LLM Proxy 함수 URL(AuthType=AWS_IAM)로 넘긴다.
-  · 허용: POST /v1beta/models/<모델>:generateContent·:batchEmbedContents, PATCH /rest/v1/jobs, POST /rest/v1/job_steps. 그 밖은 404(전달 안 함).
+  · 허용: POST /v1beta/models/<모델>:generateContent·:batchEmbedContents, POST /v1/images:annotate(Vision, 공용 Proxy 가 켜야 통과), PATCH /rest/v1/jobs, POST /rest/v1/job_steps. 그 밖은 404(전달 안 함).
   · 받은 키 헤더(x-goog-api-key·apikey·authorization 등)는 버린다 — sandbox 의 키는 더미 값이다.
   · 요청마다 x-lavcca-call-id(uuid4)와 x-lavcca-job-token(dispatcher 가 이 컨테이너 환경변수로만 넣음)을 붙인다.
   · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
@@ -13,11 +13,13 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 환경: LLM_PROXY_URL(함수 URL), LAVCCA_JOB_TOKEN, AWS_REGION, SIGNER_PORT(기본 8787)
 실행: python sandbox_signer.py   (태스크 정의에서 이 컨테이너의 command)
 """
+import contextlib
 import http.server
 import os
 import re
 import signal
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,8 +28,11 @@ import uuid
 MAX_BODY = 6 * 1024 * 1024
 ALLOWED = (("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:generateContent\Z"), False),
            ("POST", re.compile(r"^/v1beta/models/[a-z0-9][a-z0-9.-]{0,63}:batchEmbedContents\Z"), False),   # 유사 사례 질의(Proxy 가 켜야 통과)
+           ("POST", re.compile(r"^/v1/images:annotate\Z"), False),
            ("PATCH", re.compile(r"^/rest/v1/jobs\Z"), True),      # True: 쿼리 유지(PostgREST 필터)
            ("POST", re.compile(r"^/rest/v1/job_steps\Z"), False))
+# Vision 은 한 번에 2개만 넘긴다: 공용 Proxy 동시 실행 6 = LLM 4 + 2. 넘치면 Lambda 가 429 로 막아 그 화면이 미검사가 된다
+VISION_SLOTS = threading.BoundedSemaphore(2)
 PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls",   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
             "x-lavcca-request-id", "x-lavcca-request-attempt")                    # R-4e 1단계: 논리 호출·시도 번호(Proxy 가 형식 검사 뒤 로그만)
 PASS_RESP = ("content-type", "content-range")
@@ -88,12 +93,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._reply(413, {"content-type": "application/json"}, b'{"error":{"code":413,"status":"INVALID_ARGUMENT"}}')
         body = self.rfile.read(n) if n else b""
         c = self.cfg
+        slot = VISION_SLOTS if path_qs.startswith("/v1/") else contextlib.nullcontext()
         try:
-            code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
-                                    creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
+            with slot:
+                code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
+                                        creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"])
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
-            kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1beta/") else "db"
+            kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1") else "db"
             sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\n")
             code, h, data = 502, {"content-type": "application/json"}, UPSTREAM_502
         self._reply(code, h, data)

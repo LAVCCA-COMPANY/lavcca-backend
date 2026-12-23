@@ -1,0 +1,162 @@
+"""공용 Proxy 의 Vision 경로(0024)와 signer·워커 연결. Google·AWS·Supabase 호출 없음(전부 가짜). 횟수·예약의 의미는 run_isolated_0024.sh."""
+import io
+import json
+import sys
+import threading
+import types
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
+
+import llm_proxy  # noqa: E402
+import sandbox_signer  # noqa: E402
+import worker  # noqa: E402
+from test_llm_proxy import CALL, _Resp  # noqa: E402
+from test_public_proxy_lane import JOB, PATT, pev, pw  # noqa: F401,E402
+
+LOGO = [{"type": "LOGO_DETECTION", "maxResults": 5}]
+WEB = [{"type": "WEB_DETECTION", "maxResults": 10}, {"type": "TEXT_DETECTION", "maxResults": 1}]
+IMG = "SU1BR0VCWVRFUw=="
+
+
+def req(features=LOGO, **kw):
+    return {"requests": [{"image": {"content": IMG}, "features": features, **kw}]}
+
+
+@pytest.fixture
+def vw(pw, monkeypatch):  # noqa: F811
+    _, db, _ = pw
+    monkeypatch.setenv("VISION_PROXY", "true")
+    llm_proxy._clients["secret"][1]["vision_api_key"] = "VISION-KEY"
+    w = types.SimpleNamespace(db=db, sent=[], reply=(200, {"responses": [{"logoAnnotations": []}]}), exc=None, order=[])
+    real = db.call
+
+    def call(fn, *a):
+        w.order.append(fn)
+        return real(fn, *a)
+
+    def google(r, timeout=None):
+        w.order.append("google")
+        w.sent.append((r.full_url, {k.lower(): v for k, v in r.header_items()}, json.loads(r.data)))
+        if w.exc:
+            raise w.exc
+        st, b = w.reply
+        raw = b if isinstance(b, bytes) else json.dumps(b).encode()
+        if st >= 400:
+            raise urllib.error.HTTPError(r.full_url, st, "x", {}, io.BytesIO(raw))
+        return _Resp(st, raw)
+    monkeypatch.setattr(db, "call", call)
+    monkeypatch.setattr(llm_proxy, "_open", google)
+    return w
+
+
+def go(body=None, **kw):
+    return llm_proxy.handler(pev(path="/v1/images:annotate", body=req() if body is None else body, **kw))
+
+
+@pytest.mark.parametrize("features,kind", [(LOGO, "logo"), (WEB, "web")])
+def test_gate_before_send_then_record(vw, features, kind):
+    r = go(req(features))
+    assert r["statusCode"] == 200 and json.loads(r["body"]) == {"responses": [{"logoAnnotations": []}]}
+    assert vw.order == ["lavcca_public_vision_gate", "google", "lavcca_public_vision_record"]
+    assert vw.db.calls == [("lavcca_public_vision_gate", (JOB, PATT, CALL, kind)), ("lavcca_public_vision_record", (CALL, "done", 200))]
+    url, h, sent = vw.sent[0]
+    assert url == "https://vision.googleapis.com/v1/images:annotate" and h["x-goog-api-key"] == "VISION-KEY" and sent == req(features)
+
+
+@pytest.mark.parametrize("code,http", [("VISION_BUDGET_EXCEEDED", 403), ("VISION_NOT_RESERVED", 403), ("HALTED", 403), ("DUPLICATE", 409)])
+def test_denied_is_never_sent(vw, monkeypatch, code, http):
+    monkeypatch.setattr(vw.db, "call", lambda fn, *a: {"ok": False, "code": code})
+    assert go()["statusCode"] == http and vw.sent == []
+
+
+def test_ledger_down_before_send_is_never_sent(vw, monkeypatch):
+    monkeypatch.setattr(vw.db, "call", lambda fn, *a: (_ for _ in ()).throw(llm_proxy.Unavailable("db")))
+    assert go()["statusCode"] == 503 and vw.sent == []
+
+
+@pytest.mark.parametrize("reply,exc,http,recorded", [
+    ((503, {}), None, 503, 503), ((403, {}), None, 403, 403), ((418, {}), None, 502, 418),
+    ((200, {"responses": [{"error": {"code": 14}}]}), None, 200, 200),   # 200 이어도 그림별 오류
+    ((200, b"not json"), None, 504, 200), ((200, {"responses": []}), None, 504, 200),
+    (None, TimeoutError("t"), 504, None), (None, urllib.error.URLError("reset"), 504, None)])
+def test_error_or_lost_answer_is_unknown_and_sent_once(vw, reply, exc, http, recorded):
+    vw.reply, vw.exc = reply, exc
+    assert go()["statusCode"] == http and len(vw.sent) == 1
+    assert vw.db.calls[-1] == ("lavcca_public_vision_record", (CALL, "failed", recorded))
+
+
+def test_record_failure_keeps_answer_and_does_not_resend(vw, monkeypatch):
+    real = vw.db.call
+    monkeypatch.setattr(vw.db, "call", lambda fn, *a: real(fn, *a) if fn.endswith("gate") else (_ for _ in ()).throw(llm_proxy.Unavailable("db")))
+    assert go()["statusCode"] == 200 and len(vw.sent) == 1
+
+
+@pytest.mark.parametrize("body", [
+    req([{"type": "FACE_DETECTION"}]), req(LOGO + WEB), req([]), req([{"type": "WEB_DETECTION"}]), req(imageContext={}),
+    {"requests": [req()["requests"][0]] * 2}, {"requests": []}, [], {"requests": [{"image": {"source": {"imageUri": "http://x"}}, "features": LOGO}]},
+    {"requests": [{"image": {"content": ""}, "features": LOGO}]}, req([{"type": "LOGO_DETECTION", "maxResults": "x"}])])
+def test_other_shapes_are_rejected_before_gate(vw, body):
+    assert go(body)["statusCode"] == 400 and vw.order == []
+
+
+def test_default_off_sandbox_and_missing_key(vw, monkeypatch):
+    monkeypatch.setenv("PROXY_LANE", "sandbox")
+    assert go()["statusCode"] == 404
+    monkeypatch.setenv("PROXY_LANE", "public")
+    del llm_proxy._clients["secret"][1]["vision_api_key"]
+    assert go()["statusCode"] == 403
+    monkeypatch.delenv("VISION_PROXY")
+    assert go()["statusCode"] == 404 and vw.order == []
+
+
+def test_log_has_no_image_or_key(vw, capsys):
+    go()
+    out = capsys.readouterr().out
+    assert '"vision": "logo"' in out and IMG not in out and "VISION-KEY" not in out
+
+
+def test_signer_passes_vision_two_at_a_time(monkeypatch):
+    assert sandbox_signer.route("POST", "/v1/images:annotate?key=x") == "/v1/images:annotate"
+    assert sandbox_signer.route("POST", "/v1/files:annotate") is None
+    now, peak, lock, hold = [0], [0], threading.Lock(), threading.Event()
+
+    def fwd(*a, **k):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        hold.wait(0.05)
+        with lock:
+            now[0] -= 1
+        return 200, {}, b"{}"
+    monkeypatch.setattr(sandbox_signer, "forward", fwd)
+    codes = []
+
+    def one():
+        h = sandbox_signer.Handler.__new__(sandbox_signer.Handler)
+        h.path, h.headers, h.rfile = "/v1/images:annotate", {"content-length": "2"}, io.BytesIO(b"{}")
+        h.cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(
+            get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
+        h._reply = lambda code, *_: codes.append(code)
+        h._handle("POST")
+    ts = [threading.Thread(target=one) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert codes == [200] * 8 and peak[0] == 2
+
+
+def test_worker_stops_when_engine_cannot_use_proxy(monkeypatch, tmp_path):
+    f = tmp_path / "copyright_detector/utils/google_vision_searcher.py"
+    f.parent.mkdir(parents=True)
+    f.write_text('VISION_API_URL = "https://vision.googleapis.com/v1/images:annotate"')
+    monkeypatch.delenv("VISION_API_URL", raising=False)
+    worker.check_vision_route(tmp_path)   # 기본(꺼짐)은 검사하지 않는다
+    monkeypatch.setenv("VISION_API_URL", "http://127.0.0.1:8787/v1/images:annotate")
+    with pytest.raises(RuntimeError):
+        worker.check_vision_route(tmp_path)
+    f.write_text('VISION_API_URL = os.getenv("VISION_API_URL", "https://vision.googleapis.com/v1/images:annotate")')
+    worker.check_vision_route(tmp_path)

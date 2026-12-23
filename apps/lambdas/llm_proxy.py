@@ -7,6 +7,7 @@ sandbox 태스크에는 Gemini 키도 service_role 도 없다. signer 사이드�
   PATCH /rest/v1/jobs?id=eq.{job}&status=eq.running&attempt_id=eq.{attempt}   워커 상태 기록(허용 열만, 그 작업·시도만)
   POST  /rest/v1/job_steps                          워커 단계 기록(그 작업만, running 일 때만)
   POST  /v1beta/models/{model}:batchEmbedContents   유사 사례 질의 임베딩(글 1건). EMBED_PRICES_PER_1M 에 있는 모델만(기본 없음 = 전부 거부)
+  POST  /v1/images:annotate                         Vision 로고·역검색(그림 1장). 공용 lane + VISION_PROXY=true 만(기본 꺼짐). 전: lavcca_public_vision_gate / 후: lavcca_public_vision_record (0024)
 
 DB: service_role 이 아니라 전용 최소 권한 역할 lavcca_llm_proxy 로 Postgres(Supabase pooler, TLS)에 직접 붙는다(PM 결정 2026-12-08).
   그 역할은 0012 함수 5개(authorize·gate·record·job_update·add_steps)만 실행할 수 있고 표 권한이 없다.
@@ -64,6 +65,8 @@ TASK_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 CALLER_RE = re.compile(r"^arn:aws:sts::\d{12}:assumed-role/([\w+=,.@-]{1,64})/([\w+=,.@-]{1,64})\Z")
 GENERATE_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):generateContent\Z")
 EMBED_RE = re.compile(r"^/v1beta/models/([a-z0-9][a-z0-9.-]{0,63}):batchEmbedContents\Z")
+VISION_PATH = "/v1/images:annotate"
+VISION_KINDS = {("LOGO_DETECTION",): "logo", ("TEXT_DETECTION", "WEB_DETECTION"): "web"}   # 요청에 든 기능(정렬) → 0024 종류. 이 두 모양만 받는다
 EMBED_MAX_BYTES = 32 * 1024         # 질의 글 상한(모델 입력 한도 8,192토큰 근처). 사례집 빌드는 이 경로를 쓰지 않는다
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
 BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
@@ -184,6 +187,8 @@ SIGS = {   # 0012 함수 시그니처(인자 순서 그대로)
     "lavcca_public_job_update": ("text", "text", "jsonb"),
     "lavcca_public_add_steps": ("text", "text", "jsonb"),
     "lavcca_public_set_video_sec": ("text", "text", "numeric"),   # 0022 (LLM_STAGE_BUDGET=true 일 때만)
+    "lavcca_public_vision_gate": ("text", "text", "text", "text"),   # 0024 (VISION_PROXY=true 일 때만)
+    "lavcca_public_vision_record": ("text", "text", "integer"),
 }
 LANE_FN = {   # lane → (상태 기록, 단계 기록, 실비 기록) DB 함수
     "sandbox": ("lavcca_sandbox_job_update", "lavcca_sandbox_add_steps", "lavcca_llm_record"),
@@ -646,6 +651,55 @@ def embed(ctx: dict, model: str, body: bytes, headers: dict, context=None) -> di
     return _call_and_record(ctx, call_id, model, "batchEmbedContents", req, {"in": price, "out": 0}, tags, key, context)
 
 
+def vision_enabled() -> bool:
+    return proxy_lane() == "public" and os.environ.get("VISION_PROXY", "").strip().lower() == "true"
+
+
+def vision(ctx: dict, body: bytes, headers: dict) -> dict:
+    """Vision 호출 1회(그림 1장, 재시도 없음). 보내기 전에 DB 가 종류별 횟수와 예약을 원자적으로 본다. 아는 필드로 본문을 다시 만든다.
+    허용된 호출은 DB 가 전액으로 세므로, 오류·응답 유실·기록 실패 어느 쪽이든 비용이 빠지지 않는다."""
+    call_id = headers.get("x-lavcca-call-id", "")
+    if not ATTEMPT_ID_RE.match(call_id):
+        return _err(400, "CALL_ID_REQUIRED")
+    try:
+        (r,) = json.loads(body)["requests"]
+        content, feats = r["image"]["content"], r["features"]
+        kind = VISION_KINDS.get(tuple(sorted(f["type"] for f in feats)))
+        ok = kind and isinstance(content, str) and content and set(r) == {"image", "features"} and set(r["image"]) == {"content"}
+        req = {"requests": [{"image": {"content": content}, "features": [{"type": f["type"], "maxResults": min(int(f.get("maxResults", 10)), 50)} for f in feats]}]}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        ok = False
+    if not ok:
+        return _err(400, "VISION_REQUEST")
+    key = _secret().get("vision_api_key")   # 예약 전에 읽는다(generate 와 같은 이유)
+    if not key:
+        return _err(403, "VISION_KEY_MISSING")
+    g = db().call("lavcca_public_vision_gate", ctx["job"], ctx["attempt"], call_id, kind)
+    code = g.get("code") if isinstance(g, dict) else None
+    _log(job=ctx["job"], call=call_id, vision=kind, gate=code, **({"sent": g.get("sent")} if code == "GRANTED" else {}))
+    if code != "GRANTED":
+        return _err(GATE_HTTP.get(code, 403), str(code))
+    http = urllib.request.Request(_env("VISION_BASE", "https://vision.googleapis.com") + VISION_PATH, data=json.dumps(req).encode(), method="POST",
+                                  headers={"content-type": "application/json", "x-goog-api-key": key})
+    st, done = None, False
+    try:
+        with _open(http, timeout=12) as r:   # 엔진은 15초를 기다린다
+            st, raw = r.status, r.read()
+        first = json.loads(raw)["responses"][0]
+        done = st == 200 and isinstance(first, dict) and not first.get("error")
+        out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
+    except urllib.error.HTTPError as e:
+        st, out = e.code, _err(e.code if e.code in REASONS else 502, "VISION_HTTP_ERROR")
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        out = _err(504, "UPSTREAM_ERROR")
+        _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__, billing="unknown")
+    try:
+        db().call("lavcca_public_vision_record", call_id, "done" if done else "failed", st)
+    except (Unavailable, DbRejected) as e:   # pending 으로 남아 과금 모름(전액)으로 정산된다
+        _log(job=ctx["job"], call=call_id, record="FAILED", err=str(e)[:80])
+    return out
+
+
 def _usage(um) -> dict | None:
     """과금 토큰(공식 UsageMetadata 계약: total = prompt + toolUsePrompt + thoughts + candidates, cached ⊂ prompt).
     입력 = prompt + toolUsePrompt(cached 도 입력 단가로 — 보수적), 출력 = candidates + thoughts(thinking 은 출력 단가, 한 번만).
@@ -748,7 +802,8 @@ def handler(event, context=None):
         return _err(413, "BODY_TOO_LARGE")
     m = GENERATE_RE.match(path) if method == "POST" else None
     e = EMBED_RE.match(path) if method == "POST" and path.endswith(":batchEmbedContents") and embed_prices() else None   # 모델이 없으면 없는 경로(404)
-    route = ("generate" if m else "embed" if e else "jobs" if (method, path) == ("PATCH", "/rest/v1/jobs")
+    v = (method, path) == ("POST", VISION_PATH) and vision_enabled()   # 꺼져 있으면 없는 경로(404)
+    route = ("generate" if m else "embed" if e else "vision" if v else "jobs" if (method, path) == ("PATCH", "/rest/v1/jobs")
              else "steps" if (method, path) == ("POST", "/rest/v1/job_steps") else None)
     if not route:
         return _err(404, "ROUTE")
@@ -762,6 +817,8 @@ def handler(event, context=None):
                 _log(route=route, code="LLM_DISABLED")
                 return _err(403, "LLM_DISABLED")
             return generate(ctx, m.group(1), body, headers, context) if m else embed(ctx, e.group(1), body, headers, context)
+        if route == "vision":
+            return vision(ctx, body, headers)
         return update_job(ctx, query, body) if route == "jobs" else add_steps(ctx, body)
     except DbRejected as e:
         _log(route=route, code="DB_REJECTED", sqlstate=str(e))
