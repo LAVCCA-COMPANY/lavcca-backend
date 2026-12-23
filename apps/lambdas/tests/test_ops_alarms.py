@@ -102,7 +102,7 @@ def test_public_proxy_alarms_off_by_default_and_match_sandbox():
 
 
 def _terms_hit(resource: str, line: str) -> bool:
-    """'"넣을 말" -"뺄 말"' 문법만 흉내 낸다(따옴표 안의 \\" 포함). CloudWatch 실물로는 배포 때 test-metric-filter 로 확인한다."""
+    """'"넣을 말" -"뺄 말"' 문법만 흉내 낸다(따옴표 안의 \\" 포함). CloudWatch 실물은 2026-12-24 test-metric-filter 로 확인했다."""
     pattern = re.search(rf"  {resource}:.*?FilterPattern: '(.+?)'\n", T, re.S)[1]
     terms = [(neg, s.replace('\\"', '"')) for neg, s in re.findall(r'(-?)"((?:[^"\\]|\\.)*)"', pattern)]
     return all((s in line) != bool(neg) for neg, s in terms)
