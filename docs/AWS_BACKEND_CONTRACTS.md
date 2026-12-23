@@ -18,6 +18,14 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `GET /jobs/{id}` | 200 | 고객 계약 r3.4 §2-1 작업 객체(`job_id status display_status input_name source_id include_copyright created_at submitted_at started_at finished_at risk_model error`). `error` 는 §5 주 오류 객체(원문 아님), `source_id` 항상 null. 계약 밖 상태(canceled)는 500. `risk_model` 은 **항상 null**(ai#49: 엔진·라벨 버전은 고객에게 내보내지 않는다 — 웹 검증 때문에 키만 남긴다. 운영 기록은 `_internal/report.json`) |
 | `GET /jobs/{id}/result` | 200 | `lavcca.result/v2`(r3.4 §3 의 판정 규칙 + ai#49 비노출: `engine`·`genre.code`·`hits[].label_code`·`hits[].hit_score` 없음, 항목 코드 대신 `item_id`(`item-01`~`item-15`, 번호 고정, `item-11` = 저작권 항목), `hit_id` = `hit-1`…, `hits[].evidence.reason` 은 항상 고정 안내("위험 판단은 표시된 구간과 편집 제안을 참고해 주세요.") — 모델이 쓴 판정 근거는 내보내지 않는다(PM 54차). `evidence.quote` 는 엔진이 전사문과 대조한 고객 영상의 말 인용만 내보내고, 화면 히트의 장면 묘사, 제목·설명 히트의 인용, 엔진이 전사문에서 찾지 못한 인용은 같은 고정 안내(위치 표시 `location` 은 그대로). `apps/lambdas/customer_result.py` 가 요청 시점 변환). v1 만 읽는 웹은 schema 불일치로 결과를 거부한다 — **웹(v1·v2 수용판)을 먼저 배포**. ok·partial·failed·retry_later 에서(retry_later 고객 작업은 자동 재투입이 없어 최종 실패로 보인다 — 상태 조회도 `status=failed`, r3.5 후보 M2). uploading·queued·running 은 409 `RESULT_NOT_READY`, 계약 밖 상태(canceled)는 500(상태 조회와 같음), D6 미만 409 `LEGACY_RESULT`, 계약 규칙 없는 엔진 출력(R1 budget_exceeded·R4 transcript_gaps 등)은 500 `INTERNAL` |
 
+**필수 분석이 전부 미판정인 작업과 저작권 결과(PM 54차 §3·56차 §4).** 전체 분석 실패와 저작권 검사의 성패는 별개다.
+
+- 필수 위험 분석(A·B 축)이 전부 미판정이면 저작권 검사가 성공했더라도 작업은 **전체 분석 실패**로 답한다: `GET /jobs/{id}`·`/result` 는 `status: "failed"`, `GET /jobs` 는 `display_status: "failed"`, `/files` 는 409. 저작권 결과만 따로 제공하거나 내려받게 하지 않는다.
+- 실패 결과(`status: "failed"`)의 `copyright.status` 는 **이 응답에 저작권 결과를 제공하지 않는다는 뜻이며 검사 실패를 단정하지 않는다.** 요청한 작업이면 `"failed"`, 요청하지 않았으면 `"not_requested"` 이고 `level`·`suggestion` 은 항상 null. 이 값으로 "저작권 검사 실패"를 안내하지 않는다(실패 화면은 `error` 만 쓴다).
+- 실제 저작권 검사 결과와 원본 리포트는 `_internal/` 에 그대로 남는다(DB 상태·S3·정산 변경 없음). 운영 확인은 내부 원본으로 한다.
+- 과거 작업은 DB 상태가 `partial` 인 채로 조회 때만 실패로 읽는다. 목록은 `partial` 행의 원본을 읽어 판단하며 확인 전체 시간 상한은 3초다 — 저장소가 느려 확인하지 못한 행은 `finished` 로 보일 수 있다(상세는 항상 `failed`). S-8 "목록은 S3 를 읽지 않는다"의 임시 예외(PM 56차 §3).
+- 장기 개선(미확정, PM 결정 전): `copyright.status` 에 "제공하지 않음"을 뜻하는 새 값을 두는 안. 조건 — 실패 결과에만 싣고, 프론트가 그 값을 먼저 받아들인 뒤 API 가 낸다(지금 프론트는 `ok`·`failed`·`not_requested` 밖의 값을 계약 위반으로 본다).
+
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
 | HTTP | code | 언제 | 재시도 |
