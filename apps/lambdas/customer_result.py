@@ -478,6 +478,13 @@ def _visual(scoring, version) -> tuple:
             items.add(u["item"])
         else:
             unscoped = True
+    # v2.4.4 이후: 화면 호출에 소리를 붙이지 못하면(추출 실패·빈 소리·용량 초과) 소리 라벨이 판정에서 빠지는데 엔진은 어느 항목인지
+    # 적지 않는다 → 영향 범위 모름(SAFE 를 내지 않는다). shortcut: 전 항목에서 SAFE 가 빠진다, 엔진이 항목별로 적어 주면 그 항목만으로 좁힌다
+    skipped = visual.get("audio_skipped") if isinstance(visual, dict) else None
+    if skipped is not None and not isinstance(skipped, str):
+        raise ConversionError("visual.audio_skipped 형식")
+    if skipped:
+        unscoped = True
     return status, items, unscoped
 
 

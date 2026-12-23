@@ -97,3 +97,25 @@ def test_versions_not_on_the_list_are_still_refused(version):
 def test_unchecked_screen_is_still_not_safe_under_the_new_version(name):
     out = _build(name)
     assert any(i["check_reason"] == "visual_incomplete" for i in out["items"]) or out["coverage"]["status"] != "full"
+
+
+def _skipped(value):
+    c = copy.deepcopy(CASES["c03_visual_ok_no_hit"])
+    c["report"]["risk_scoring"]["version"] = NEW
+    c["report"]["risk_scoring"]["visual"]["audio_skipped"] = value
+    job = dict(JOB, status=c["job"]["status"], include_copyright=c["job_result"]["copyright_requested"], error=c["job"]["error"])
+    return cr.build(job, c["report"], c["job_result"])
+
+
+@pytest.mark.parametrize("why", ["too_large", "empty", "extract_failed: CalledProcessError"])
+def test_sound_that_was_not_heard_is_not_reported_as_checked(why):
+    """소리를 붙이지 못한 결과는 완전 분석·SAFE 로 보이지 않는다. 확인된 위험 등급은 그대로."""
+    base, out = _build("c03_visual_ok_no_hit"), _skipped(why)
+    assert any(i["level"] == "SAFE" for i in base["items"]) and not any(i["level"] == "SAFE" for i in out["items"])
+    assert out["status"] == "partial" and why not in json.dumps(out, ensure_ascii=False)
+    assert [h["hit_level"] for h in out["hits"]] == [h["hit_level"] for h in base["hits"]]
+
+
+def test_malformed_skip_record_is_refused():
+    with pytest.raises(cr.ConversionError):
+        _skipped(3)
