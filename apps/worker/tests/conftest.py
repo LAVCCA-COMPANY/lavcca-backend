@@ -13,3 +13,9 @@ import worker  # noqa: E402
 @pytest.fixture(autouse=True)
 def _short_video(monkeypatch):
     monkeypatch.setattr(worker, "probe_duration", lambda path, run=None: 60.0)
+
+
+@pytest.fixture(autouse=True)
+def _worker_home(tmp_path, monkeypatch):
+    """run_job 은 쓰지 않는 casedb/ 를 옆으로 옮긴다 — 시험이 개발자의 실제 apps/worker/casedb 를 건드리지 않게 임시 폴더로."""
+    monkeypatch.setattr(worker, "__file__", str(tmp_path / "worker_home" / "worker.py"))

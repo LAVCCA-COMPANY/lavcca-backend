@@ -196,7 +196,7 @@ def casedb_failure(outcome) -> str:
 
 
 def set_aside_casedb(dest: Path) -> None:
-    """받지 못했으면 남아 있던 사례집을 엔진이 읽는 자리에서 치운다(옛 엔진은 환경변수를 모른다). 지우지 않고 옆 폴더로 옮긴다.
+    """이번 작업에서 받은 것이 아니면 남아 있던 사례집을 엔진이 읽는 자리에서 치운다(옛 엔진은 환경변수를 모른다). 지우지 않고 옆 폴더로 옮긴다.
     못 옮기면 예외 → 분석(과금) 전에 failed: 옛 사례집으로 분석하는 것보다 낫다."""
     if dest.exists():
         os.replace(dest, Path(tempfile.mkdtemp(prefix=".casedb_unused_", dir=dest.parent)) / dest.name)
@@ -695,9 +695,9 @@ def run_job(args) -> dict:
         require_env(REQUIRED_ENV)   # .env 로드(엔진 import) 뒤, 다운로드·분석 전
         result["similar_cases_index"] = "not configured"
         set_casedb_download(result, "not_configured")   # 엔진 import(.env 로드) 뒤, 엔진 생성 전
+        # 이미지의 /app = 엔진 루트 + worker.py → 엔진(similar_case_engine.DATA_DIR)이 읽는 casedb/ 와 같은 곳
+        dest = Path(__file__).resolve().parent / "casedb"
         if os.getenv("CASEDB_S3_URI", "").strip():
-            # 이미지의 /app = 엔진 루트 + worker.py → 엔진(similar_case_engine.DATA_DIR)이 읽는 casedb/ 와 같은 곳
-            dest = Path(__file__).resolve().parent / "casedb"
             set_casedb_download(result, "failed", "DOWNLOAD_FAILED")   # 끝까지 받아야 ok — 도중에 중지돼도 '사용 안 함'으로 남지 않는다
             try:
                 outcome = result["similar_cases_index"] = steps.run("casedb", install_casedb, os.environ["CASEDB_S3_URI"].strip(), dest)
@@ -707,8 +707,9 @@ def run_job(args) -> dict:
                 set_casedb_download(result, "ok")
             else:
                 set_casedb_download(result, "failed", casedb_failure(outcome))
-                set_aside_casedb(dest)
             print(f"📚 유사 사례 인덱스: {result['similar_cases_index']}")
+        if result["casedb"]["download"]["status"] != "ok":   # 받지 못했거나 쓰지 않기로 한 작업
+            set_aside_casedb(dest)
 
         if v193.run_logging is not None:
             log_path = v193.run_logging.setup(log_dir=str(out / "logs"), prefix="worker")

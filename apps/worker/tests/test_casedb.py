@@ -211,7 +211,9 @@ def test_ok_and_not_configured_are_explicit(tmp_path, monkeypatch, app):
     monkeypatch.setenv("CASEDB_S3_URI", " ")
     res = _run(tmp_path, monkeypatch)[1]
     assert (res["status"], res["casedb"]["download"], res["casedb"]["search"]["status"]) == ("ok", {"status": "not_configured", "reason": None}, "not_used")
-    assert seen == [("ok", None, True), ("not_configured", None, True)]          # 이전 값이 남지 않는다. 설정 안 한 폴더는 건드리지 않는다
+    assert seen == [("ok", None, True), ("not_configured", None, False)]         # 이전 값이 남지 않는다. 쓰지 않기로 했으면 남은 파일도 못 읽는다
+    kept = {p.name: p.read_bytes() for p in app.glob(".casedb_unused_*/casedb/*")}
+    assert kept == FILES                                                          # 지우지 않고 옮겼다
 
 
 def test_engine_load_failure_after_ok_download_keeps_job_ok(tmp_path, monkeypatch, app):
@@ -239,8 +241,9 @@ def test_early_exit_does_not_claim_a_download_result(tmp_path, monkeypatch, app)
     assert (res["status"], res["casedb"]) == ("retry_later", {"download": {"status": "failed", "reason": "DOWNLOAD_FAILED"}, "search": None})
 
 
-def test_unmovable_old_index_stops_before_analysis(tmp_path, monkeypatch, app):
-    monkeypatch.setenv("CASEDB_S3_URI", URI)
+@pytest.mark.parametrize("uri", [URI, ""])
+def test_unmovable_old_index_stops_before_analysis(tmp_path, monkeypatch, app, uri):
+    monkeypatch.setenv("CASEDB_S3_URI", uri)
     monkeypatch.setattr(worker, "install_casedb", lambda uri, dest: "casedb_meta.jsonl 해시 불일치")
     monkeypatch.setattr(worker, "set_aside_casedb", lambda dest: (_ for _ in ()).throw(PermissionError("x")))
     _fake_engine(monkeypatch, lambda out: pytest.fail("분석하면 안 됨"))
