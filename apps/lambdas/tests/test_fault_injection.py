@@ -206,12 +206,12 @@ def test_duplicate_delivery_runs_one_task(world):
 # ── 잡은 뒤 RunTask 전에 Lambda 가 죽음 → 고착 → 재조정 ──────────────────────
 def test_crash_after_claim_is_reconciled(world, monkeypatch):
     world.submit("j1")
-    real = dispatcher.run_worker
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    real = dispatcher.live_tasks
+    monkeypatch.setattr(dispatcher, "live_tasks", lambda job_id: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
     with pytest.raises(SystemExit):
         world.poll()
     assert world.db.jobs["j1"]["status"] == "running" and world.ecs.started == 0   # 잡혔지만 태스크 없음
-    monkeypatch.setattr(dispatcher, "run_worker", real)
+    monkeypatch.setattr(dispatcher, "live_tasks", real)
     world.clock.advance(VT)
     world.poll()                                       # 재전달: queued 가 아니라 건너뜀 → 아직 고착
     assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "running"
@@ -224,12 +224,28 @@ def test_crash_after_claim_is_reconciled(world, monkeypatch):
     assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "running"
 
 
+def test_crash_during_runtask_is_not_rerun(world, monkeypatch):
+    """RunTask 를 부른 뒤 Lambda 가 죽으면 태스크가 떴는지 알 수 없다 → 다시 돌리지 않는다(PM 61차 3절)."""
+    world.submit("j1")
+    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    with pytest.raises(SystemExit):
+        world.poll()
+    world.clock.advance(601)
+    out = dispatcher.reconcile()
+    assert (out["requeued"], out["failed"]) == ([], ["j1"]) and "과금 여부 모름" in world.db.jobs["j1"]["error"]
+    _drain(world, rounds=3)
+    assert world.ecs.started == 0
+
+
 def test_second_stall_fails_instead_of_looping(world, monkeypatch):
     world.submit("j1")
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("죽음")))
+    real = dispatcher.live_tasks
+    dead = (lambda job_id: (_ for _ in ()).throw(SystemExit("죽음")))
     for _ in range(2):   # 두 번 연속 잡은 뒤 죽음
+        monkeypatch.setattr(dispatcher, "live_tasks", dead)
         with pytest.raises(SystemExit):
             _drain(world, rounds=1)
+        monkeypatch.setattr(dispatcher, "live_tasks", real)
         world.sqs.msgs.clear()
         world.clock.advance(601)
         dispatcher.reconcile()
@@ -336,11 +352,11 @@ def test_reconcile_requeue_keeps_user_genre(world, monkeypatch):
     world.db.jobs["j1"]["risk_genre"] = "G08"   # api.submit 이 행에 남긴 사용자 선택
     world.sqs.msgs.clear()
     world.sqs.send_message("q", jobmsg.build("j1", "uploads/j1/a.mp4", True, genre="G08"))
-    real = dispatcher.run_worker
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("죽음")))
+    real = dispatcher.live_tasks
+    monkeypatch.setattr(dispatcher, "live_tasks", lambda job_id: (_ for _ in ()).throw(SystemExit("죽음")))
     with pytest.raises(SystemExit):
         world.poll()
-    monkeypatch.setattr(dispatcher, "run_worker", real)
+    monkeypatch.setattr(dispatcher, "live_tasks", real)
     world.clock.advance(601)
     assert dispatcher.reconcile()["requeued"] == ["j1"]
     _drain(world, rounds=3)

@@ -118,7 +118,8 @@ FAILURE_CODE = (("NoSpeechError", "NO_SPEECH"), ("NoAudioError", "NO_AUDIO"), ("
                 # S-10(PM 2026-12-21): 보류·확인 장애·긴급 중단은 한도 도달 코드로 묶지 않는다
                 ("BUDGET_", "ANALYSIS_FAILED"), ("HALTED", "ANALYSIS_FAILED"),
                 ("VIDEO_TOO_LONG", "VIDEO_TOO_LONG"), ("VIDEO_UNREADABLE", "VIDEO_UNREADABLE"), ("판정 누락", "ANALYSIS_FAILED"),
-                ("리포트 3종 중 누락", "REPORT_MISSING"), ("S3 업로드 실패", "UPLOAD_FAILED"))
+                ("리포트 3종 중 누락", "REPORT_MISSING"), ("S3 업로드 실패", "UPLOAD_FAILED"),
+                ("태스크 중지 요청", "INTERRUPTED"))   # 워커 SIGTERM: retry_later 에서 failed 로 바뀐 뒤에도 안내는 그대로
 
 # PM 2026-12-21(N-2): 교정·Tier2 단계 소진으로 등급이 유지되는 부분 분석 — 코드는 ANALYSIS_INCOMPLETE 그대로, 문구만 따로
 GRADES_KEPT_MSG = "일부 분석 과정이 완료되지 않았습니다. 확인된 위험 등급은 유지됩니다."

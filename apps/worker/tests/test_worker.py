@@ -498,6 +498,14 @@ def test_require_env(monkeypatch):
 
 
 # ── 제한 시간·중지 신호 ────────────────────────────────────────────────
+def test_sigterm_before_engine_start_can_be_rerun(tmp_path, monkeypatch):
+    import signal
+    _fake_engine(monkeypatch, lambda out: pytest.fail("엔진이 시작됐음"))
+    monkeypatch.setattr(worker, "probe_duration", lambda *a, **k: signal.raise_signal(signal.SIGTERM))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (75, "retry_later")
+
+
 def test_run_interrupted_by_sigterm(tmp_path, monkeypatch):
     import signal
 
@@ -507,7 +515,7 @@ def test_run_interrupted_by_sigterm(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, analyze)
     before = signal.getsignal(signal.SIGTERM)
     code, res = _run(tmp_path, monkeypatch)
-    assert (code, res["status"]) == (75, "retry_later") and "SIGTERM" in res["error"]
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("태스크 중지 요청(SIGTERM)")   # PM 61차: 과금 여부 모름
     assert worker._last_deadline.interrupted
     assert signal.getsignal(signal.SIGTERM) == before      # 처리기는 원래대로
     assert worker._last_deadline._hard.finished.is_set()    # 강제 종료 타이머 취소

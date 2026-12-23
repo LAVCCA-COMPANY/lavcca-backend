@@ -279,10 +279,10 @@ Fargate 는 태스크 실행 시간 제한이 없다. 멈춘 작업이 계속 �
 
 - `WORKER_TIMEOUT_SEC`(워커 기본값 3600, 0=끔 — 배포된 태스크 정의에는 이 환경변수가 없어 기본값으로 동작): 넘으면 분석을 끊고 `failed`("제한 시간 … 초과")를 남기고 올린다.
   그래도 300초 안에 안 끝나면 강제 종료(종료 코드 124) → task-stopped Lambda 가 `failed` 로 표시.
-- SIGTERM(ECS 중지, Fargate Spot 회수): 분석을 끊고 `retry_later`(75). 업로드·상태 기록 중에는 무시한다.
+- SIGTERM(ECS 중지, Fargate Spot 회수): 분석을 끊고 `failed`(보낸 호출의 과금 여부 모름, PM 61차). 엔진 시작 전이면 `retry_later`(75). 업로드·상태 기록 중에는 무시한다.
   ECS 는 SIGTERM 뒤 `stopTimeout` 후 SIGKILL — **배포값 30초**(120초로 올리는 변경은 미배포, `docs/AWS_P0_AUDIT.md` §2).
 - Fargate Spot(선택, dev 비용 절감): **클러스터에 아직 연결 안 됨**(배포 용량 공급자 `FARGATE` 만, 연결은 미배포 변경 — `docs/AWS_P0_AUDIT.md` §2).
-  쓰려면 dispatcher 환경변수 `CAPACITY_PROVIDER=FARGATE_SPOT`. 비우면 온디맨드. 회수된 작업은 `retry_later` 로 남는다(재투입은 아래 T5 미구현).
+  쓰려면 dispatcher 환경변수 `CAPACITY_PROVIDER=FARGATE_SPOT`. 비우면 온디맨드. 회수된 작업은 `failed` 로 남고 자동으로 다시 돌지 않는다.
 
 ## 이미지 받는 시간 (미해결)
 
@@ -295,7 +295,7 @@ Fargate 는 이미지를 캐시하지 않아 작업마다 약 5GB 를 ECR 에서
 
 ## 아직 안 한 것 (코드)
 
-- `retry_later` 재투입: 워커는 과금 없음이 확실한 일시 장애(Proxy 사전 거절, 연결 전 실패)와 태스크 중지면
+- `retry_later` 재투입: 워커는 과금 없음이 확실한 일시 장애(Proxy 사전 거절, 연결 전 실패)와 엔진 시작 전 태스크 중지면
   `jobs.status=retry_later`·종료 코드 75 로 끝낸다(`job_result.json` 에 `retry_after_sec`·`quality`).
   그 작업을 언제·몇 번까지 큐에 다시 넣을지는 아직 없다(T5).
 - W0 영상 해시 캐시(`video_sha256` 컬럼만 준비).

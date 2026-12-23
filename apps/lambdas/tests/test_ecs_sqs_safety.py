@@ -89,8 +89,8 @@ def test_runtask_timeout_with_list_lag_runs_once(world, monkeypatch):
     assert world.db.jobs["j1"]["status"] == "running" and world.sqs.dlq == []
 
 
-def test_runtask_timeout_without_launch_is_recovered_by_reconcile(world, monkeypatch):
-    """결과를 모르는 실패에서 실제로는 안 떴다 → 고착 유예 뒤 reconcile 이 한 번 다시 넣는다(이중 실행 없이)."""
+def test_runtask_timeout_without_launch_is_failed_not_rerun(world, monkeypatch):
+    """결과를 모르는 실패에서 실제로는 안 떴다 → 뜨지 않았음을 입증할 수 없어 reconcile 이 failed 로 끝낸다(PM 61차 3절)."""
     real = world.ecs.run_task
     state = {"n": 0}
 
@@ -105,9 +105,10 @@ def test_runtask_timeout_without_launch_is_recovered_by_reconcile(world, monkeyp
     _drain(world, rounds=3)
     assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "running"
     world.clock.advance(601)
-    assert dispatcher.reconcile()["requeued"] == ["j1"]
+    out = dispatcher.reconcile()
+    assert (out["requeued"], out["failed"]) == ([], ["j1"])
     _drain(world, rounds=3)
-    assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "running"
+    assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "failed" and "과금 여부 모름" in world.db.jobs["j1"]["error"]
 
 
 def test_rejected_runtask_is_retried_then_failed(world, monkeypatch):
@@ -158,11 +159,11 @@ def test_defer_send_failure_goes_to_dlq_and_job_fails_later(world, monkeypatch):
 # ── 4. dispatcher·reconcile 경쟁: 원래 메시지와 재투입 메시지가 함께 있어도 한 번 ─────────
 def test_requeue_plus_original_redelivery_runs_once(world, monkeypatch):
     world.submit("j1")
-    real = dispatcher.run_worker
-    monkeypatch.setattr(dispatcher, "run_worker", lambda msg, attempt_id=None: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
+    real = dispatcher.live_tasks
+    monkeypatch.setattr(dispatcher, "live_tasks", lambda job_id: (_ for _ in ()).throw(SystemExit("Lambda 강제 종료")))
     with pytest.raises(SystemExit):
         world.poll()                     # 잡은 뒤 죽음: 원래 메시지는 지워지지 않음
-    monkeypatch.setattr(dispatcher, "run_worker", real)
+    monkeypatch.setattr(dispatcher, "live_tasks", real)
     world.clock.advance(601)
     assert dispatcher.reconcile()["requeued"] == ["j1"]   # 재투입 메시지 + 원래 메시지(재전달) 두 개
     assert len(world.sqs.msgs) == 2

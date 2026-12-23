@@ -26,7 +26,7 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
 제한 시간: --timeout-sec(기본 env WORKER_TIMEOUT_SEC, 없으면 3600초, 0=끔). Fargate 는 태스크 실행 시간 제한이 없어서
       멈춘 작업이 계속 과금되는 걸 막는다. Linux 는 SIGALRM 으로 분석을 끊고 failed 를 남긴 뒤 올린다.
       그래도 끝나지 않으면(또는 Windows) 제한+300초에 강제 종료(124) — 상태는 task-stopped Lambda 가 failed 로.
-SIGTERM(ECS 중지·Fargate Spot 회수): 분석을 끊고 retry_later(75) 를 남긴다. 업로드 중 SIGTERM 은 무시한다.
+SIGTERM(ECS 중지·Fargate Spot 회수): 분석을 끊고 failed 를 남긴다(보낸 호출의 과금 여부 모름). 엔진 시작 전이면 retry_later(75). 업로드 중 SIGTERM 은 무시한다.
 영상 길이(Phase 5 D2): 다운로드 직후·엔진 전에 ffprobe 로 길이를 잰다. MAX_VIDEO_SEC(기본·상한 1800초) + 허용 1초(인코더 패딩) 초과 → failed "VIDEO_TOO_LONG",
       읽을 수 없음 → failed "VIDEO_UNREADABLE". 엔진(LLM)을 부르지 않았으므로 llm_cost_usd=0 으로 기록한다(비용 예약의 상한 근거 = 30분).
 실행 시도(--attempt-id, jobs.attempt_id 0006): 상태 PATCH 는 전부 id + status=running + attempt_id 조건. 0행이면 소유권을 잃은 것 —
@@ -726,6 +726,7 @@ def run_job(args) -> dict:
     }
     steps = Steps()
     system = None
+    engine_started = False   # 엔진이 시작되기 전에 멈춘 것만 과금 없음이 확실하다
     tmp = None
     try:
         for k in CASEDB_ENV:   # 물려받은 값이 이번 결과로 읽히지 않게
@@ -775,6 +776,7 @@ def run_job(args) -> dict:
             result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 거부"}
             raise
 
+        engine_started = True
         system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
 
         runner = v193.CopyrightRunner(job_id=args.job_id) if do_copyright else None
@@ -859,7 +861,8 @@ def run_job(args) -> dict:
                 result["error"] = (f"{result['error']}. {what}" if result.get("error") else what)[:500]
     except WorkerInterrupted as e:
         print(f"⛔ {e.reason} → {e.status}")
-        result["status"] = e.status
+        # PM 61차 3절: 엔진이 시작된 뒤 중지되면 보낸 호출의 과금 여부를 모른다 → 다시 돌리지 않는다
+        result["status"] = "failed" if engine_started else e.status
         result["error"] = e.reason
     except Exception as e:
         traceback.print_exc()
