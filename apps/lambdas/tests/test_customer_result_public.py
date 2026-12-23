@@ -125,7 +125,15 @@ def _one(reason="(판정 이유)", quote="(인용)", loc=None, name="불쾌한 �
                                     "점수 칠십삼", "칠십삼 점으로 판정했습니다.", "위험 점수는 일흔세 점입니다.", "팔십 점 수준입니다.",
                                     "'점수 73'으로 판정했습니다.", "“73”으로 평가했습니다.", "73점을 부여했습니다.",
                                     "A_05 항목입니다.", "A.05 기준입니다.", "A05_L01 라벨입니다.", "A05 L01 라벨입니다.",
-                                    "A0\u200b5L01 라벨입니다.", "A05\u200b 항목입니다.", None, 7])
+                                    "A0\u200b5L01 라벨입니다.", "A05\u200b 항목입니다.",
+                                    # PM 53차: 독립 검수가 찾은 꼴(오류 원문, 에두른 점수, 산식, 이름·식별자)
+                                    "HTTP 500 오류로 판정하지 못했습니다.", "Traceback (most recent call last)", "ResourceExhausted 429",
+                                    "JSON 파싱 실패로 기본값을 썼습니다.", "모델 응답이 비어 있습니다.", "점수는 대략 73입니다.",
+                                    "73점대의 위험입니다.", "73점짜리 발언입니다.", "점수(73)를 받았습니다.", "위험도: 높음(0.82)",
+                                    "위험도 상위 0.8 수준입니다.", "확신도 82%입니다.", "0.82의 확신도로 판단했습니다.", "점수 七十三",
+                                    "심각도×확산도로 계산했습니다.", "0.6*심각도+0.4*확산도", "가중 치를 적용했습니다.",
+                                    "제미나이가 판단했습니다.", "whisper-large-v3 전사 기준", "natamScore가 높습니다.",
+                                    "A 05 항목입니다.", "\u041005 항목입니다.", None, 7])
 def test_reason_with_internal_marks_becomes_the_fixed_notice(reason):
     h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
     h["reason"] = reason
@@ -146,7 +154,11 @@ def test_reason_with_internal_marks_becomes_the_fixed_notice(reason):
                                     # PM 52차: 정상 문장 오탐 확인
                                     "2점을 넣은 선수를 조롱합니다.", "별점 1점을 줍니다.", "수능 100점으로 놀립니다.", "이 점을 비하합니다.",
                                     "십 대 청소년을 조롱합니다.", "'100점'이라고 말하며 비웃습니다.", "이백 명 앞에서 모욕합니다.",
-                                    "열 번 넘게 욕설을 반복합니다.", "백 점 만점짜리 답이라고 비꼽니다.", "'1번'으로 분류되는 후보를 비하합니다."])
+                                    "열 번 넘게 욕설을 반복합니다.", "백 점 만점짜리 답이라고 비꼽니다.", "'1번'으로 분류되는 후보를 비하합니다.",
+                                    # PM 53차
+                                    "MBTI가 T라서 공감을 못 한다고 비꼽니다.", "L사 제품을 비방합니다.", "B급 감성이라고 깎아내립니다.",
+                                    "도박 사이트 계수기를 보여 줍니다.", "체중 0.1톤이라고 놀립니다.", "승률 0.1%라며 비웃습니다.",
+                                    "평점 1.5를 준 손님을 비난합니다.", "패션 모델을 비하합니다."])
 def test_sentences_about_the_video_stay_as_written(reason):
     assert _one(reason=reason)["evidence"]["reason"] == reason
 
@@ -166,3 +178,12 @@ def test_label_name_with_a_code_falls_back_to_the_item_name():
 def test_failed_result_has_the_same_public_shape():
     out = cr.build_failed(_job("d" * 32, status="failed"), cr.job_error("failed", "VIDEO_UNREADABLE: x"))
     assert set(out) == cr.PUBLIC_TOP_KEYS and out["schema"] == "lavcca.result/v2" and _leaks(out) == []
+
+
+def test_genre_name_with_internal_marks_is_not_shown():
+    """장르 이름은 엔진의 고정 표에서 오지만 변환기는 그 표를 모른다 — 내부 표기가 보이면 장르를 내지 않는다."""
+    h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
+    for name, shown in (("게임", True), ("일상·브이로그", True), ("G02 score 0.8", False), ("가" * 41, False)):
+        rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h])
+        rep["risk_scoring"]["genre"] = {"code": "G02", "name": name}
+        assert cr.build(_job("a" * 32), rep, jr)["genre"] == ({"name": name} if shown else None)
