@@ -486,6 +486,8 @@ def test_only_server_recorded_system_faults_are_exempt_from_the_daily_limit():
     """S-6(PM 2026-12-21 4차): 면제 목록 = 서버가 적는 서버 쪽 원인뿐. 고객 귀책·원인 불명·실행 중 한도 도달·응답 불명확은 없다."""
     for p in cr.SYSTEM_FAULT_PREFIXES:
         assert p and cr.job_error("failed", p + ": x")["fault"] == "system"
+        if p in cr.KEPT_EXEMPT_PREFIXES:   # 새 정책이 아니라 전부터 있던 자격 — test_all_judgments_lost_keeps_exemption_without_widening_it
+            continue
         assert cr.job_error("failed", p + ": x")["code"] not in ("ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED")
     # PM 확인 필요(구현자 해석): 실행 전 예산 거부는 분석을 시작하지 않아 면제한다 — 고객 코드는 한도 도달
     assert "BUDGET_EXCEEDED: 예산 확인에서 실행 거부".startswith(cr.SYSTEM_FAULT_PREFIXES)
@@ -970,3 +972,13 @@ def test_casedb_evidence_in_job_result_never_reaches_customer():
                            "search": {"status": "load_failed", "reason": "HASH_MISMATCH", "limits": [], "llm_budget_exceeded": [], "llm_result_unknown": [],
                                       "rejected": [{"list": "llm_budget_exceeded", "stage": "risk", "purpose": "overview"}]}}}
     assert cr.build(dict(job, error=None), rep, jr) == before
+
+
+def test_all_judgments_lost_keeps_exemption_without_widening_it():
+    """필수 분석 전부 실패가 partial → failed 로 바뀌어도 면제 자격은 그대로, 다른 LLM_* 실패는 전처럼 차감. 고객 코드도 그대로."""
+    for head, code in (("LLM_BUDGET_EXCEEDED", "ANALYSIS_LIMIT_REACHED"), ("LLM_RESULT_UNKNOWN", "RESULT_UNCONFIRMED")):
+        lost = f"{head}: 전 항목 미판정(단계 risk) — SAFE 로 읽지 말 것"
+        assert lost.startswith(cr.SYSTEM_FAULT_PREFIXES) and cr.job_error("failed", lost)["code"] == code
+        for charged in (f"{head}: 분석 예산 한도로 일부 미판정(단계 risk)", f"{head}: LLM 결과 불명확으로 일부 미판정(단계 risk)",
+                        f"{head}: 분석 예산 한도로 중단. x", f"{head}: x"):
+            assert not charged.startswith(cr.SYSTEM_FAULT_PREFIXES), charged
