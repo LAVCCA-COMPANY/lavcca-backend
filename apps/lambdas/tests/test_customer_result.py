@@ -961,3 +961,12 @@ def test_optional_failure_with_tier2_gap_never_reads_safe(key):
     assert (out["status"], out["error"]["code"]) == ("partial", "ANALYSIS_INCOMPLETE")
     assert not [i for i in out["items"] if i["level"] == "SAFE"] and not [a for a in out["axes"].values() if a["level"] == "SAFE"]
     assert "case_s" not in json.dumps(out)
+
+
+def test_casedb_evidence_in_job_result_never_reaches_customer():
+    job, rep, jr = _fx("no_copyright_clean", "ok", requested=False)
+    before = cr.build(dict(job, error=None), rep, jr)
+    jr = {**jr, "casedb": {"download": {"status": "failed", "reason": "HASH_MISMATCH"},
+                           "search": {"status": "load_failed", "reason": "HASH_MISMATCH", "limits": [], "llm_budget_exceeded": [], "llm_result_unknown": [],
+                                      "rejected": [{"list": "llm_budget_exceeded", "stage": "risk", "purpose": "overview"}]}}}
+    assert cr.build(dict(job, error=None), rep, jr) == before
