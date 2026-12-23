@@ -214,6 +214,8 @@ def upload_layout(out_dir: Path, outputs: dict) -> list[tuple[Path, str]]:
         rel = p.relative_to(out_dir)
         if not p.is_file() or rel.parts[0] == "logs":
             continue
+        if p.suffix.lower() == ".pdf" and p.resolve() not in fixed:   # 빈·만들다 만 PDF: 원본 파일명이 든 이름으로 _internal/ 에 올라간다
+            continue
         pairs.append((p, fixed.get(p.resolve(), "_internal/" + rel.as_posix())))
     pairs.sort(key=lambda x: x[1] == "_internal/job_result.json")   # 안정 정렬 → 그것만 맨 뒤로
     return pairs
