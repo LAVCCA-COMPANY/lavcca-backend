@@ -214,6 +214,8 @@ def upload_layout(out_dir: Path, outputs: dict) -> list[tuple[Path, str]]:
         rel = p.relative_to(out_dir)
         if not p.is_file() or rel.parts[0] == "logs":
             continue
+        if p.suffix.lower() == ".pdf" and p.resolve() not in fixed:   # 빈·만들다 만 PDF: 원본 파일명이 든 이름으로 _internal/ 에 올라간다
+            continue
         pairs.append((p, fixed.get(p.resolve(), "_internal/" + rel.as_posix())))
     pairs.sort(key=lambda x: x[1] == "_internal/job_result.json")   # 안정 정렬 → 그것만 맨 뒤로
     return pairs
@@ -504,15 +506,20 @@ BUDGET_EXCEEDED = "LLM_BUDGET_EXCEEDED"   # jobs.error 앞머리 — 실패 분�
 # 자동 재실행(retry_later)하지 않는다: 같은 분석을 다시 돌리면 새 예약으로 또 과금된다. 다른 일시 장애의 재시도는 그대로
 RESULT_UNKNOWN = "LLM_RESULT_UNKNOWN"
 _UNKNOWN_RE = re.compile(r"lavcca-proxy: (UPSTREAM_ERROR|SIGNER_UPSTREAM)\b")
+# 요청을 보낸 뒤 응답을 잃은 httpx 예외. 연결 전 실패(ConnectError·ConnectTimeout·PoolTimeout)는 과금이 없으므로 넣지 않는다
+# shortcut: httpx 예외만 본다(지금 SDK 의 전송 계층), SDK 가 다른 전송 계층을 쓰면 목록을 늘린다
+_LOST_AFTER_SEND = {"ReadTimeout", "WriteTimeout", "ReadError", "WriteError", "CloseError", "RemoteProtocolError"}
 
 
 def result_unknown(e: BaseException | None) -> bool:
-    """마지막 예외(감싼 원인 포함)가 Proxy 504 UPSTREAM_ERROR·signer 502 SIGNER_UPSTREAM 인가.
+    """마지막 예외(감싼 원인 포함)가 Proxy 504 UPSTREAM_ERROR·signer 502 SIGNER_UPSTREAM, 또는 보낸 뒤 끊김·시간 초과인가.
     엔진(ai #32)은 2번째 결과 불명확에서 그 예외를 그대로(또는 TransientAPIError 로 메시지째 감싸) 올린다."""
     seen = 0
     while e is not None and seen < 5:
         if _UNKNOWN_RE.search(str(e)):
             return True
+        if type(e).__module__.split(".")[0] == "httpx":   # 엔진이 TransientAPIError 로 감싸도 원인(from e)에 남는다
+            return type(e).__name__ in _LOST_AFTER_SEND
         e, seen = e.__cause__ or e.__context__, seen + 1
     return False
 
@@ -705,6 +712,7 @@ def run_job(args) -> dict:
         "copyright_requested": do_copyright,
         "genre_requested": args.genre,
         "copyright_ok": None,
+        "pdf_ok": None,   # None = 리포트 생성까지 가지 못함
         "outputs": {},
         "casedb": {"download": None, "search": None},   # None = 거기까지 가지 못함('사용 안 함'·'성공'으로 추정하지 않는다)
         "steps": [],
@@ -782,7 +790,11 @@ def run_job(args) -> dict:
             "finalize", v193.finalize_reports, report, json_path, copyright_results,
             include_copyright=do_copyright, report_dir=str(out))
 
-        result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path)
+        # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
+        result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))
+        if not result["pdf_ok"]:
+            print("⚠️ PDF 없음 — 분석 결과(JSON·MD)는 그대로 두고 상태는 판정으로만 정한다")
+        result["outputs"].update(json=json_path, md=md_path, pdf=pdf_path if result["pdf_ok"] else None)
         result["quality"], retry_reasons, fail_reasons = quality_issues(report or {})
         q = result["quality"]
         q["axis_completeness"] = axis_completeness(report or {})
@@ -796,8 +808,8 @@ def run_job(args) -> dict:
         gap = "전 항목 미판정" if all_lost else None
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
         unknown_hit = bool(q["llm_result_unknown"]) and bool(retry_reasons or fail_reasons)
-        if not all(p and os.path.isfile(p) for p in (json_path, md_path, pdf_path)):
-            result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"
+        if not all(p and os.path.isfile(p) for p in (json_path, md_path)):
+            result["error"] = "리포트 3종 중 누락 있음(위 로그 참조)"   # 앞머리는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다
         elif budget_hit:
             # PM 2026-12-15: 예산 소진은 자동 재실행하지 않는다(retry_later 아님). 필수 판정(NATAM)이 전부 실패했거나
             # 예산과 무관한 영구 실패가 있으면 failed, 아니면 유효한 결과가 있으므로 partial. 미판정은 SAFE 가 아니다

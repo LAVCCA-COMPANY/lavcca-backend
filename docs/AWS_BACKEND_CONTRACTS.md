@@ -64,7 +64,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `GET /internal/v1/jobs` · `?all=1`(관리자) | 200 | `{"jobs": [작업]}` 최근 50, 관리자 전체는 `owner_principal` 포함·고객 작업 제외 |
 | `GET /internal/v1/jobs/{id}` | 200 | 작업 = `{"job_id", "status", "input_name", "include_copyright", "created_at", "submitted_at", "started_at", "finished_at", "error"}` |
 | `POST /internal/v1/jobs/{id}/submit` | 202 | `{"job_id", "status": "queued"}` — **`QUEUE_MAPPING_ENABLED`·`INTERNAL_SUBMIT_ENABLED` 둘 다 `true` 일 때만** |
-| `GET /internal/v1/jobs/{id}/files` | 200 | `{"job_id", "status", "files": [...], "expires_in": 600}` — `report.pdf`·`report.md`·`_internal/report.json` |
+| `GET /internal/v1/jobs/{id}/files` | 200 | `{"job_id", "status", "files": [...], "expires_in": 600}` — `report.pdf`·`report.md`·`_internal/report.json` 중 실제로 있는 것만. PDF 생성만 실패하면 작업 상태는 그대로이고 `report.pdf`가 빠진다(`job_result.json`의 `pdf_ok=false`, 자동 재생성 없음) |
 | `GET /internal/v1/budget` · `?all=1`(관리자) | 200 | 0011 `lavcca_budget_status` 그대로: `{"month", "halt", "program_hold", "program": {"cap_usd", "used_usd"}, "buckets": [{"bucket", "pool", "limit_usd", "used_usd", "open_reserved_usd", "hold"}]}` — 본인 버킷 1개, 관리자는 전체. 503 `BUDGET_UNAVAILABLE` |
 
 | HTTP | code | 언제 |
