@@ -354,6 +354,21 @@ def test_success_records_actual_cost_and_passes_response(w):
     assert a["p_call_id"] == CALL and a["p_detail"] == {"http": 200, "thinking": 300}
 
 
+def test_2027_price_setting_doubles_reserve_and_cost_and_needs_smaller_output_cap(w, monkeypatch):
+    """2027-01-01 단가(docs/PRICE_CHANGE_20270101.md): 설정값만 바꾸면 예약과 정산에 함께 적용된다. 출력 상한 65536 이면 호출당 $1 을 넘어 거부된다."""
+    w.gem.gen = (200, {"usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 500}, "candidates": []})
+    monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", "16384")
+    llm_proxy.handler(ev())
+    before = gate_args(w)["p_max_usd"], rec(w)["p_cost_usd"]
+    monkeypatch.setenv("LLM_PRICES_PER_1M", json.dumps({"gemini-3.8-flash": {"in": 1.5, "out": 7.5}}))
+    w.sb.rpcs.clear()
+    llm_proxy.handler(ev())
+    assert (gate_args(w)["p_max_usd"], rec(w)["p_cost_usd"]) == (pytest.approx(before[0] * 2, abs=2e-6), pytest.approx(before[1] * 2))
+    monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", "65536")
+    w.gem.count = (200, {"totalTokens": 12000})
+    assert err(llm_proxy.handler(ev())) == "CALL_TOO_EXPENSIVE"
+
+
 @pytest.mark.parametrize("st", [400, 429, 500, 503])
 def test_google_error_passthrough_recorded_zero(w, st):
     w.gem.gen = (st, {"error": {"code": st, "status": "X", "message": "m"}})
