@@ -437,7 +437,7 @@ def _hits(job_id, scoring, frames=False) -> list:
         if len({h["item"] for h in hs}) != 1:
             raise ConversionError(f"{label}: 라벨 하나가 여러 항목")
         # 인물 추정(identity_guess)은 엔진이 이름을 지우고 사람 확인으로 돌린다 — 표식만 있어도 사람 확인
-        review = any(h.get("manual_review") is True or (isinstance(h.get("flags"), list) and "identity_guess" in h["flags"])
+        review = any(h.get("manual_review") is True or not h["evidence"].strip() or not h["reason"].strip() or (isinstance(h.get("flags"), list) and "identity_guess" in h["flags"])
                      for h in hs)
         frame = any(h.get("location") == "frame" for h in hs)
         occ = sorted(({"start_sec": h.get("start_sec"), "end_sec": h.get("end_sec"), "location": h.get("location")} for h in hs),
@@ -448,10 +448,10 @@ def _hits(job_id, scoring, frames=False) -> list:
             "item_code": item, "axis": ITEMS[item][0],
             "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
             "hit_level": best["level"], "occurrences": occ,
-            # quote_checked = 발화 인용이고, 엔진이 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다.
+            # quote_checked = 비어 있지 않은 발화 인용이고(N-013: 빈 근거는 빈칸 대신 고정 안내), 엔진이 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다.
             # 제목·설명 인용은 엔진이 대조하지 않는다(구간 번호가 있을 때만 대조) → 확인된 인용이 아니다
             "evidence": {"quote": best["evidence"], "reason": best["reason"],
-                         "quote_checked": best.get("location") is None and isinstance(best.get("flags", []), list)
+                         "quote_checked": bool(best["evidence"].strip()) and best.get("location") is None and isinstance(best.get("flags", []), list)
                                           and "evidence_not_in_transcript" not in best.get("flags", [])},
             "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
                            else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
