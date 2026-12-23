@@ -192,17 +192,18 @@ def _through_signer(monkeypatch, answers, path=VISION, on_sleep=lambda n: None):
     return len(sent), codes
 
 
-def test_vision_waits_for_a_proxy_seat(monkeypatch):
-    """PM 70차 4절: Lambda 자리가 없어 거절된 화면을 버리지 않고 기다렸다 보낸다. Proxy 가 돌지 않았으므로 과금·예약은 없다."""
-    assert _through_signer(monkeypatch, [(429, {}, FULL), (429, {}, FULL), (200, {}, b"{}")]) == (3, [200])
-    assert _through_signer(monkeypatch, [(429, {}, FULL)], on_sleep=lambda s: s.close()) == (1, [])   # 엔진이 포기하면 멈추고 보내지 않는다
-    assert _through_signer(monkeypatch, [(429, {}, FULL), (200, {}, b"{}")], path=LLM) == (1, [429])   # LLM 은 엔진이 직접 다시 보낸다
+@pytest.mark.parametrize("path", [VISION, LLM, "/rest/v1/job_steps"])
+def test_request_waits_for_a_proxy_seat(monkeypatch, path):
+    """PM 70차 4절: Lambda 자리가 없어 거절된 요청을 버리지 않고 기다렸다 보낸다. Proxy 가 돌지 않았으므로 과금·예약·기록은 없다."""
+    assert _through_signer(monkeypatch, [(429, {}, FULL), (429, {}, FULL), (200, {}, b"{}")], path=path) == (3, [200])
+    assert _through_signer(monkeypatch, [(429, {}, FULL)], path=path, on_sleep=lambda s: s.close()) == (1, [])   # 부른 쪽이 포기하면 보내지 않는다
 
 
 @pytest.mark.parametrize("code,body", [
     (429, json.dumps(llm_proxy._err(429, "VISION_HTTP_ERROR")).encode()), (429, llm_proxy._err(429, "VISION_HTTP_ERROR")["body"].encode()),
     (429, b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"},"Reason":"XLimitExceeded"}'), (429, b""), (429, b"<html>"), (429, b"[]"),
     (429, b'{"Reason":null}'), (403, FULL), (500, FULL), (502, sandbox_signer.UPSTREAM_502), (504, b"{}")])
-def test_vision_is_not_resent_unless_the_proxy_never_ran(monkeypatch, code, body):
+@pytest.mark.parametrize("path", [VISION, LLM])
+def test_request_is_not_resent_unless_the_proxy_never_ran(monkeypatch, code, body, path):
     """보냈을 수 있는 요청은 다시 보내지 않는다(이중 과금 방지)."""
-    assert _through_signer(monkeypatch, [(code, {}, body)]) == (1, [code])
+    assert _through_signer(monkeypatch, [(code, {}, body)], path=path) == (1, [code])

@@ -7,7 +7,8 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
   · 받은 키 헤더(x-goog-api-key·apikey·authorization 등)는 버린다 — sandbox 의 키는 더미 값이다.
   · 요청마다 x-lavcca-call-id(uuid4)와 x-lavcca-job-token(dispatcher 가 이 컨테이너 환경변수로만 넣음)을 붙인다.
   · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
-    예외: Vision 이 Lambda 자리 부족으로 거절되면(proxy_full — Proxy 코드가 돌지 않아 과금이 없다) 자리가 날 때까지 기다린다(PM 70차 4절).
+    예외: Lambda 자리 부족으로 거절되면(proxy_full — Proxy 코드가 돌지 않아 과금·기록이 없다) 부른 쪽이 기다리는 동안 자리를 다시 묻는다(PM 70차 4절).
+    엔진의 재시도는 20초 남짓이라, 작업이 둘 이상이면 화면은 미검사, 필수 판정은 실패가 됐다.
   · 엔진이 붙인 x-lavcca-request-id(논리 호출, 재시도 내내 같음)·x-lavcca-request-attempt(1~16)는 그대로 넘긴다(Proxy 는 로그만, R-4e 1단계).
   · Proxy 에 못 닿거나 응답을 못 받으면 502 + ErrorInfo(domain=lavcca-proxy, reason=SIGNER_UPSTREAM) = "과금 모름"
     (요청이 이미 Proxy·Gemini 에 닿았을 수 있다). 엔진은 이 표시로 대체 모델 전환을 하지 않는다.
@@ -122,13 +123,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             with VISION_SLOTS if vision else contextlib.nullcontext():
                 while True:
-                    if vision and caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
-                        sys.stderr.write("signer vision dropped: caller gone\n")
+                    if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
+                        sys.stderr.write("signer dropped: caller gone\n")
                         self.close_connection = True
                         return
                     code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
                                             creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"], **({"timeout": VISION_TIMEOUT_SEC} if vision else {}))
-                    if not (vision and proxy_full(code, data)):
+                    if not proxy_full(code, data):
                         break
                     time.sleep(random.uniform(0.3, 1))   # 작업끼리 같은 때에 몰리지 않게 흩는다
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
