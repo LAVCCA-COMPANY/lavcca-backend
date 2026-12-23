@@ -444,9 +444,11 @@ def _hits(job_id, scoring, frames=False) -> list:
             "item_code": item, "axis": ITEMS[item][0],
             "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
             "hit_level": best["level"], "occurrences": occ,
-            # quote_checked = 엔진이 인용을 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다
+            # quote_checked = 발화 인용이고, 엔진이 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다.
+            # 제목·설명 인용은 엔진이 대조하지 않는다(구간 번호가 있을 때만 대조) → 확인된 인용이 아니다
             "evidence": {"quote": best["evidence"], "reason": best["reason"],
-                         "quote_checked": not (isinstance(best.get("flags"), list) and "evidence_not_in_transcript" in best["flags"])},
+                         "quote_checked": best.get("location") is None and isinstance(best.get("flags", []), list)
+                                          and "evidence_not_in_transcript" not in best.get("flags", [])},
             "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
                            else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
             "needs_review": review,
@@ -577,7 +579,7 @@ def _public(out: dict) -> dict:
             "label_name": ITEMS[h["item_code"]][1] if has_internal_info(h["label_name"]) else h["label_name"],
             "occurrences": h["occurrences"],
             # PM 54차 §4: 모델이 쓴 글(판정 근거, 화면 묘사)은 고객에게 보내지 않는다 — 문장 검사로는 비노출을 보장할 수 없다.
-            # 인용은 고객 영상의 말·제목·설명일 때만, 엔진이 전사문과 어긋난다고 표시하지 않았을 때만 남긴다
+            # 인용은 엔진이 전사문과 대조한 고객 영상의 말만 남긴다(화면 묘사, 제목·설명 인용, 대조 실패·표식 형식 이상은 고정 안내)
             "evidence": {"quote": quote if not frame and h["evidence"]["quote_checked"] else REASON_HIDDEN_MSG,
                          "reason": REASON_HIDDEN_MSG},
             "suggestion": h["suggestion"], "needs_review": h["needs_review"]})

@@ -171,7 +171,7 @@ def test_sentences_about_the_video_are_not_flagged_by_the_text_check(reason):
 def test_customer_speech_quote_is_never_rewritten_but_a_screen_description_is():
     said = "A03L07 점수 73점"
     assert _one(quote=said)["evidence"]["quote"] == said                      # 음성 히트의 인용 = 고객 영상의 말
-    assert _one(quote=said, loc="title")["evidence"]["quote"] == said         # 제목·설명도 고객이 쓴 글
+    assert _one(quote=said, loc="title")["evidence"]["quote"] == cr.REASON_HIDDEN_MSG   # 제목·설명 인용은 엔진이 대조하지 않는다
     for seen in ("위험도 0.82 로 본 장면", "아이가 혼자 길을 건너는 장면"):   # 화면 히트의 인용은 모델이 쓴 장면 설명 — 내용과 무관하게 보내지 않는다
         assert _one(quote=seen, loc="frame", version="risk-labels/v2.4.2")["evidence"]["quote"] == cr.REASON_HIDDEN_MSG
 
@@ -193,6 +193,14 @@ def test_model_written_text_never_reaches_the_customer_whatever_it_says():
 def test_a_quote_the_engine_could_not_find_in_the_transcript_is_not_shown():
     h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
     h.update(evidence="모델이 지어낸 인용", flags=["evidence_not_in_transcript"])
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h])
+    assert cr.build(_job("a" * 32), rep, jr)["hits"][0]["evidence"]["quote"] == cr.REASON_HIDDEN_MSG
+
+
+@pytest.mark.parametrize("flags", [3, "evidence_not_in_transcript", {"a": 1}, None])
+def test_a_malformed_flags_value_is_not_read_as_checked(flags):
+    h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
+    h.update(evidence="확인되지 않은 인용", flags=flags)
     rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h])
     assert cr.build(_job("a" * 32), rep, jr)["hits"][0]["evidence"]["quote"] == cr.REASON_HIDDEN_MSG
 
