@@ -41,7 +41,7 @@ def test_switch_off_or_invalid_uses_0014_functions(w, monkeypatch, val):
 
 # ── 단계 전달·검증 ────────────────────────────────────────────────
 @pytest.mark.parametrize("hdr,stage", [
-    ("risk", "risk"), ("tier2", "tier2"), ("transcribe", "transcribe"), ("genre", "genre"),
+    ("risk", "risk"), ("tier2", "tier2"), ("transcribe", "transcribe"), ("genre", "genre"), ("visual", "visual"),
     (None, "other"), ("", "other"), ("RISK", "other"), (" risk", "other"), ("risk,tier2", "other"), ("x" * 500, "other"),
 ])
 def test_stage_header_allowlist_else_other(w, on, hdr, stage):
@@ -77,7 +77,7 @@ def test_exceeded_is_403_with_errorinfo_and_no_gemini(w, on, where):
     assert json.loads(r["body"])["error"]["message"] == "lavcca-proxy: LLM_BUDGET_EXCEEDED"   # 메시지 형식은 그대로
     info = [d for d in details(r) if d["@type"].endswith("ErrorInfo")]
     assert info == [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "LLM_BUDGET_EXCEEDED",
-                     "domain": "lavcca-proxy", "metadata": {"scope": "risk_reserved", "stage": "tier2"}}]
+                     "domain": "lavcca-proxy", "metadata": {"scope": "risk_reserved", "stage": "tier2", "provider_sent": "false", "reserved": "false"}}]
 
 
 def test_busy_429_has_retryinfo_and_errorinfo(w, on, monkeypatch):
@@ -85,13 +85,21 @@ def test_busy_429_has_retryinfo_and_errorinfo(w, on, monkeypatch):
     w.sb.gate = {"ok": False, "code": "LLM_BUDGET_BUSY", "scope": "job_cap", "stage": "risk"}
     r = llm_proxy.handler(ev(headers={"x-lavcca-stage": "risk"}))
     types = [d["@type"].rsplit(".", 1)[1] for d in details(r)]
-    assert r["statusCode"] == 429 and types == ["RetryInfo", "ErrorInfo"] and details(r)[1]["metadata"]["scope"] == "job_cap"
+    assert r["statusCode"] == 429 and types == ["RetryInfo", "ErrorInfo"] and details(r)[1]["metadata"] == {"scope": "job_cap", "stage": "risk"}   # 기다리면 풀리는 거부에는 '보내지 않음' 표시를 넣지 않는다
+
+
+@pytest.mark.parametrize("fail", [TimeoutError("t"), ConnectionResetError("r")])
+def test_lost_provider_answer_never_claims_not_sent(w, on, fail, monkeypatch):
+    real = llm_proxy._gemini
+    monkeypatch.setattr(llm_proxy, "_gemini", lambda m, method, *a, **k: real(m, method, *a, **k) if method == "countTokens" else (_ for _ in ()).throw(fail))
+    r = llm_proxy.handler(ev(headers={"x-lavcca-stage": "risk"}))
+    assert r["statusCode"] == 504 and "provider_sent" not in r["body"] and "reserved" not in r["body"]
 
 
 def test_old_db_reply_without_scope_defaults(w):
     w.sb.gate = {"ok": False, "code": "LLM_BUDGET_EXCEEDED"}   # 0014 DB(스위치 꺼짐): scope 없음 → job_cap·other
     r = llm_proxy.handler(ev())
-    assert r["statusCode"] == 403 and details(r)[0]["metadata"] == {"scope": "job_cap", "stage": "other"}
+    assert r["statusCode"] == 403 and details(r)[0]["metadata"] == {"scope": "job_cap", "stage": "other", "provider_sent": "false", "reserved": "false"}
 
 
 def test_non_budget_denials_have_only_plain_proxy_errorinfo(w, on):

@@ -27,6 +27,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - 과거 작업은 DB 상태가 `partial` 인 채로 조회 때만 실패로 읽는다. 목록은 `partial` 행의 원본을 읽어 판단하며 확인 전체 시간 상한은 3초다 — 저장소가 느려 확인하지 못한 행은 `finished` 로 보일 수 있다(상세는 항상 `failed`). S-8 "목록은 S3 를 읽지 않는다"의 임시 예외(PM 56차 §3).
 - **선택 칸 `copyright.check_status`(PM 57차 결정):** 실패 결과에만, 저작권을 요청했고 저장된 원본으로 검사 성패를 아는 경우에만 실린다. 값은 `"checked"`(검사는 유효하게 끝났고 결과는 제공하지 않음)·`"failed"`(검사 실패). 지금은 과거 `partial` 작업을 조회 때 실패로 읽는 경우에만 실리고, DB 상태가 `failed` 인 작업은 원본을 읽지 않으므로 칸이 없다. `status`·`level`·`suggestion` 과 그 허용 값은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
 - **선택 칸 `copyright.music_checked`(PM 62차 결정):** 저작권 검사가 끝난 결과(`status: "ok"`)에서 엔진이 음악 분석을 끈 채 검사했다고 기록한 경우에만 `false` 로 실린다. 뜻은 "영상 속 음악은 검사하지 않았다"이며, 이때 `level: "SAFE"` 를 음악까지 안전하다는 뜻으로 표시하면 안 된다. **`true` 는 보내지 않는다** — 엔진의 `music_enabled: true` 는 설정값이고 음악 분석기가 실패해도 true 라서 검사 완료의 증거가 아니다. 칸이 없으면 "모름"이다(기록이 없는 과거 결과 포함). `status`·`level`·`suggestion` 은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
+- **선택 칸 `screen_coverage`(PM 71차 결정, 후보 — 미배포):** `{"scope": "full"|"partial"|"none", "message": "<고객 문구>"}`. 화면을 어디까지 확인했는지 알린다. 엔진 기록(`meta.screen_coverage`)이 있고 화면 분석 상태와 맞을 때만 실린다.
+  - **칸이 없으면 모른다는 뜻이다.** 옛 결과, 소리만 있는 파일, 기록이 어긋난 결과에는 없다. 클라이언트는 문구를 지어내지 않고 아무것도 표시하지 않는다.
+  - 클라이언트는 `message` 를 그대로 보여 준다. `scope` 는 표시 방식(안내·주의)을 고를 때만 쓴다. `full` 도 모든 장면을 봤다는 뜻이 아니다.
+  - 등급·상태·`coverage`·`error` 와 독립이다. 이 칸 때문에 다른 값이 바뀌지 않는다. 저작권 검사의 화면 표본은 포함하지 않는다.
 - **저작권 검사 정상 종료 + 저작권 항목 판정 불가(#195, PM 64·65차):** 엔진이 저작권 항목에 "이미지 검색을 끝내지 못했다"(`risk_scoring.items.B03.search_incomplete: true`)고 기록하면, 새 칸이나 새 값 없이 **기존 값의 다음 조합**으로 답한다.
   - `copyright` 는 그대로다: `status: "ok"`, `level` 은 찾은 등급(`CARE`·`ALERT`·`DANGER`), `suggestion` 포함.
   - `items[]` 의 저작권 항목만 `check_status: "undetermined"`, `check_reason: "undetermined"`, `needs_review: true` 이고, 그 항목의 `level` 은 `copyright.level` 과 **같다.**
@@ -339,6 +343,10 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | **504 UPSTREAM_ERROR** | Proxy(Gemini 응답 못 받음) | 1회(결과 모름) | **모름** | failed → 최악값 · 로그 `billing=unknown` |
 | **502 SIGNER_UPSTREAM** | signer(Proxy 응답 못 받음) | 0회 또는 1회 | **모름** | Proxy 에 닿았으면 그쪽 기록(done 실비 가능), 아니면 행 없음 |
 | Lambda 함수 URL 자체 오류(스로틀 429·런타임 5xx, ErrorInfo 없음) | AWS | 모름 | 모름(관측 0건) | 진행 중이던 행은 pending → 최악값 |
+
+**전송 전 예산 거부의 증거(PM 73차 2절, 로컬 후보):** `LLM_BUDGET_EXCEEDED` 403의 `ErrorInfo.metadata`에만 `provider_sent: "false"`(생성 요청을 보내지 않음, 무료 countTokens 는 있었을 수 있음)와 `reserved: "false"`(그 call_id 의 `llm_calls` 행 없음)를 넣는다.
+엔진은 403 · `domain=lavcca-proxy` · `reason=LLM_BUDGET_EXCEEDED` · 두 값 모두 `"false"` 일 때만, 추가 화면을 뺀 기존 화면으로 **한 번** 더 요청한다(새 call_id, 같은 상한). 하나라도 없으면 재요청하지 않는다. BUSY·502·504·시간 초과·연결 끊김·공급자 오류에는 넣지 않는다 — 기존 자동 재전송 금지 그대로.
+**배포 순서(필수): 이 Proxy 가 먼저, 화면을 채우는 엔진(fix72 이후)이 나중.** 옛 Proxy 에 새 엔진이면 상한 직전 영상에서 채운 요청이 거부되고 보호가 켜지지 않아 화면 판정을 모두 잃는다(fix71 은 같은 예산에서 정상). 되돌릴 때는 엔진을 먼저 되돌린다.
 
 규칙: **결과 불명확은 과금 없음으로 처리하지 않는다.** 원장은 최악값(0012 `greatest(cost, max_usd)`)으로 세므로 작업 상한은 넘지 않는다.
 "내부 이중 정산 방지"(같은 call_id 409, 최악값 정산)와 "공급자 중복 비용 방지"는 다르다 — 1단계는 후자를 막지 못한다(응답 유실 뒤 재시도 = 공급자 과금 2번, `test_response_lost_after_provider_charged_is_duplicate_cost_on_retry`).
