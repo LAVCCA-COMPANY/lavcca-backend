@@ -44,6 +44,8 @@ begin
   -- 상한: 남은 몫보다 큰 호출은 거부(공용 예약엔 Sandbox 정책 사본이 없어 보호 몫 0, 상한 = 예약 LLM 몫)
   r := public.lavcca_public_llm_gate('t18_p1', a, pg_temp.cid(2), 'gemini-2.5-pro', 1.0, 'risk');
   assert (r->>'ok')::boolean or pg_temp.code(r) in ('LLM_BUDGET_EXCEEDED', 'LLM_BUDGET_BUSY'), 'gate 1.0';
+  -- PM 73차 2절: 거부된 요청은 행도 예약도 남기지 않는다
+  assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED', 'gate 1.0 거부(행 0 은 아래에서 표를 읽을 수 있는 역할로 확인): ' || r::text;
   if (r->>'ok')::boolean then perform public.lavcca_public_llm_record(pg_temp.cid(2), 'failed', null, null, null, null); end if;
   assert public.lavcca_public_job_update('t18_p1', a, jsonb_build_object('report_prefix',
            's3://lavcca-dev-datalake/ai-output/t18_p1/attempts/' || a || '/')) = 1, 'report_prefix(ai-output)';
@@ -55,6 +57,9 @@ begin
   assert public.lavcca_public_add_steps('t18_p1', a, '[{"job_id": "t18_p1", "name": "probe", "sec": 1.5}]') = 1, 'steps';
 end $$;
 reset role;
+do $$ begin
+  assert (select count(*) || '/' || count(*) filter (where status = 'pending') from public.llm_calls where job_id = 't18_p1') = '1/0', '거부된 요청(cid 2)은 행도 진행 중 예약도 없음';
+end $$;
 
 -- ── 2. 교차 lane 차단 ─────────────────────────────────────────────
 set local role lavcca_llm_proxy_public;
