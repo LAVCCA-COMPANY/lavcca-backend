@@ -1003,7 +1003,16 @@ def test_tier2_hold_keeps_grades_and_is_partial():
     assert "Tier2" not in json.dumps(out, ensure_ascii=False) and "unverified" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("adjudicated", [[], None, "깨진 값", [{"adjudication": "ok"}]])
+def test_unreadable_danger_label_is_partial_without_a_confirmed_hit():   # D60-07
+    rej = {"adjudication": "label_rejected", "label_record": "unknown_label", "is_controversy": True, "severity": "DANGER"}
+    out = _held(adjudicated=[rej])
+    assert out["status"] == "partial" and out["error"]["message"] == cr.GRADES_KEPT_MSG
+    assert out["hits"] == [] and not [i for i in out["items"] if i["level"] == "DANGER"]
+    assert "label" not in json.dumps(out["error"]) and "unknown_label" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("adjudicated", [[], None, "깨진 값", [{"adjudication": "ok"}],
+                                         [{"adjudication": "label_rejected", "severity": "CAUTION"}]])
 def test_tier2_hold_text_without_a_matching_record_is_not_trusted(adjudicated):
     out = _held(adjudicated=adjudicated)
     assert all(a["level"] is None for a in out["axes"].values())

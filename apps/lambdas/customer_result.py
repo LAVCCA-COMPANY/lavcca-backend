@@ -712,7 +712,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     two_tier = report.get("two_tier")
     adjudicated = two_tier.get("adjudicated") if isinstance(two_tier, dict) else None
     held_only = (err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and isinstance(adjudicated, list)
-                 and any(isinstance(a, dict) and a.get("adjudication") == "unverified" for a in adjudicated))
+                 and any(isinstance(a, dict) and (a.get("adjudication") == "unverified"
+                                                  # D60-07: 라벨을 읽지 못해 기각된 DANGER(worker.tier2_held_entry 와 같다)
+                                                  or (a.get("adjudication") == "label_rejected" and a.get("severity") == "DANGER"))
+                         for a in adjudicated))
     hidden = (not budget_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not budget_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
