@@ -112,6 +112,17 @@ Parameters:
     Type: String
     Default: "2"
     AllowedValues: ["1", "1.5", "2", "3"]
+  # Engine cost estimate (jobs.llm_cost_usd -> settlement). Per 1K tokens, not per 1M; the pattern rejects 0.1 or more.
+  PricePer1kIn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^0\.0[0-9]*[1-9][0-9]*$'
+    Description: USD per 1K input tokens of the main Gemini model. Empty = engine default. Set together with PricePer1kOut (PM confirms prices).
+  PricePer1kOut:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^0\.0[0-9]*[1-9][0-9]*$'
+    Description: USD per 1K output tokens (thinking included). Empty = engine default.
 
 Rules:
   PublicProxyInputs:   # 켤 때 빠진 값이 있으면 change set 단계에서 거부(배포 뒤 실패 대신)
@@ -125,8 +136,15 @@ Rules:
         AssertDescription: LlmPricesPer1M is required when PublicLlmProxy=true
       - Assert: !Not [!Equals [!Ref ImageDigest, ""]]
         AssertDescription: PublicLlmProxy=true needs a promoted ImageDigest that contains sandbox_signer.py
+  PricesTogether:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref PricePer1kIn, ""], !Equals [!Ref PricePer1kOut, ""]]
+          - !And [!Not [!Equals [!Ref PricePer1kIn, ""]], !Not [!Equals [!Ref PricePer1kOut, ""]]]
+        AssertDescription: Set PricePer1kIn and PricePer1kOut together, or leave both empty.
 
 Conditions:
+  HasPrices: !Not [!Equals [!Ref PricePer1kIn, ""]]
   CreateOidc: !Equals [!Ref CreateGitHubOidcProvider, "true"]
   UseDigest: !Not [!Equals [!Ref ImageDigest, ""]]
   ProxyOn: !Equals [!Ref PublicLlmProxy, "true"]
@@ -459,6 +477,9 @@ Resources:
             - !If [ProxyOn, { Name: GEMINI_API_KEY, Value: public-proxy-dummy }, !Ref AWS::NoValue]
             - !If [ProxyOn, { Name: SUPABASE_URL, Value: "http://127.0.0.1:8787" }, !Ref AWS::NoValue]
             - !If [ProxyOn, { Name: SUPABASE_SERVICE_ROLE_KEY, Value: public-proxy-dummy }, !Ref AWS::NoValue]
+            # Omitted when empty: an empty string stops the engine at import (float("")).
+            - !If [HasPrices, { Name: PRICE_PER_1K_IN, Value: !Ref PricePer1kIn }, !Ref AWS::NoValue]
+            - !If [HasPrices, { Name: PRICE_PER_1K_OUT, Value: !Ref PricePer1kOut }, !Ref AWS::NoValue]
           # Every key listed here must exist in the secret JSON or the task fails to start.
           Secrets:
             - !If [ProxyOn, !Ref AWS::NoValue, { Name: GEMINI_API_KEY, ValueFrom: !Sub "${WorkerSecret}:GEMINI_API_KEY::" }]

@@ -61,7 +61,7 @@ def test_worker_default_off_equals_main():
     if old is None:
         import pytest
         pytest.skip("origin/main 없음")
-    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False}   # 병합 뒤에는 main 에도 ProxyOn 조건이 있다
+    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False}   # 병합 뒤에는 main 에도 두 조건이 있다
     assert rendered(_now("lavcca-worker-dev.yaml"), off) == rendered(old, off)
 
 
@@ -75,7 +75,7 @@ def test_api_default_off_equals_main():
 
 
 def test_worker_on_has_no_real_llm_or_service_keys():
-    r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True})
+    r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True, "HasPrices": False})
     signer, worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"]
     assert signer["Name"] == "signer" and signer["EntryPoint"] == ["python", "sandbox_signer.py"] and "Secrets" not in signer
     assert worker["DependsOn"] == [{"ContainerName": "signer", "Condition": "HEALTHY"}]
