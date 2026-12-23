@@ -839,3 +839,20 @@ def test_casedb_search_keeps_codes_only_and_records_what_it_rejected():
     assert out["llm_budget_exceeded"] == [OPT]
     assert out["llm_result_unknown"][0]["reason"] == "UNKNOWN_CODE" and out["llm_result_unknown"][0]["model"] == "gemini-2.5-flash"
     assert out["rejected"] == [{"list": "llm_budget_exceeded", "stage": "other", "purpose": "risk"}, {"list": "llm_budget_exceeded"}]
+
+
+@pytest.mark.parametrize("idx", [{"status": "matched", "llm_budget_exceeded": [{**OPT, "purpose": "risk"}]}, "깨진 값"])
+def test_rejected_evidence_survives_report_exception(tmp_path, monkeypatch, idx):
+    """PM 5항(T8): 리포트 생성이 예외로 끝나도 원본은 _internal/report.json 에, 필수 실패로 읽은 사실은 job_result.json 에 남는다."""
+    import json
+    def analyze(out):
+        rep, p = _report(out)
+        rep["meta"]["similar_index"] = idx
+        Path(p).write_text(json.dumps(rep), encoding="utf-8")
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    monkeypatch.setattr(sys.modules["mvp_ver_1_9_3"], "finalize_reports", lambda *a, **k: 1 / 0)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"], res["quality"]["llm_budget_exceeded"]) == (1, "failed", ["other"])
+    raw = {k: p for p, k in worker.upload_layout((tmp_path / "out").resolve(), res["outputs"])}["_internal/report.json"]
+    assert json.loads(raw.read_text(encoding="utf-8"))["meta"]["similar_index"] == idx

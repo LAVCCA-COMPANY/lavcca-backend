@@ -703,6 +703,8 @@ def run_job(args) -> dict:
             **({"genre": args.genre} if args.genre else {}))   # 안 골랐으면 인자를 안 넘긴다(장르 인자 없는 엔진과도 동작)
         search = casedb_search((report or {}).get("meta") or {})
         result["casedb"] = {"search": search}   # 리포트 생성이 실패해도 증거는 남게 분석 직후에. 내려받기 결과는 similar_cases_index 그대로
+        result["outputs"]["json"] = json_path   # 생성이 예외로 끝나도 원본은 _internal/report.json 이름으로 올라간다
+        result["quality"] = quality_issues(report or {})[0]   # 필수 실패로 읽은 사실. 저작권 결과를 합친 뒤 아래에서 다시 계산한다
 
         copyright_results = steps.run("copyright_wait", runner.result) if runner else None
         if runner:
