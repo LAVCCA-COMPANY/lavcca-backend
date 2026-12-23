@@ -224,7 +224,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 4)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -247,7 +247,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 20)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -270,7 +270,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 30)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "add_context",
@@ -293,7 +293,7 @@
      ],
      "evidence": {
       "quote": "(가상 제목)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -772,7 +772,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 8)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -1768,7 +1768,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 3)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -2534,7 +2534,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 4)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -2557,7 +2557,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 20)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",
@@ -2580,7 +2580,7 @@
      ],
      "evidence": {
       "quote": "(가상 자막 30)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "add_context",
@@ -2603,7 +2603,7 @@
      ],
      "evidence": {
       "quote": "(가상 제목)",
-      "reason": "(판정 이유)"
+      "reason": "판정 근거 문장을 표시할 수 없습니다. 표시된 구간과 편집 제안을 확인해 주세요."
      },
      "suggestion": {
       "action": "rephrase",

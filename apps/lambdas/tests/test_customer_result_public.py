@@ -163,16 +163,44 @@ def test_reason_with_internal_marks_becomes_the_fixed_notice(reason):
                                     "평점 1.5를 준 손님을 비난합니다.", "패션 모델을 비하합니다.",
                                     "YouTube 채널을 비난하는 발언입니다.", "iPhone 사용자를 조롱합니다.", "K-pop 가수를 조롱합니다.",
                                     "MP3 불법 복제를 권합니다.", "영어 욕설 fuck이 그대로 들립니다.", "Instagram 계정의 신상을 공개합니다."])
-def test_sentences_about_the_video_stay_as_written(reason):
-    assert _one(reason=reason)["evidence"]["reason"] == reason
+def test_sentences_about_the_video_are_not_flagged_by_the_text_check(reason):
+    """문장 검사(라벨 이름·장르 이름에 쓴다)가 정상 문장을 내부 표기로 보지 않는다. 판정 근거는 검사와 무관하게 내보내지 않는다."""
+    assert not cr.has_internal_info(reason) and _one(reason=reason)["evidence"]["reason"] == cr.REASON_HIDDEN_MSG
 
 
 def test_customer_speech_quote_is_never_rewritten_but_a_screen_description_is():
     said = "A03L07 점수 73점"
     assert _one(quote=said)["evidence"]["quote"] == said                      # 음성 히트의 인용 = 고객 영상의 말
     assert _one(quote=said, loc="title")["evidence"]["quote"] == said         # 제목·설명도 고객이 쓴 글
-    frame = _one(quote="위험도 0.82 로 본 장면", loc="frame", version="risk-labels/v2.4.2")
-    assert frame["evidence"]["quote"] == cr.REASON_HIDDEN_MSG                 # 화면 히트의 인용은 모델이 쓴 장면 설명
+    for seen in ("위험도 0.82 로 본 장면", "아이가 혼자 길을 건너는 장면"):   # 화면 히트의 인용은 모델이 쓴 장면 설명 — 내용과 무관하게 보내지 않는다
+        assert _one(quote=seen, loc="frame", version="risk-labels/v2.4.2")["evidence"]["quote"] == cr.REASON_HIDDEN_MSG
+
+
+def test_model_written_text_never_reaches_the_customer_whatever_it_says():
+    """PM 54차 §4: 모델이 쓴 판정 근거는 문장 검사를 통과하든 말든 고객 응답에 없다. 등급·시간·제안·항목 수는 그대로."""
+    mark = "ZXQV-모델이-쓴-글"
+    h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
+    h.update(reason=mark + " 근거", score_note=mark + " 내부 메모")
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h])
+    inner, pub = cr.build_internal(_job("a" * 32), rep, jr), cr.build(_job("a" * 32), rep, jr)
+    assert mark not in json.dumps(pub, ensure_ascii=False) and mark in json.dumps(inner, ensure_ascii=False)   # 안쪽 모양에는 그대로
+    hit = pub["hits"][0]
+    assert hit["evidence"] == {"quote": "(인용)", "reason": cr.REASON_HIDDEN_MSG}
+    assert (hit["hit_level"], hit["occurrences"], hit["suggestion"]) == tuple(inner["hits"][0][k] for k in ("hit_level", "occurrences", "suggestion"))
+    assert [i["hit_count"] for i in pub["items"]] == [i["hit_count"] for i in inner["items"]]
+
+
+def test_a_quote_the_engine_could_not_find_in_the_transcript_is_not_shown():
+    h = _hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)
+    h.update(evidence="모델이 지어낸 인용", flags=["evidence_not_in_transcript"])
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[h])
+    assert cr.build(_job("a" * 32), rep, jr)["hits"][0]["evidence"]["quote"] == cr.REASON_HIDDEN_MSG
+
+
+def test_a_clean_result_gets_no_evidence_sentence():
+    rep, jr = _engine(items={}, hits=[])
+    out = cr.build(_job("a" * 32), rep, jr)
+    assert out["hits"] == [] and cr.REASON_HIDDEN_MSG not in json.dumps(out, ensure_ascii=False)
 
 
 def test_label_name_with_a_code_falls_back_to_the_item_name():

@@ -444,7 +444,9 @@ def _hits(job_id, scoring, frames=False) -> list:
             "item_code": item, "axis": ITEMS[item][0],
             "hit_score": float(Decimal(str(best["score"])).quantize(Decimal("0.1"), ROUND_HALF_UP)),   # D1(round 금지)
             "hit_level": best["level"], "occurrences": occ,
-            "evidence": {"quote": best["evidence"], "reason": best["reason"]},
+            # quote_checked = 엔진이 인용을 전사문과 대조해 어긋남 표식(evidence_not_in_transcript)을 남기지 않았다
+            "evidence": {"quote": best["evidence"], "reason": best["reason"],
+                         "quote_checked": not (isinstance(best.get("flags"), list) and "evidence_not_in_transcript" in best["flags"])},
             "suggestion": (_suggest(FRAME_SUGGESTION.get(item, _DEFAULT_FRAME_SUGGESTION), best["level"], None, review) if frame
                            else _suggest(SUGGESTION.get(item, _DEFAULT_SUGGESTION), best["level"], best.get("location"), review)),
             "needs_review": review,
@@ -558,7 +560,8 @@ def _proven_stages(report, key, risk_marked, own_records=True):
 def _public(out: dict) -> dict:
     """안쪽 모양 → 고객 결과(lavcca.result/v2). 고객에게 나가는 값은 전부 여기서 정한다(ai#49):
     engine(엔진·규칙 버전)·genre.code·label_code·hit_score 삭제, 항목 코드 → item_id, hit_id → 결과 안 순번(라벨 정보 없음),
-    모델이 쓴 문장(근거, 화면 히트의 인용, 라벨 이름)에 내부 표기가 있으면 고정 안내·항목 이름으로 바꾼다."""
+    모델이 쓴 문장(판정 근거, 화면 히트의 인용)은 내용과 무관하게 고정 안내로 바꾼다(PM 54차). 엔진 고정 표에서 오는
+    라벨 이름·장르 이름은 내부 표기가 보일 때만 항목 이름·null 로 바꾼다."""
     def ids(codes):
         return [ITEM_ID[c] for c in codes]
 
@@ -568,13 +571,15 @@ def _public(out: dict) -> dict:
     hits = []
     for n, h in enumerate(out["hits"], 1):
         frame = any(o["location"] == "frame" for o in h["occurrences"])   # 화면 히트의 인용은 모델이 쓴 장면 설명이다
-        quote, reason = h["evidence"]["quote"], h["evidence"]["reason"]
+        quote = h["evidence"]["quote"]
         hits.append({
             "hit_id": f"hit-{n}", "item_id": ITEM_ID[h["item_code"]], "axis": h["axis"], "hit_level": h["hit_level"],
             "label_name": ITEMS[h["item_code"]][1] if has_internal_info(h["label_name"]) else h["label_name"],
             "occurrences": h["occurrences"],
-            "evidence": {"quote": REASON_HIDDEN_MSG if frame and has_internal_info(quote) else quote,
-                         "reason": REASON_HIDDEN_MSG if has_internal_info(reason) else reason},
+            # PM 54차 §4: 모델이 쓴 글(판정 근거, 화면 묘사)은 고객에게 보내지 않는다 — 문장 검사로는 비노출을 보장할 수 없다.
+            # 인용은 고객 영상의 말·제목·설명일 때만, 엔진이 전사문과 어긋난다고 표시하지 않았을 때만 남긴다
+            "evidence": {"quote": quote if not frame and h["evidence"]["quote_checked"] else REASON_HIDDEN_MSG,
+                         "reason": REASON_HIDDEN_MSG},
             "suggestion": h["suggestion"], "needs_review": h["needs_review"]})
     cov = out["coverage"]
     pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS}
