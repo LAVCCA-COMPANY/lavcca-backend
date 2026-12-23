@@ -353,9 +353,9 @@ def test_run_records_status_write_errors(tmp_path, monkeypatch, capsys):
     assert "sb_secret_TEST" not in raw and "sb_secret_TEST" not in capsys.readouterr().out
 
 
-def test_run_retry_later_on_transient_error(tmp_path, monkeypatch):
+def test_run_retry_later_on_unbilled_transient_error(tmp_path, monkeypatch):
     def analyze(out):
-        raise TransientAPIError("Gemini 전사 일시 장애: 429 RESOURCE_EXHAUSTED", 42.0)
+        raise TransientAPIError("Gemini 전사 일시 장애: 429 RESOURCE_EXHAUSTED lavcca-proxy: LLM_BUDGET_BUSY", 42.0)
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
     assert (code, res["status"], res["retry_after_sec"]) == (75, "retry_later", 42.0)
@@ -385,13 +385,13 @@ def test_run_failed_on_permanent_gap(tmp_path, monkeypatch):
     assert res["outputs"]["pdf"]                 # 리포트는 남긴다(로그·디버깅용)
 
 
-def test_run_retry_later_on_transient_gap(tmp_path, monkeypatch):
+def test_run_transient_gap_is_not_rerun(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(
         out, natam="failed", natam_transient=True,
         adjudicated=[{"adjudication": "unverified", "transient": True}]))
     code, res = _run(tmp_path, monkeypatch)
-    assert (code, res["status"]) == (75, "retry_later")
-    assert "일시 장애" in res["error"]
+    assert (code, res["status"]) == (1, "failed") and "retry_after_sec" not in res   # PM 60차: 미과금을 입증하지 못하면 재실행 없음
+    assert res["error"].startswith("LLM_RESULT_UNKNOWN: 전 항목 미판정") and "일시 장애" in res["error"]
 
 
 # ── P0(12/6): ai risk-labels/v2.3 의 partial(축 일부 미검사·판정 불가)이 깨끗한 ok 로 끝나지 않는다 ──
@@ -411,11 +411,11 @@ def test_quality_issues_partial_axis():
     assert worker.quality_issues({"meta": meta})[1:] == ([], [])   # 영구 미검사는 재시도 안 함 → partial
 
 
-def test_run_partial_transient_axis_is_retry_later(tmp_path, monkeypatch):
+def test_run_partial_transient_axis_without_valid_judgment_is_failed(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
     code, res = _run(tmp_path, monkeypatch)
-    assert (code, res["status"]) == (75, "retry_later")
-    assert "B" in res["error"]
+    assert (code, res["status"]) == (1, "failed")
+    assert res["error"].startswith("LLM_RESULT_UNKNOWN: ") and "B" in res["error"] and "SAFE" in res["error"]
 
 
 @pytest.mark.parametrize("failed_axes", [["C"], []])   # 영구 축 미검사 / UNCERTAIN 항목만
@@ -498,6 +498,14 @@ def test_require_env(monkeypatch):
 
 
 # ── 제한 시간·중지 신호 ────────────────────────────────────────────────
+def test_sigterm_before_engine_start_can_be_rerun(tmp_path, monkeypatch):
+    import signal
+    _fake_engine(monkeypatch, lambda out: pytest.fail("엔진이 시작됐음"))
+    monkeypatch.setattr(worker, "probe_duration", lambda *a, **k: signal.raise_signal(signal.SIGTERM))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (75, "retry_later")
+
+
 def test_run_interrupted_by_sigterm(tmp_path, monkeypatch):
     import signal
 
@@ -507,7 +515,7 @@ def test_run_interrupted_by_sigterm(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, analyze)
     before = signal.getsignal(signal.SIGTERM)
     code, res = _run(tmp_path, monkeypatch)
-    assert (code, res["status"]) == (75, "retry_later") and "SIGTERM" in res["error"]
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("태스크 중지 요청(SIGTERM)")   # PM 61차: 과금 여부 모름
     assert worker._last_deadline.interrupted
     assert signal.getsignal(signal.SIGTERM) == before      # 처리기는 원래대로
     assert worker._last_deadline._hard.finished.is_set()    # 강제 종료 타이머 취소
@@ -650,7 +658,10 @@ def _held_run(tmp_path, monkeypatch, adjudicated, scoring, natam="ok", **meta):
     ("보류 + 위험 없음", [PERM], _judged(A01="SAFE", B01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: Tier2 판정 보류 1건")),
     ("보류 + 위험 있음", [PERM, {"is_controversy": True}], _judged(A01="DANGER"), "ok", {}, (0, "partial", "Tier2 판정 보류: ")),
     ("보류 + 일시 장애", [PERM, TRANS], _judged(A01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: Tier2 일시 장애 1건, Tier2 판정 보류 1건")),
-    ("일시 장애만", [TRANS], _judged(A01="SAFE"), "ok", {}, (75, "retry_later", "Gemini 일시 장애")),
+    ("일시 장애만", [TRANS], _judged(A01="SAFE"), "ok", {}, (0, "partial", "Tier2 판정 보류: Tier2 일시 장애 1건")),   # PM 60차: 재실행 없이 결과를 남긴다
+    ("일시 장애만 + 0건", [TRANS], _judged(A01=None, B01=None), "partial", {}, (1, "failed", "LLM_RESULT_UNKNOWN: ")),
+    ("축 일시 장애만", [], _judged(A01="SAFE", B01=None), "partial", {"natam_failed_axes": ["B"], "natam_transient": True},
+     (0, "partial", "NATAM 일부 미검사: B축")),
     ("보류 + 축 일부 미검사", [PERM], _judged(A01="SAFE", B01=None), "partial", {"natam_failed_axes": ["B"]}, (0, "partial", "NATAM 일부 미검사: B축")),
     ("보류 + 축 일시 장애", [PERM], _judged(A01="SAFE", B01=None), "partial",
      {"natam_failed_axes": ["B"], "natam_transient": True}, (0, "partial", "NATAM 일부 미검사: B축")),
@@ -782,16 +793,19 @@ def test_result_unknown_found_in_wrapped_cause(tmp_path, monkeypatch):
     assert res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: ")
 
 
-@pytest.mark.parametrize("msg", ["Gemini 전사 일시 장애: 429 RESOURCE_EXHAUSTED lavcca-proxy: LLM_BUDGET_BUSY",
-                                 "Gemini 전사 일시 장애: 503 UNAVAILABLE overloaded",
-                                 "Gemini 전사 일시 장애: 503 lavcca-proxy: UNAVAILABLE",
-                                 "Gemini 전사 일시 장애: UPSTREAM_ERROR 단어만 있고 Proxy 표시 없음"])
-def test_other_transient_errors_keep_retry_later(tmp_path, monkeypatch, msg):
+@pytest.mark.parametrize("msg,want", [
+    ("429 RESOURCE_EXHAUSTED lavcca-proxy: LLM_BUDGET_BUSY", "retry_later"),   # Proxy 가 보내기 전에 거절 = 과금 없음
+    ("429 lavcca-proxy: TOO_MANY_INFLIGHT", "retry_later"), ("429 lavcca-proxy: COUNT_TOKENS_RATE", "retry_later"),
+    ("502 lavcca-proxy: COUNT_TOKENS_FAILED", "retry_later"),
+    ("503 UNAVAILABLE overloaded", "failed"), ("500 INTERNAL", "failed"), ("429 RESOURCE_EXHAUSTED", "failed"),   # 상태 코드만으로는 모른다
+    ("503 lavcca-proxy: UNAVAILABLE", "failed"), ("LLM_BUDGET_BUSY 단어만 있고 Proxy 표시 없음", "failed")])
+def test_transient_error_is_rerun_only_when_unbilled(tmp_path, monkeypatch, msg, want):
     def analyze(out):
-        raise TransientAPIError(msg, 30.0)
+        raise TransientAPIError("Gemini 전사 일시 장애: " + msg, 30.0)
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
-    assert (code, res["status"], res["retry_after_sec"]) == (75, "retry_later", 30.0)
+    assert (code, res["status"], res.get("retry_after_sec")) == ((75, "retry_later", 30.0) if want == "retry_later" else (1, "failed", None))
+    assert res["error"].startswith(worker.RESULT_UNKNOWN) is (want == "failed")
 
 
 def test_budget_wins_over_result_unknown(tmp_path, monkeypatch):
@@ -836,9 +850,9 @@ def test_meta_result_unknown_without_gap_keeps_status(tmp_path, monkeypatch):
     assert _run(tmp_path, monkeypatch)[1]["status"] == "ok"
 
 
-def test_engine_without_unknown_meta_keeps_retry_later(tmp_path, monkeypatch):
+def test_engine_without_unknown_meta_is_not_rerun(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
-    assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 옛 엔진 호환
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "failed"     # 옛 엔진도 재실행 없음(유효한 판정 정보가 없는 결과)
 
 
 # ── ai #51(PM 136차): 선택 기능(사례 검색·요약) 실패는 작업 상태에 반영하지 않고 job_result.json 에 증거만 남긴다 ─────
@@ -851,7 +865,7 @@ T2 = [{"is_controversy": False, "adjudication": "unverified", "transient": True}
     ([OPT], [], [], "ok"),                       # 단독 실패 → 재투입 없음
     ([], [UNK_OPT], [], "ok"),
     ([OPT], [UNK_OPT], [], "ok"),
-    ([], [], T2, "retry_later"),                 # 기존 정책
+    ([], [], T2, "failed"),                     # PM 60차: 미과금을 입증하지 못한 일시 장애 → 재투입 안 함
     ([], [UNK_OPT], T2, "partial"),              # 과금 불명확 동반 → 재투입 안 함(PM 12-23)
     ([OPT], [], T2, "partial"),                  # 예산 초과 동반 → 재투입 안 함
     ([OPT], [UNK_OPT], T2, "partial"),
@@ -868,7 +882,7 @@ def test_optional_failures(tmp_path, monkeypatch, budget, unknown, adj, want):
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
     assert res["status"] == want and (code == 75) == (want == "retry_later")
-    if adj and want == "partial" and budget in ([], [OPT]) and unknown in ([], [UNK_OPT]):   # 정산 표시·고객 등급이 필수 실패로 읽지 않는 앞머리
+    if adj and (budget or unknown) and want == "partial" and budget in ([], [OPT]) and unknown in ([], [UNK_OPT]):   # 정산 표시·고객 등급이 필수 실패로 읽지 않는 앞머리
         assert res["error"].startswith("판정 누락: Tier2 일시 장애 1건") and "SAFE" in res["error"]
         assert (res["casedb"]["search"]["llm_budget_exceeded"], res["casedb"]["search"]["llm_result_unknown"]) == (budget, unknown)
     if want == "ok":
@@ -973,9 +987,10 @@ def test_permanent_failure_does_not_get_the_exempt_wording(tmp_path, monkeypatch
     assert res["status"] == "failed" and res["error"].startswith("LLM_") and "일부 미판정(단계" in res["error"]
 
 
-def test_all_judgments_failed_transiently_still_retries(tmp_path, monkeypatch):
+def test_all_judgments_failed_transiently_is_failed(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, natam="failed", natam_transient=True))
-    assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 불명확·예산이 없으면 기존 정책 그대로
+    res = _run(tmp_path, monkeypatch)[1]
+    assert res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: 전 항목 미판정")   # 한도 면제 자격은 그대로
 
 
 # ── PM 59차: 보낸 뒤 응답을 잃으면(과금 여부 모름) 작업 전체를 다시 돌리지 않는다. 연결 전 실패는 전처럼 retry_later ─────
@@ -1024,8 +1039,8 @@ SOFT = [{"adjudication": "unverified", "transient": True}]
     (dict(natam="partial"), "partial"),
     (dict(natam="failed"), "failed"),
     (dict(adjudicated=ONE_HELD), "failed"),        # 유효한 판정 정보가 없는 보류
-    (dict(natam="failed", natam_transient=True), "retry_later"),
-    (dict(adjudicated=SOFT), "retry_later"),
+    (dict(natam="failed", natam_transient=True), "failed"),   # 과금 여부 모름(PM 60차)
+    (dict(adjudicated=SOFT), "failed"),
 ])
 def test_pdf_failure_never_changes_status(tmp_path, monkeypatch, pdf, report, want):
     """PDF 가 있을 때와 상태·오류·종료 코드가 같다. 업로드 목록에는 report.pdf 가 없다."""

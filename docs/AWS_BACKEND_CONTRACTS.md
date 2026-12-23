@@ -126,11 +126,12 @@ r3.5 에서 정할 것: 고객 결과 JSON 의 위치(`failure` 객체), D6 `LEG
 | SQS 중복 전달·지연 재전송과 원본이 함께 | dispatcher 가 RunTask **전에** `queued→running`(started_at) 조건부 갱신으로 잡는다. 못 잡으면 태스크 없이 메시지만 지움 |
 | 이미 실행·끝난 작업의 메시지 | 같은 규칙으로 무시(상태 그대로) |
 | RunTask 가 확실히 실패(`failures` 응답, 4xx 거부) | `running→queued` 되돌림 후 재시도 |
-| RunTask 결과를 모름(응답 시간 초과·5xx·연결 끊김) | **재시도하지 않는다** — `running` 유지, 메시지 삭제. 떴으면 그 워커 1개, 안 떴으면 reconcile 이 10분 뒤 한 번 재투입. (재시도 + RunTask 전 `startedBy` 확인은 ECS 조회 지연에 뚫려 이중 실행 — 2026-12-02 장애 주입으로 재현) |
+| RunTask 결과를 모름(응답 시간 초과·5xx·연결 끊김) | **재시도하지 않는다** — `running` 유지, 메시지 삭제. 떴으면 그 워커 1개, 태스크가 없으면 reconcile 이 10분 뒤 `failed`(뜨지 않았음을 입증할 수 없다 — 자동 재투입 없음, PM 61차). (재시도 + RunTask 전 `startedBy` 확인은 ECS 조회 지연에 뚫려 이중 실행 — 2026-12-02 장애 주입으로 재현) |
 
 고착 재조정(`dispatcher.reconcile`, 10분 일정, 장애 주입 테스트 `tests/test_fault_injection.py`):
 - 잡은 뒤 RunTask 전에 Lambda 가 죽어 `running` 인데 **이 작업의 태스크(`startedBy=job-<id>`)가 없고** 10분이 지났으면 → 한 번 `queued` 로 되돌려 메시지를 다시 넣는다(`jobs.error` 에 표시). 또 그러면 `failed`(무한 반복 없음).
-- 태스크가 살아 있는데 `running` 이 2시간을 넘으면(워커 제한 3600초 + 유예 300초보다 길게) → `StopTask` → task_stopped 가 `failed`. 워커가 SIGTERM 을 처리하면 `retry_later` 로 끝난다.
+- dispatcher 는 RunTask 직전에 `jobs.error` 에 `디스패치: 태스크 시작 요청함`을 남긴다. 이 표시가 있는데 태스크가 없으면 이미 돌았을 수 있다 → 다시 넣지 않고 `failed`(`디스패치 중단(태스크 없음)`, PM 61차 3절). **배포할 때:** 표시 없이 실행 중이던 작업은 전처럼 1회 재투입될 수 있으므로 `running` 0건에서 배포한다.
+- 태스크가 살아 있는데 `running` 이 2시간을 넘으면(워커 제한 3600초 + 유예 300초보다 길게) → `StopTask` → task_stopped 가 `failed`. 워커가 SIGTERM 을 처리하면 `failed` 로 끝난다(엔진 시작 전이면 `retry_later`).
 - 2시간을 넘었는데 태스크가 없으면(중지 이벤트 유실 등) → 재투입하지 않고 `failed`(시간 초과 작업을 다시 돌리지 않는다).
 - `queued` 가 제출(`submitted_at`) 후 6시간을 넘으면(메시지 유실) → `failed`. 모든 갱신은 상태 + `started_at` 조건부라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.
 
@@ -165,7 +166,7 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 사용자 취소(0016 뒤): API 가 uploading·queued·retry_later·running → canceled(이전 상태 조건부, 본인 작업만). reconcile 이 최근(RUNNING_MAX_SEC 안) 취소된 작업의 살아 있는 태스크를 StopTask(사유 `lavcca: 사용자 취소`), task_stopped 가 실제 실행분을 정산하고 canceled 는 그대로 둔다. 워커는 최종 기록이 0행이면 같은 시도의 canceled 행에 `llm_cost_usd` 만 남긴다(결과 비공개).
 관리자 재처리(`dispatcher.redrive`, 배포 형태는 PM 승인 후): failed → queued, 승인 기록 필수·기본 dry run·5건·작업당 실행 2회 미만, 이전 오류는 error 에 보존, submitted_at 새로, 새 실행은 새 예약(예산 경로 그대로). DLQ 메시지는 지우지 않는다.
 
-배포 형태(2026-12-18 PR, 배포는 PM 승인 후): Lambda `lavcca-dev-redrive`(핸들러 `dispatcher.redrive`) — 트리거·리소스 정책 없음(`lambda:InvokeFunction` 권한 있는 관리자만 직접 호출), 역할 `LavccaRedriveLambdaRole` = 작업 큐 SendMessage·Supabase 비밀 읽기·자기 로그만(ECS·S3 없음), 감사 로그 90일, 예약 동시 실행 없음(계정 할당량 보존). **R-D4**: error 가 `LLM_RESULT_UNKNOWN` 인 작업은 `"allow_unknown_result": true`(불리언)를 함께 줘야만 재처리 — 재처리는 분석 전체를 새로 과금한다.
+배포 형태(2026-12-18 PR, 배포는 PM 승인 후): Lambda `lavcca-dev-redrive`(핸들러 `dispatcher.redrive`) — 트리거·리소스 정책 없음(`lambda:InvokeFunction` 권한 있는 관리자만 직접 호출), 역할 `LavccaRedriveLambdaRole` = 작업 큐 SendMessage·Supabase 비밀 읽기·자기 로그만(ECS·S3 없음), 감사 로그 90일, 예약 동시 실행 없음(계정 할당량 보존). **R-D4**: error 가 `LLM_RESULT_UNKNOWN`·`태스크 중지`·`디스패치 중단(태스크 없음)`·`실행 시간 초과`·`제한 시간` 으로 시작하는 작업(엔진이 돌았을 수 있음)은 `"allow_unknown_result": true`(불리언)를 함께 줘야만 재처리 — 재처리는 분석 전체를 새로 과금한다.
 `retry_later` 재투입: reconcile 이 위 조건으로 1회(기본). **`RETRY_LATER_SINCE`(스택 파라미터 `RetryLaterSince`, 배포 시각) 뒤에 제출된 작업만** — 비면 꺼짐, 배포 전 작업은 재실행하지 않는다. 넘으면 retry_later 로 남고 알람(lavcca-retry-later)으로 사람이 본다.
 
 ## 6. S3 업로드 경로·소유권·접근
@@ -357,13 +358,15 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | 분석이 예외로 끝남 — 예외(또는 `__cause__`·`__context__` 5단계 안)의 메시지에 `lavcca-proxy: UPSTREAM_ERROR`·`lavcca-proxy: SIGNER_UPSTREAM` | `result_unknown(e)` | **failed**(retry_later 아님, 수동 재처리만) | `LLM_RESULT_UNKNOWN:` | SYSTEM_FAILURE |
 | 리포트는 나옴 — `meta.llm_result_unknown`(엔진이 상한 소진 단계를 `{stage, reason, model}` 목록으로, ai 쪽 추가 필요) **그리고** 일시 장애 판정 누락이 있음 | `quality.llm_result_unknown` | 영구 누락 있으면 failed, 아니면 **partial** | `LLM_RESULT_UNKNOWN:` (… SAFE 로 읽지 말 것) | SYSTEM_FAILURE / PARTIAL_JUDGMENT |
 | 예산 소진(`LLM_BUDGET_EXCEEDED`)이 같이 있음 | 예산 우선 | 기존 | `LLM_BUDGET_EXCEEDED:` | 기존 |
-| 그 밖의 일시 장애(429·BUSY·503·Gemini 5xx·SIGTERM 등) | 변경 없음 | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
+| 그 밖의 일시 장애(공급자 429·500·503, 리포트의 일시 장애 판정 누락) — PM 60차 | 미과금을 입증하지 못함 | failed(`LLM_RESULT_UNKNOWN:`). A·B 에 유효한 판정이 있으면 영구 누락과 같은 **partial**(등급 유지) | 왼쪽 또는 `Tier2 판정 보류:`·`NATAM 일부 미검사:` | 위와 같음 |
+| 보내기 전 실패가 확실함(Proxy `LLM_BUDGET_BUSY`·`TOO_MANY_INFLIGHT`·`COUNT_TOKENS_*`, 연결 전 실패) · 엔진 시작 전 SIGTERM | `not_billed(e)` | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
 
+- **태스크 중지(PM 61차):** 엔진이 시작된 뒤의 SIGTERM 은 `failed`(`태스크 중지 요청(SIGTERM)`), 자동 재실행 없음. 고객 코드는 전과 같은 `INTERRUPTED`.
 - **Tier2 보류(G-05, PM 58차):** A·B 축에 유효한 판정(SAFE, 또는 일부 구간을 못 봤어도 확정된 CARE 이상)이 하나라도 있으면 Tier2 보류가 있어도 `partial` 이고 자동 재실행하지 않는다(일시 장애가 섞여도). 유효한 판정이 0건이면(C 축 기록이나 저작권 결과만 있는 경우 포함) 전처럼 `failed`. 앞머리는 `Tier2 판정 보류:`, 축 미검사가 같이 있으면 기존 앞머리 뒤에 붙는다. 고객 등급은 유지한다. API 를 워커보다 먼저 배포한다.
 - **라벨을 읽지 못해 기각된 문장(PM 60·61차):** 등급이 DANGER 이거나 등급도 읽지 못했으면 Tier2 보류와 똑같이 센다(건수는 `quality.tier2_rejected_held`). 확정 위험으로 표시하지 않는다. Tier2 가 '논란 아님'으로 판정한 문장은 세지 않는다.
 - **Tier2 응답 불명확(PM 61차):** 불명확 기록이 `tier2` 단계뿐이고 보류된 문장이 리포트에 있으면 고객의 확정 등급을 유지한다(`partial`). 다른 단계가 섞이거나 보류 기록이 없으면 전처럼 가린다.
 - DB 상태·스키마 변경 없음(`failed`·`partial` 기존 값). 정산은 기존 task-stopped 그대로(원장 최악값 포함).
-- 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 엔진이 meta 를 내보내야 동작(없으면 지금처럼 retry_later).
+- 옛 엔진(`meta.llm_result_unknown` 없음)도 예외 경로는 같은 문구로 잡힌다. 리포트 경로는 meta 가 없어도 다시 돌리지 않는다(PM 60차).
 - 전용 고객 코드(예: `LLM_RESULT_UNKNOWN` — "일시적 문제로 분석을 끝내지 못했습니다. 다시 제출하면 비용이 다시 들 수 있습니다")는 **새 고객 계약 → 별도 PM 승인 후보**. 그 전에는 현행 SYSTEM_FAILURE("고객센터 문의")·PARTIAL_JUDGMENT 로 보인다.
 
 ### 감시

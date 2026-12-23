@@ -729,6 +729,7 @@ def test_only_finished_jobs_convert():
     ("failed", None, "ANALYSIS_FAILED", False, "system"),
     ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", False, "system"),
     ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", False, "system"),
+    ("failed", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", False, "system"),
     ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", False, "system"),
     # R3(PM 2026-12-21): 원인별 코드. 모두 재요청을 권하지 않는다
     ("failed", "NoSpeechError: 발화 없음", "NO_SPEECH", False, "customer"),

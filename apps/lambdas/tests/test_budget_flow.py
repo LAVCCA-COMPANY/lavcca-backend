@@ -328,7 +328,7 @@ def test_world_dispatch_and_settle(world):
 
 
 def test_world_requeue_after_unknown_launch_fullcharges_previous_attempt(world):
-    """RunTask 결과 불명 → 묶임 → 태스크가 없어 reconcile 이 재투입 → 새 시도의 prepare 가 이전 예약을 전액 정산(해제 아님)."""
+    """RunTask 결과 불명 → 묶임 → 태스크가 없으면 failed(자동 재투입 없음, PM 61차) → 관리자 재처리의 prepare 가 이전 예약을 전액 정산(해제 아님)."""
     class Lost(Exception):
         pass
     orig = world.ecs.run_task
@@ -337,8 +337,11 @@ def test_world_requeue_after_unknown_launch_fullcharges_previous_attempt(world):
     assert world.poll() == {"batchItemFailures": []}
     world.ecs.run_task = orig
     world.clock.advance(700)
-    dispatcher.reconcile()
-    assert world.db.jobs["j1"]["status"] == "queued"
+    assert dispatcher.reconcile()["failed"] == ["j1"] and world.poll() is None   # 큐에 다시 넣지 않았다
+    assert world.db.jobs["j1"]["status"] == "failed" and len(world.db.budget.rows("j1", "bind")) == 1
+    ask = {"job_ids": ["j1"], "approval": "시험", "dry_run": False}
+    assert "allow_unknown_result" in dispatcher.redrive(ask)["jobs"][0]["verdict"]   # 과금 여부 모름 → 따로 허용해야 한다
+    assert dispatcher.redrive({**ask, "allow_unknown_result": True})["jobs"][0]["verdict"] == "requeued"
     assert world.poll() == {"batchItemFailures": []}
     b = world.db.budget
     s1 = [r for r in b.rows("j1", "settle") if r["seq"] == 1]

@@ -30,11 +30,12 @@ dispatcher.py — SQS 작업 메시지를 받아 ECS Fargate 태스크(worker.py
                        정산 RPC 오류는 예외로 올려 EventBridge 비동기 재시도에 맡긴다(끝내 실패하면 reconcile 의 sweep 이 전액 정산)
   reconcile(event)     EventBridge 일정(10분). 고착 작업 재조정(계약: docs/AWS_BACKEND_CONTRACTS.md §3·§5)
                        · running 이 CLAIM_GRACE_SEC 넘었는데 이 작업의 태스크(startedBy=job-<id>)가 없음
-                         (잡은 뒤 RunTask 전에 Lambda 가 죽음 등) → 한 번만 queued 로 되돌려 다시 넣고, 또 그러면 failed
+                         → RunTask 를 부르기 전에 Lambda 가 죽은 것(jobs.error 에 LAUNCH_MARK 없음)만 한 번 queued 로 되돌려 다시 넣고,
+                         또 그러면 failed. 부른 뒤라면 태스크가 돌았을 수 있어 다시 넣지 않고 failed(PM 61차 3절)
                        · running 이 RUNNING_MAX_SEC 넘었고 태스크가 살아 있음 → StopTask(→ task_stopped 가 failed)
                          태스크가 없으면(중지 이벤트 유실 등) 다시 넣지 않고 failed — 시간 초과 작업을 또 돌리지 않는다
                        · 제출(submitted_at, 0005) 뒤 queued 가 QUEUED_MAX_SEC 넘음(메시지 유실) → failed
-                       · retry_later(대기 한도·Gemini 일시 장애·태스크 중지) → RETRY_LATER_DELAY_SEC 뒤 queued 로 되돌려 다시 넣는다(4c).
+                       · retry_later(대기 한도·과금 없음이 확실한 일시 장애·엔진 시작 전 중지) → RETRY_LATER_DELAY_SEC 뒤 queued 로 되돌려 다시 넣는다(4c).
                          태스크를 띄운 횟수(cost_ledger bind 행)가 RETRY_LATER_MAX 를 넘으면 그대로 둔다(비용 상한). 새 실행은 dispatcher 의
                          prepare_run 이 새 예약을 잡는다(작업당 예약 5개 상한, 한도·중단·보류 재확인). submitted_at 은 처음 제출 그대로라
                          QUEUED_MAX_SEC 의 전체 대기 한도는 넘지 못한다
@@ -53,7 +54,7 @@ Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sa
           DEFER_SECONDS(기본 120, 최대 900), MAX_DEFERS(기본 30), ASSIGN_PUBLIC_IP(기본 ENABLED),
           MAX_RECEIVES(기본 3 — 큐 RedrivePolicy maxReceiveCount 와 같게),
           CAPACITY_PROVIDER(비우면 Fargate 온디맨드, FARGATE_SPOT 이면 Spot — 클러스터에 Spot 용량 공급자 연결 필요.
-            회수되면 워커가 SIGTERM 을 받아 retry_later 로 끝난다),
+            회수되면 워커가 SIGTERM 을 받아 failed 로 끝난다. 엔진 시작 전이면 retry_later),
           SUPABASE_SECRET_ARN(배포) 또는 SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY,
           LANE(public|sandbox, 기본 public — 0012 적용 뒤 배포), sandbox 만 JOB_TOKEN_SECRET_ARN·SIGNER_CONTAINER_NAME(기본 signer),
           CLAIM_GRACE_SEC(기본 600), RUNNING_MAX_SEC(기본 4200 — 워커 제한 3600+유예 300 보다 길고, 예약의 Fargate 상한 4800초보다 짧게), QUEUED_MAX_SEC(기본 21600,
@@ -78,6 +79,9 @@ class LaunchUnknown(RuntimeError):
     """RunTask 호출이 응답 없이 끝남 — 태스크가 떴는지 모른다."""
 
 
+LAUNCH_MARK = "디스패치: 태스크 시작 요청함"   # RunTask 직전에 jobs.error 에 남긴다. 이것이 있으면 태스크가 떴을 수 있다(과금 여부 모름)
+# 엔진이 돌았을 수 있는 실패 — 관리자 재처리(redrive)도 allow_unknown_result 가 있어야 한다
+BILLING_UNKNOWN_PREFIXES = ("LLM_RESULT_UNKNOWN", "태스크 중지", "디스패치 중단(태스크 없음)", "실행 시간 초과", "제한 시간")
 REQUEUE_MARK = "재조정: 태스크 없이 running → 1회 재투입"   # jobs.error 에 남겨 두 번째에는 failed
 MAX_RUNNING_CAP = 4   # 비용 상한: 4 vCPU 태스크 × 4 ≈ $1.1/시간(서울 온디맨드). 넘는 설정은 거부
 _clients = {}
@@ -438,6 +442,9 @@ def dispatch(event, context=None):
                     _release(job_id, f"dispatch_denied:{code}")
                 print(f"예산 거부(RunTask 없음): {job_id} {code}")
                 continue
+            if not _jobs(job_id, "eq.running", {"error": LAUNCH_MARK}, attempt_id):   # 쓰지 못하면(예외) 띄우지 않는다
+                print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
+                continue
             try:
                 arn = (run_worker(msg, attempt_id, principal=claimed[0].get("owner_principal")) if lane() == "sandbox"
                        else run_worker(msg, attempt_id))   # public 경로 호출 형태 불변
@@ -584,8 +591,10 @@ def reconcile(event=None, context=None):
                     _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca reconcile: 실행 시간 초과")
                 out["stopped"].append(jid)
             continue
-        if overdue or (job.get("error") or "").startswith(REQUEUE_MARK):
-            why = "실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단 2회(태스크 없음)"
+        launched = (job.get("error") or "").startswith(LAUNCH_MARK)   # PM 61차 3절: 떴을 수 있으면 다시 돌리지 않는다
+        if overdue or launched or (job.get("error") or "").startswith(REQUEUE_MARK):
+            why = ("실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단(태스크 없음): 태스크를 띄운 뒤라 과금 여부 모름 — 자동 재실행 안 함" if launched
+                   else "디스패치 중단 2회(태스크 없음)")
             if supabase().update("jobs", same, _failed(why)):
                 out["failed"].append(jid)
             continue
@@ -673,7 +682,7 @@ def redrive(event=None, context=None):
             verdict = "skip: failed 아님" if job else "skip: 없음(또는 다른 lane)"
         elif runs >= max_runs:
             verdict = f"skip: 실행 {runs}회(상한 {max_runs})"
-        elif str(job.get("error") or "").startswith("LLM_RESULT_UNKNOWN") and not allow_unknown:
+        elif str(job.get("error") or "").startswith(BILLING_UNKNOWN_PREFIXES) and not allow_unknown:
             verdict = "skip: 결과 불명확(과금 여부 모름) — 재처리는 새 과금, allow_unknown_result 필요"
         elif dry:
             verdict = "would_requeue"

@@ -176,7 +176,7 @@ S3 Gateway 엔드포인트는 두지 않는다: 같은 리전 S3 전송은 원�
 기본 VPC 라우팅 테이블(기존 리소스)을 바꿔야 한다. NAT 를 도입할 때 함께 다시 본다.
 
 ### 7. 검증
-1. `aws ecs describe-tasks` → `containers[0].exitCode` 0(ok·partial), 75 면 Gemini 일시 장애(retry_later), 1 이면 실패.
+1. `aws ecs describe-tasks` → `containers[0].exitCode` 0(ok·partial), 75 면 과금 없는 일시 장애·중지(retry_later), 1 이면 실패.
 2. `aws s3 ls s3://lavcca-dev-datalake/ai-output/test-001/ --recursive` → `report.pdf`, `report.md`, `_internal/report.json`, `_internal/job_result.json`.
 3. `job_result.json` 의 `status`, 단계별 소요·메모리(`steps`), `llm_cost`.
 4. CloudWatch Logs `/lavcca/dev/worker` 에 키 형태 문자열(`AIza`, 새 Gemini Auth Key `AQ.` 등)이 없는지 검색.
@@ -267,7 +267,7 @@ Gemini 가 429·5xx·네트워크 오류를 내면 아래 순서로 넘어간다
 2. `GEN_MODEL_FALLBACK`(기본 `models/gemini-3.6-flash`)으로 같은 횟수. 쓰였는지는 `job_result.json` 의 `llm_cost.by_model`.
 3. 전사만: `TRANSCRIBE_FALLBACK=aws` 이면 오디오를 `AWS_TRANSCRIBE_S3` 에 올려 AWS Transcribe(ko-KR)로 받아쓰고 지운다.
    어떤 엔진이 받아썼는지는 전사 결과 `video_info.asr_engine`(gemini | aws_transcribe | whisper).
-4. 그래도 실패하면 `retry_later`(종료 코드 75). 컨테이너는 로컬 Whisper 를 쓰지 않는다(`WHISPER_FALLBACK=0`).
+4. 그래도 실패하면 `failed`(과금 여부 모름), 보내기 전 실패가 확실할 때만 `retry_later`(종료 코드 75). 컨테이너는 로컬 Whisper 를 쓰지 않는다(`WHISPER_FALLBACK=0`).
 
 Transcribe 는 쓸 때만 과금(분 단위). 고객 음성이라 임시 오디오는 고객 업로드 버킷에 둔다
 (`s3://lavcca-dev-customer-uploads/transcribe-tmp/`). 워커 태스크 역할에 그 경로의 S3 권한과
@@ -279,10 +279,10 @@ Fargate 는 태스크 실행 시간 제한이 없다. 멈춘 작업이 계속 �
 
 - `WORKER_TIMEOUT_SEC`(워커 기본값 3600, 0=끔 — 배포된 태스크 정의에는 이 환경변수가 없어 기본값으로 동작): 넘으면 분석을 끊고 `failed`("제한 시간 … 초과")를 남기고 올린다.
   그래도 300초 안에 안 끝나면 강제 종료(종료 코드 124) → task-stopped Lambda 가 `failed` 로 표시.
-- SIGTERM(ECS 중지, Fargate Spot 회수): 분석을 끊고 `retry_later`(75). 업로드·상태 기록 중에는 무시한다.
+- SIGTERM(ECS 중지, Fargate Spot 회수): 분석을 끊고 `failed`(보낸 호출의 과금 여부 모름, PM 61차). 엔진 시작 전이면 `retry_later`(75). 업로드·상태 기록 중에는 무시한다.
   ECS 는 SIGTERM 뒤 `stopTimeout` 후 SIGKILL — **배포값 30초**(120초로 올리는 변경은 미배포, `docs/AWS_P0_AUDIT.md` §2).
 - Fargate Spot(선택, dev 비용 절감): **클러스터에 아직 연결 안 됨**(배포 용량 공급자 `FARGATE` 만, 연결은 미배포 변경 — `docs/AWS_P0_AUDIT.md` §2).
-  쓰려면 dispatcher 환경변수 `CAPACITY_PROVIDER=FARGATE_SPOT`. 비우면 온디맨드. 회수된 작업은 `retry_later` 로 남는다(재투입은 아래 T5 미구현).
+  쓰려면 dispatcher 환경변수 `CAPACITY_PROVIDER=FARGATE_SPOT`. 비우면 온디맨드. 회수된 작업은 `failed` 로 남고 자동으로 다시 돌지 않는다.
 
 ## 이미지 받는 시간 (미해결)
 
@@ -295,7 +295,7 @@ Fargate 는 이미지를 캐시하지 않아 작업마다 약 5GB 를 ECR 에서
 
 ## 아직 안 한 것 (코드)
 
-- `retry_later` 재투입: 워커는 Gemini 429·5xx 일시 장애(전사 실패, NATAM 평가 실패, Tier2 판정 보류)면
+- `retry_later` 재투입: 워커는 과금 없음이 확실한 일시 장애(Proxy 사전 거절, 연결 전 실패)와 엔진 시작 전 태스크 중지면
   `jobs.status=retry_later`·종료 코드 75 로 끝낸다(`job_result.json` 에 `retry_after_sec`·`quality`).
   그 작업을 언제·몇 번까지 큐에 다시 넣을지는 아직 없다(T5).
 - W0 영상 해시 캐시(`video_sha256` 컬럼만 준비).

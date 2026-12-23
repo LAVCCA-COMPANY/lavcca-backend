@@ -49,7 +49,8 @@ def test_delayed_stop_event_of_previous_attempt_after_requeue(world):
     arn1 = next(iter(world.ecs.tasks))
     world.ecs.tasks[arn1]["status"] = "STOPPED"            # 태스크는 죽었는데 이벤트는 아직(지연)
     world.clock.advance(601)
-    assert dispatcher.reconcile()["requeued"] == ["j1"]
+    assert dispatcher.reconcile()["failed"] == ["j1"]     # 태스크가 돌았다 → 자동 재투입 없음(PM 61차). 관리자 재처리로 새 시도를 만든다
+    dispatcher.redrive({"job_ids": ["j1"], "approval": "시험", "dry_run": False, "allow_unknown_result": True})
     _drain(world, rounds=3)
     second = world.db.jobs["j1"]["attempt_id"]
     assert second != first and world.db.jobs["j1"]["status"] == "running" and world.ecs.started == 2
