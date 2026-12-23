@@ -753,3 +753,75 @@ def test_meta_result_unknown_without_gap_keeps_status(tmp_path, monkeypatch):
 def test_engine_without_unknown_meta_keeps_retry_later(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _partial_report(out, True, ["B"]))
     assert _run(tmp_path, monkeypatch)[1]["status"] == "retry_later"     # 옛 엔진 호환
+
+
+# ── ai #51(PM 136차): 선택 기능(사례 검색·요약) 실패는 작업 상태에 반영하지 않고 job_result.json 에 증거만 남긴다 ─────
+OPT = {"stage": "other", "purpose": "case_summary", "scope": "job_cap", "model": "m"}
+UNK_OPT = {"stage": "other", "purpose": "case_search", "reason": "UPSTREAM_ERROR", "model": "m"}
+T2 = [{"is_controversy": False, "adjudication": "unverified", "transient": True}]
+
+
+@pytest.mark.parametrize("budget,unknown,adj,want", [
+    ([OPT], [], [], "ok"),                       # 단독 실패 → 재투입 없음
+    ([], [UNK_OPT], [], "ok"),
+    ([OPT], [UNK_OPT], [], "ok"),
+    ([], [], T2, "retry_later"),                 # 기존 정책
+    ([], [UNK_OPT], T2, "partial"),              # 과금 불명확 동반 → 재투입 안 함(PM 12-23)
+    ([OPT], [], T2, "partial"),                  # 예산 초과 동반 → 재투입 안 함
+    ([OPT], [UNK_OPT], T2, "partial"),
+    ([{**OPT, "purpose": "risk"}], [], [], "partial"),          # 허용 안 된 용도 = 필수 실패로 읽음
+    ([{**OPT, "stage": "risk"}], [], [], "partial"),            # 필수 단계가 선택 목록에 들어옴
+    ([OPT, "x"], [], [], "partial"), ("깨진 값", [], [], "partial"),
+    ([], [{**UNK_OPT, "purpose": None}], T2, "partial"),         # 필수의 결과 불명확 → 재투입 안 함
+])
+def test_optional_failures(tmp_path, monkeypatch, budget, unknown, adj, want):
+    def analyze(out):
+        rep, p = _report(out, adjudicated=adj)
+        rep["meta"]["similar_index"] = {"status": "search_failed", "limits": ["SUMMARY_FAILED"], "llm_budget_exceeded": budget, "llm_result_unknown": unknown}
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == want and (code == 75) == (want == "retry_later")
+    if adj and want == "partial" and budget in ([], [OPT]) and unknown in ([], [UNK_OPT]):   # 정산 표시·고객 등급이 필수 실패로 읽지 않는 앞머리
+        assert res["error"].startswith("판정 누락: Tier2 일시 장애 1건") and "SAFE" in res["error"]
+        assert (res["casedb"]["search"]["llm_budget_exceeded"], res["casedb"]["search"]["llm_result_unknown"]) == (budget, unknown)
+    if want == "ok":
+        assert res.get("error") is None
+        assert res["casedb"]["search"] == {"status": "search_failed", "reason": None, "limits": ["SUMMARY_FAILED"],
+                                           "llm_budget_exceeded": budget, "llm_result_unknown": unknown}
+
+
+@pytest.mark.parametrize("idx,search,status", [
+    (None, None, "ok"), ({"used": True, "count": 3}, None, "ok"),                     # 옛 엔진: 검색 상태 없음 → null, 상태 그대로
+    ({"status": "no_match"}, {"status": "no_match", "reason": None, "limits": [], "llm_budget_exceeded": [], "llm_result_unknown": []}, "ok"),
+    ("깨진 값", None, "partial")])
+def test_casedb_search_never_guesses(tmp_path, monkeypatch, idx, search, status):
+    def analyze(out):
+        rep, p = _report(out)
+        rep["meta"]["similar_index"] = idx
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    res = _run(tmp_path, monkeypatch)[1]
+    assert (res["casedb"], res["status"]) == ({"search": search}, status) and "similar_cases_index" in res
+
+
+@pytest.mark.parametrize("key,event", [("llm_budget_exceeded", OPT), ("llm_result_unknown", UNK_OPT)])
+def test_optional_failure_with_no_required_judgment_is_failed(tmp_path, monkeypatch, key, event):
+    def analyze(out):
+        rep, p = _report(out, natam="failed", natam_transient=True)
+        rep["meta"]["similar_index"] = {"status": "search_failed", key: [event]}
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("판정 누락: ")
+
+
+def test_optional_evidence_survives_report_failure(tmp_path, monkeypatch):
+    def analyze(out):
+        rep, p = _report(out)
+        rep["meta"]["similar_index"] = {"status": "matched", "llm_result_unknown": [UNK_OPT]}
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    monkeypatch.setattr(sys.modules["mvp_ver_1_9_3"], "finalize_reports", lambda *a, **k: 1 / 0)
+    res = _run(tmp_path, monkeypatch)[1]
+    assert res["status"] == "failed" and res["casedb"]["search"]["llm_result_unknown"] == [UNK_OPT]

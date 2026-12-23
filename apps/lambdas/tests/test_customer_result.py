@@ -926,3 +926,38 @@ def test_b03_keeps_safe_under_unknown_scope_only_when_it_is_the_detector_result(
     assert {i["code"] for i in cr.build(_job("j1"), rep, jr)["items"] if i["level"] == "SAFE"} == {"B03"}
     rep["risk_scoring"]["items"]["B03"].update(status_reason=None, unchecked_labels=[])   # 탐지기 결과라는 기록이 없으면 다른 항목과 같이
     assert not [i for i in cr.build(_job("j1"), rep, jr)["items"] if i["level"] == "SAFE"]
+
+
+# ── ai #51(PM 136차): 선택 기능 실패는 등급에 영향이 없다. 믿을 수 없는 기록은 지금처럼 전 축을 내린다 ─────
+@pytest.mark.parametrize("key", ["llm_budget_exceeded", "llm_result_unknown"])
+@pytest.mark.parametrize("events,kept", [([{"stage": "other", "purpose": "case_summary"}], True), ([{"stage": "other", "purpose": "case_search"}], True), ([], True),
+                                         ([{"stage": "other", "purpose": "overview"}], False), ([{"stage": "other"}], False),
+                                         ([{"stage": "risk", "purpose": "case_summary"}], False), ("깨진 값", False),
+                                         ([{"stage": "other", "purpose": "case_summary"}, {"stage": "other", "purpose": "x"}], False)])
+def test_optional_failures_keep_grades_only_when_trusted(key, events, kept):
+    job, rep, jr = _fx("no_copyright_clean", "ok", requested=False)
+    rep["meta"]["similar_index"] = {"status": "search_failed", key: events}
+    out = cr.build(dict(job, error=None), rep, jr)
+    assert (out["status"], out["axes"]["A"]["level"], out["axes"]["B"]["level"]) == (("ok", "SAFE", "SAFE") if kept else ("partial", None, None))
+    assert "case_s" not in json.dumps(out) and "search_failed" not in json.dumps(out)                       # 내부 증거는 고객 결과에 없다
+
+
+def test_optional_rule_is_identical_in_worker_and_converter():
+    import inspect
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
+    import worker
+    assert worker.OPTIONAL_PURPOSES == cr.OPTIONAL_PURPOSES
+    assert inspect.getsource(worker.split_optional) == inspect.getsource(cr.split_optional)
+
+
+@pytest.mark.parametrize("key", ["llm_budget_exceeded", "llm_result_unknown"])
+def test_optional_failure_with_tier2_gap_never_reads_safe(key):
+    job, rep, jr = _fx("no_copyright_clean", "partial", requested=False)
+    rep["meta"]["similar_index"] = {"status": "search_failed", key: [{"stage": "other", "purpose": "case_search"}]}
+    rep["two_tier"] = {**(rep.get("two_tier") or {}), "adjudicated": [{"adjudication": "unverified", "transient": True}]}
+    out = cr.build(dict(job, error="판정 누락: Tier2 일시 장애 1건 — 선택 기능의 예산 초과·결과 불명확이 겹쳐 자동 재실행 안 함"), rep, jr)
+    assert (out["status"], out["error"]["code"]) == ("partial", "ANALYSIS_INCOMPLETE")
+    assert not [i for i in out["items"] if i["level"] == "SAFE"] and not [a for a in out["axes"].values() if a["level"] == "SAFE"]
+    assert "case_s" not in json.dumps(out)

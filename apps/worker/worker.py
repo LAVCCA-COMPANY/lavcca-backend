@@ -351,6 +351,35 @@ def transient_error(e: BaseException) -> tuple[bool, float | None]:
     return False, None
 
 
+OPTIONAL_PURPOSES = ("case_summary", "case_search")   # ai #51: 필수 판정 밖의 기능. customer_result.py 와 같아야 한다
+
+
+def split_optional(meta: dict, key: str) -> tuple[list, list]:
+    """meta.similar_index[key](PM 142차) → (선택 기능 실패, 필수로 되돌릴 기록). 허용한 용도이고 단계가 other 인 기록만 선택으로 믿는다 —
+    엔진이 필수 실패를 잘못 넣어도 정상으로 보이지 않게, 나머지는 영향 범위를 모르는 필수 실패(other)로 읽는다."""
+    idx = meta.get("similar_index")
+    raw = idx.get(key) if isinstance(idx, dict) else idx   # 칸 자체가 깨졌으면 아래에서 필수 실패로 읽는다
+    if not raw:
+        return [], []
+    good = [e for e in raw if isinstance(e, dict) and e.get("purpose") in OPTIONAL_PURPOSES
+            and e.get("stage") == "other"] if isinstance(raw, list) else []
+    return good, [] if isinstance(raw, list) and len(good) == len(raw) else [{"stage": "other"}]
+
+
+def casedb_search(meta: dict) -> dict | None:
+    """엔진의 meta.similar_index → job_result.casedb.search. 작업 상태에는 반영하지 않고 증거만 남긴다(Proxy 는 예산 거부를 DB 에 남기지 않는다).
+    정해진 칸만 옮긴다. 옛 엔진처럼 검색 상태가 없으면 None — 성공이나 '사례 없음'으로 추정하지 않는다."""
+    idx = meta.get("similar_index")
+    if not isinstance(idx, dict):
+        return None
+    lists = {key: [{k: str(e[k])[:64] for k in ("stage", "scope", "reason", "model", "purpose") if e.get(k)} for e in split_optional(meta, key)[0]]
+             for key in ("llm_budget_exceeded", "llm_result_unknown")}
+    if not idx.get("status") and not any(lists.values()):
+        return None
+    text = {k: str(idx[k])[:64] if idx.get(k) else None for k in ("status", "reason")}
+    return {**text, "limits": [str(x)[:64] for x in idx["limits"]] if isinstance(idx.get("limits"), list) else [], **lists}
+
+
 def quality_issues(report: dict) -> tuple[dict, list, list]:
     """(기록용 요약, retry_later 사유, failed 사유).
 
@@ -364,6 +393,8 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
     permanent_n = len(unverified) - transient_n - budget_n
+    _, bad_budget = split_optional(meta, "llm_budget_exceeded")
+    _, bad_unknown = split_optional(meta, "llm_result_unknown")
     retry, fail = [], []
     if natam == "failed":
         (retry if meta.get("natam_transient") else fail).append(
@@ -383,10 +414,10 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
         "tier2_budget_held": budget_n,
-        "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_budget_exceeded") or [])
+        "llm_budget_exceeded": sorted({str(e.get("stage") or "other") for e in [*(meta.get("llm_budget_exceeded") or []), *bad_budget]
                                        if isinstance(e, dict)}),
         # R-4e(PM R-D4): 엔진이 결과 불명확 재시도 상한(논리 호출당 2번)을 다 쓴 단계. 엔진이 아직 안 내보내면 빈 목록
-        "llm_result_unknown": sorted({str(e.get("stage") or "other") for e in (meta.get("llm_result_unknown") or [])
+        "llm_result_unknown": sorted({str(e.get("stage") or "other") for e in [*(meta.get("llm_result_unknown") or []), *bad_unknown]
                                       if isinstance(e, dict)}),
     }, retry, fail
 
@@ -654,6 +685,8 @@ def run_job(args) -> dict:
             on_video_ready=runner.start if runner else None,
             transcript_dir=str(out / "transcripts"),
             **({"genre": args.genre} if args.genre else {}))   # 안 골랐으면 인자를 안 넘긴다(장르 인자 없는 엔진과도 동작)
+        search = casedb_search((report or {}).get("meta") or {})
+        result["casedb"] = {"search": search}   # 리포트 생성이 실패해도 증거는 남게 분석 직후에. 내려받기 결과는 similar_cases_index 그대로
 
         copyright_results = steps.run("copyright_wait", runner.result) if runner else None
         if runner:
@@ -686,6 +719,12 @@ def run_job(args) -> dict:
                                "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(fail_reasons + retry_reasons))[:500]
         elif fail_reasons:
             result["error"] = "판정 누락: " + ", ".join(fail_reasons)
+        elif retry_reasons and search and (search["llm_budget_exceeded"] or search["llm_result_unknown"]):
+            # PM 136차·12-23: 선택 기능이라도 예산 소진이나 과금 불명확이 있었으면 다시 돌리지 않는다(전체 재분석은 새 과금)
+            # 앞머리에 LLM_BUDGET_EXCEEDED·LLM_RESULT_UNKNOWN 을 쓰지 않는다 — 정산 표시와 고객 등급이 필수 실패로 읽는다
+            # 전 항목 미판정이면 보여 줄 결과가 없다 → failed(partial 이면 변환기가 거부해 고객 /result 가 500)
+            result["status"] = "failed" if q["natam_evaluation_status"] == "failed" else "partial"
+            result["error"] = ("판정 누락: " + ", ".join(retry_reasons) + " — 선택 기능의 예산 초과·결과 불명확이 겹쳐 자동 재실행 안 함, SAFE 로 읽지 말 것")[:500]
         elif retry_reasons:
             result["status"] = "retry_later"
             result["error"] = "Gemini 일시 장애로 판정 누락: " + ", ".join(retry_reasons)
