@@ -195,3 +195,23 @@ def test_check_duration_sandbox_15min():
     with pytest.raises(worker.VideoRejected) as e:
         worker.check_duration("v", 900, probe=lambda p: 901.01)
     assert e.value.code == "VIDEO_TOO_LONG" and "상한 900초(+허용 1초)" in e.value.reason
+
+
+# N-002: 길이 표 없는 VBR MP3 — ffprobe 가 어림한 길이(46.9초·222.5초)가 아니라 실제 소리 끝(100초)
+@pytest.mark.parametrize("guess", ["46.863684\n", "222.493099\n"])
+def test_estimated_mp3_duration_is_measured_from_packets(guess):
+    warn = Done(0, guess)
+    warn.stderr = "[mp3 @ 0] Estimating duration from bitrate, this may be inaccurate\n"
+    replies = [warn, Done(0, "99.996735,0.026122\n100.022857,0.026122\n")]
+    cmds = []
+    assert REAL_PROBE("/tmp/v.mp3", run=lambda cmd, **kw: cmds.append(cmd) or replies.pop(0)) == pytest.approx(100.05, abs=0.01)
+    for cmd in cmds:   # 두 번째 호출도 입력 형식·프로토콜 제한을 받는다
+        assert " ".join(worker.PROBE_INPUT_ARGS) in " ".join(cmd)
+    assert len(cmds) == 2
+
+
+def test_estimated_duration_is_kept_when_packets_are_unreadable():
+    warn = Done(0, "46.8\n")
+    warn.stderr = "Estimating duration from bitrate, this may be inaccurate"
+    replies = [warn, Done(1, "")]
+    assert REAL_PROBE("/tmp/v.mp3", run=lambda cmd, **kw: replies.pop(0)) == 46.8
