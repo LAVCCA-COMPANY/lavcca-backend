@@ -1053,3 +1053,14 @@ def test_tier2_hold_does_not_weaken_the_unknown_scope_rule(key):
 def test_worker_and_converter_share_the_tier2_hold_prefix():
     src = (Path(__file__).resolve().parents[2] / "worker/worker.py").read_text(encoding="utf-8")
     assert f'"{cr.TIER2_HELD}"' in src
+
+
+@pytest.mark.parametrize("empty", ["", "  "])
+def test_empty_evidence_or_reason_becomes_notice_and_review(empty):
+    """N-013: 빈 근거·이유가 빈칸으로 고객에게 나가지 않는다. 한 건 때문에 결과 전체를 거부하지도 않는다."""
+    h = _hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)
+    h.update(evidence=empty, reason=empty)
+    rep, jr = _engine(hits=[h])
+    (out,) = cr.build(_job("j1"), rep, jr)["hits"]
+    assert out["evidence"] == {"quote": cr.REASON_HIDDEN_MSG, "reason": cr.REASON_HIDDEN_MSG}
+    assert out["needs_review"] is True
