@@ -154,3 +154,27 @@ def test_past_partial_without_required_judgment_is_failed_in_the_list_too(env):
         "a": "failed", "b": "failed", "c": "finished", "d": "finished", "e": "finished"}
     assert all(set(j) == ITEM_KEYS for j in body["jobs"]) and not [k for k in s3.reads if "/e/" in k]   # ok 행은 읽지 않는다
     assert all(sb.jobs[k]["status"] == "partial" for k in "abcd")   # 저장된 상태는 그대로
+
+
+def test_a_stuck_read_does_not_hold_the_list(env, monkeypatch):
+    """QA(PM 55차): 원본 읽기 하나가 멈춰도 목록은 상한 안에 답하고, 확인 못 한 행은 전처럼 분석 종료다."""
+    import threading
+    import time
+    gate = threading.Event()
+
+    class Stuck(CountS3):
+        def get_object(self, Bucket, Key):
+            if "/b/" in Key:
+                gate.wait(30)
+            return super().get_object(Bucket, Key)
+
+    _world(0, a=_row("a", "partial", 1), b=_row("b", "partial", 2))
+    api._clients["s3"] = Stuck({**_stored("a", "ok_copyright_care", _lost), **_stored("b", "ok_copyright_care", _lost)})
+    monkeypatch.setattr(api, "LIST_CHECK_SEC", 0.5)
+    t = time.monotonic()
+    try:
+        code, body = _get()
+    finally:
+        took = time.monotonic() - t
+        gate.set()
+    assert code == 200 and took < 5 and {j["job_id"]: j["display_status"] for j in body["jobs"]} == {"a": "failed", "b": "finished"}

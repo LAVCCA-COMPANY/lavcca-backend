@@ -54,7 +54,7 @@ import os
 import re
 import unicodedata
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 import customer_result
@@ -320,6 +320,7 @@ def _keyed_result(res):
 LIST_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,finished_at,input_bytes,report_prefix"   # error·비용·user_id 없음. report_prefix 는 미판정 확인에만 쓰고 내보내지 않는다
 LIST_DISPLAY = dict(DISPLAY_STATUS, ok="finished", partial="finished")
 LIST_DEFAULT, LIST_MAX = 20, 50
+LIST_CHECK_SEC = 3   # 목록의 미판정 확인에 쓰는 전체 시간 상한(함수 제한 15초 안). 넘긴 행은 단정하지 않는다
 CURSOR_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(\+00:00|Z)\Z")
 JOB_ID_ONLY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
@@ -353,8 +354,11 @@ def list_jobs(user, query):
     old = [j for j in page if j["status"] == "partial"]
     if old:
         s3()   # 스레드보다 먼저 만든다
-        with ThreadPoolExecutor(8) as ex:
-            lost = {j["id"] for j, x in zip(old, ex.map(_nothing_judged, old)) if x}
+        ex = ThreadPoolExecutor(8)
+        futs = {ex.submit(_nothing_judged, j): j["id"] for j in old}
+        lost = {futs[f] for f in wait(futs, timeout=LIST_CHECK_SEC).done if f.result()}
+        # shortcut: 멈춘 읽기는 boto 제한 시간까지 스레드에 남는다(응답은 기다리지 않는다), 자주 생기면 읽기 제한이 짧은 전용 클라이언트로 바꾼다
+        ex.shutdown(wait=False, cancel_futures=True)
     return _resp(200, {
         "jobs": [{"job_id": j["id"], "display_status": "failed" if old and j["id"] in lost else LIST_DISPLAY[j["status"]],
                   "input_name": j.get("input_name"), "include_copyright": j.get("include_copyright"), "created_at": j.get("created_at"),
