@@ -552,9 +552,11 @@ PROBE_INPUT_ARGS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,mat
 
 
 def probe_duration(path, run=subprocess.run) -> float | None:
-    """ffprobe 로 컨테이너 길이(초). 읽을 수 없으면(ffprobe 오류·시간 초과·숫자 아님·0 이하) None."""
+    """ffprobe 로 컨테이너 길이(초). 읽을 수 없으면(ffprobe 오류·시간 초과·숫자 아님·0 이하) None.
+    전체 길이 표가 없는 VBR MP3 는 ffprobe 가 비트레이트로 길이를 어림해 크게 틀린다(실제 300초 → 140초·670초) →
+    그때만 마지막 소리 패킷의 시각으로 잰다."""
     try:
-        r = run(["ffprobe", "-v", "error", *PROBE_INPUT_ARGS, "-show_entries", "format=duration",
+        r = run(["ffprobe", "-v", "warning", *PROBE_INPUT_ARGS, "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
                 capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
@@ -565,7 +567,20 @@ def probe_duration(path, run=subprocess.run) -> float | None:
         d = float((r.stdout or "").strip().splitlines()[0])
     except (ValueError, IndexError):
         return None
+    if "Estimating duration from bitrate" in (getattr(r, "stderr", None) or ""):
+        d = _last_audio_sec(path, run) or d
     return d if math.isfinite(d) and d > 0 else None
+
+
+def _last_audio_sec(path, run=subprocess.run) -> float | None:
+    """마지막 소리 패킷이 끝나는 시각(초). 디코드하지 않으므로 빠르다. 못 읽으면 None."""
+    try:
+        r = run(["ffprobe", "-v", "quiet", *PROBE_INPUT_ARGS, "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time",
+                 "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=60)
+        a, b = (r.stdout or "").strip().splitlines()[-1].split(",")[:2]
+        return float(a) + float(b)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
 
 
 def check_duration(path, limit_sec: int, probe=None) -> float:
