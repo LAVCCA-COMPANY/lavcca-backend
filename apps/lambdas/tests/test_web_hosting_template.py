@@ -52,6 +52,21 @@ def test_csp_takes_the_three_build_origins_and_nothing_external():
         assert not re.search(r"https?://", csp) and "*" not in csp   # 주소는 입력값으로만, 와일드카드 없음
 
 
+def test_domain_is_required_unless_the_default_domain_is_allowed_on_purpose():
+    import yaml
+    from test_public_proxy_templates import _Cfn
+    t = yaml.load(T, Loader=_Cfn)
+    assert t["Parameters"]["AllowDefaultDomain"]["Default"] == "false"
+    need = t["Rules"]["DomainRequired"]
+    assert need["RuleCondition"] == {"Fn::Equals": [{"Ref": "DomainName"}, ""]}
+    assert need["Assertions"][0]["Assert"] == {"Fn::Equals": [{"Ref": "AllowDefaultDomain"}, "true"]}
+    cert = re.compile(t["Parameters"]["CertificateArn"]["AllowedPattern"])
+    arn = "arn:aws:acm:{}:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef"
+    assert cert.match(arn.format("us-east-1")) and not cert.match(arn.format("ap-northeast-2"))   # CloudFront 는 us-east-1 인증서만 받는다
+    name = re.compile(t["Parameters"]["DomainName"]["AllowedPattern"])
+    assert name.match("app.example.com") and not name.match("https://app.example.com") and not name.match("app.example.com/")
+
+
 def test_custom_domain_needs_a_certificate():
     assert "DomainNeedsCertificate" in T
     d = _res(domain=True)["WebDistribution"]["Properties"]["DistributionConfig"]

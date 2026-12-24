@@ -178,3 +178,12 @@ def test_web_mismatch_stops(tmp_path, manifest, params):
 def test_web_needs_a_frontend_commit_in_the_contract(tmp_path):
     code, lines = _web(tmp_path, WEB, WEB_PARAMS, frontend=None)
     assert code == 1
+
+
+def test_web_app_origin_must_be_the_custom_domain(tmp_path):
+    params = dict(WEB_PARAMS, DomainName="app.example.com")
+    assert _web(tmp_path, dict(WEB, app_origin="https://app.example.com"), params)[0] == 0
+    assert _web(tmp_path, dict(WEB, app_origin="https://dev.example.com"), params)[0] == 1   # 다른 환경의 화면 주소로 만든 빌드
+    assert _web(tmp_path, WEB, params)[0] == 1                                               # 빌드에 화면 주소 없음
+    code, lines = _web(tmp_path, WEB, WEB_PARAMS)
+    assert code == 0 and any("사람이 확인: 빌드 app_origin" in x for x in lines)

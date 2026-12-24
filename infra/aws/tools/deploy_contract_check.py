@@ -139,6 +139,10 @@ class Check:
         p = {x["ParameterKey"]: x.get("ParameterValue") for x in json.loads(Path(params).read_text(encoding="utf-8"))}
         for key, name in (("api_origin", "ApiOrigin"), ("auth_origin", "AuthOrigin"), ("upload_origin", "UploadOrigin")):
             self.ok(f"web {name} = 빌드 {key}", p.get(name), m.get(key) or object())   # 빌드에 값이 없으면 실패
+        if p.get("DomainName"):   # 사용자 도메인이면 화면 주소를 미리 안다. 기본 주소는 스택을 만든 뒤 사람이 대조한다
+            self.ok("web 빌드 app_origin = https://DomainName", m.get("app_origin"), "https://" + p["DomainName"])
+        else:
+            self.out("사람이 확인: 빌드 app_origin 과 스택 출력 WebOrigin(DomainName 입력 없음)")
         self.ok("web 빌드 dirty", m.get("dirty"), False)
         self.ok("web 빌드 commit = 계약 commits.frontend", m.get("commit"), self.c["commits"].get("frontend") or object())
 
