@@ -48,11 +48,12 @@ class Supabase:
 
     def get_user(self, access_token: str) -> dict | None:
         """유효한 로그인 토큰이면 사용자 dict, 토큰이 틀리면 None.
-        인증 서버 장애(HTTP 5xx)는 SupabaseError — 로그인 실패(401)가 아니라 503 으로 답해야 한다."""
+        인증 서버 장애(HTTP 5xx)와 요청 제한(429)은 SupabaseError — 로그인 실패(401)가 아니라 503 으로 답해야 한다
+        (401 이면 웹이 멀쩡한 로그인을 지우고 다시 로그인시킨다)."""
         if not access_token:
             return None
         status, _, data = self._req("GET", "/auth/v1/user", bearer=access_token, apikey=self.anon_key)
-        if status >= 500:
+        if status >= 500 or status == 429:
             raise SupabaseError(f"auth/v1/user: HTTP {status}")
         return data if status == 200 and isinstance(data, dict) and data.get("id") else None
 
