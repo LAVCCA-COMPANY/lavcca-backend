@@ -1468,3 +1468,20 @@ def test_no_record_of_asked_labels_never_claims_completion():   # 기록이 없�
     assert new["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
     assert drop(old) == drop(new)
+
+
+def test_item_scopes_tell_safe_from_not_checked_and_changes_nothing_else(monkeypatch):   # PM 81차 5절
+    scope = lambda o, c: next(i["scope"] for i in o["check_summary"]["item_scopes"] if i["item_id"] == cr.ITEM_ID[c])
+    given = dict(unasked=("A03L07",), items={
+        "A01": _item(unchecked=()), "A02": dict(_item(unchecked=()), checked_labels=["A02L02", "A02L07"]), "A04": _item("UNCERTAIN", "x", None),
+        "A08": _item("NOT_CHECKED", "no_checkable_media", None, unchecked=()), "B04": _item("NOT_CHECKED", "evaluation_failed", None, unchecked=())})
+    got = _summary(**given)
+    assert {c: scope(got, c) for c in ("A01", "A02", "A03", "A04", "A05", "A08", "B04")} == {
+        "A01": "full", "A02": "full", "A03": "required_missing", "A04": "undecided", "A05": "partial", "A08": "none", "B04": "none"}
+    a03 = next(i for i in got["items"] if i["item_id"] == cr.ITEM_ID["A03"])
+    assert (a03["level"], a03["check_status"]) == ("SAFE", "partially_checked")   # 원본 등급은 그대로, 뜻은 item_scopes 가 가른다
+    assert scope(_summary(items={"A03": dict(_item(), checked_labels=None)}), "A03") == "unknown"
+    assert scope(_summary(**NO_CR), "B03") == "none"
+    monkeypatch.setattr(cr, "_item_scope", lambda *a: "x")
+    strip = lambda o: {k: v for k, v in o.items() if k != "generated_at"} | {"check_summary": {k: v for k, v in o["check_summary"].items() if k != "item_scopes"}}
+    assert strip(got) == strip(_summary(**given))

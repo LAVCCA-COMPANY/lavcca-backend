@@ -66,6 +66,17 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 - 공통 필수 라벨 13개(PM 80차)를 물었는지는 엔진이 항목마다 남기는 `checked_labels`·`unchecked_labels` 로 확인한다(엔진에 새 칸을 요구하지 않는다). 묻지 않은 라벨이 있으면 `scope` 는 `partial`, 기록이 없으면 `unknown` 이다. 항목 등급과 결과 `status` 는 바꾸지 않는다(이미 나간 결과와의 호환). 라벨 코드는 고객에게 내지 않는다.
 
+**항목을 어디까지 봤는지 `check_summary.item_scopes`(선택, PM 81차 후보):** `[{"item_id", "scope"}]`, 항목 15개. `items[]` 의 모양과 등급·`check_status` 는 바꾸지 않는다. 줄이 없거나 모르는 값이면 `unknown` 으로 읽는다.
+
+| `scope` | 뜻 | `level: "SAFE"` 를 "안전"으로 보여도 되는가 |
+|---|---|---|
+| `full` | 물어야 할 라벨을 모두 봄 | 예 |
+| `partial` | 볼 수 없는 매체의 라벨이 남음(지금의 `partially_checked`) | 확인한 범위에서만 |
+| `required_missing` | 꼭 물어야 할 라벨을 묻지 않음 | **아니오** |
+| `undecided` | 봤지만 판정하지 못함 | 해당 없음(등급이 없거나 찾은 위험만 있음) |
+| `none` | 보지 않음(요청 안 함·실패·미지원). 이유는 `check_reason` | 해당 없음 |
+| `unknown` | 물었는지 기록이 없음 | **아니오** |
+
 **횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).

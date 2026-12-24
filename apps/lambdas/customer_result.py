@@ -844,6 +844,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
     out["check_summary"] = _check_summary(out, report, unexplained)
+    unasked = _required_missing(scoring)
+    out["check_summary"]["item_scopes"] = [{"item_id": ITEM_ID[i["code"]], "scope": _item_scope(i, unasked)} for i in items]
     _check_shape(out)
     return out
 
@@ -933,6 +935,23 @@ def _required_missing(scoring) -> set | None:
         if any(c[:3] == code and c not in v["checked_labels"] + v["unchecked_labels"] for c in REQUIRED_LABELS):
             out.add(code)
     return out
+
+
+def _item_scope(item, unasked) -> str:
+    """항목을 어디까지 봤는가(PM 81차 5절). level 이 SAFE 여도 full 일 때만 '검사했고 위험이 없었다'는 뜻이다. 등급·check_status 는 바꾸지 않는다.
+    full 다 봄 / partial 볼 수 없는 매체의 라벨이 남음 / required_missing 꼭 물어야 할 라벨을 묻지 않음 / unknown 물었는지 기록 없음 /
+    undecided 봤지만 판정하지 못함 / none 보지 않음(요청 안 함·실패·미지원)."""
+    status = item["check_status"]
+    if status in ("undetermined", "pending_review"):
+        return "undecided"
+    if status not in ("checked", "partially_checked"):
+        return "none"
+    if any(c[:3] == item["code"] for c in REQUIRED_LABELS):
+        if unasked is None:
+            return "unknown"
+        if item["code"] in unasked:
+            return "required_missing"
+    return "full" if status == "checked" else "partial"
 
 
 def _check_notes(scoring, frames) -> list:

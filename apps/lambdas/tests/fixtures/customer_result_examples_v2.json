@@ -317,7 +317,69 @@
     "scope": "unknown",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": true
+    "risk_found": true,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "ok_copyright_not_requested": {
@@ -539,7 +601,69 @@
       "reason": "not_requested"
      }
     ],
-    "risk_found": false
+    "risk_found": false,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "partial_items_failed": {
@@ -821,7 +945,69 @@
     "scope": "partial",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": true
+    "risk_found": true,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "partial_copyright_failed_and_reference": {
@@ -1063,7 +1249,69 @@
     "scope": "partial",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": false
+    "risk_found": false,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "undecided"
+     }
+    ]
    }
   },
   "partial_reference_only": {
@@ -1291,7 +1539,69 @@
     "scope": "undecided",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": false
+    "risk_found": false,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "undecided"
+     }
+    ]
    }
   },
   "partial_transcript_gaps": {
@@ -1594,7 +1904,69 @@
     "scope": "partial",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": false
+    "risk_found": false,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "undecided"
+     }
+    ]
    }
   },
   "partial_limit_reached_scoped": {
@@ -1865,7 +2237,69 @@
     "scope": "partial",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": true
+    "risk_found": true,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "partial_limit_reached_reference_only": {
@@ -2109,7 +2543,69 @@
       "reason": "not_requested"
      }
     ],
-    "risk_found": false
+    "risk_found": false,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "none"
+     }
+    ]
    }
   },
   "partial_grades_kept": {
@@ -2336,7 +2832,69 @@
       "reason": "not_requested"
      }
     ],
-    "risk_found": false
+    "risk_found": false,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "none"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "unknown"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "partial_scope_unknown": {
@@ -2739,7 +3297,69 @@
     "scope": "partial",
     "all_checked": false,
     "not_covered": [],
-    "risk_found": true
+    "risk_found": true,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "undecided"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "undecided"
+     }
+    ]
    }
   },
   "ok_requested_checks_done": {
@@ -3065,7 +3685,69 @@
      }
     ],
     "risk_found": true,
-    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다.",
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "ok_count_unknown": {
@@ -3405,7 +4087,69 @@
      }
     ],
     "risk_found": true,
-    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다.",
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "ok_time_unknown": {
@@ -3759,7 +4503,69 @@
      }
     ],
     "risk_found": true,
-    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다.",
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "ok_required_label_not_asked": {
@@ -4084,7 +4890,69 @@
       "message": "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
      }
     ],
-    "risk_found": true
+    "risk_found": true,
+    "item_scopes": [
+     {
+      "item_id": "item-01",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-02",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-03",
+      "scope": "required_missing"
+     },
+     {
+      "item_id": "item-04",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-05",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-06",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-07",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-08",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-09",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-10",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-11",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-12",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-13",
+      "scope": "partial"
+     },
+     {
+      "item_id": "item-14",
+      "scope": "full"
+     },
+     {
+      "item_id": "item-15",
+      "scope": "partial"
+     }
+    ]
    }
   },
   "failed_no_speech": {
