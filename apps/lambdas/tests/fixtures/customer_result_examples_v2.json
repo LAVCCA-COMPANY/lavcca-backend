@@ -321,63 +321,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -605,63 +620,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -949,63 +979,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -1253,63 +1298,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      }
     ]
    }
@@ -1543,63 +1603,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      }
     ]
    }
@@ -1908,63 +1983,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      }
     ]
    }
@@ -2241,63 +2331,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -2547,63 +2652,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      }
     ]
    }
@@ -2836,63 +2956,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "none"
+      "scope": "none",
+      "message": "해당 항목은 검사하지 못했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "unknown"
+      "scope": "unknown",
+      "message": "검사 범위를 확인할 수 있는 기록이 없습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -3301,63 +3436,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "undecided"
+      "scope": "undecided",
+      "message": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다."
      }
     ]
    }
@@ -3689,63 +3839,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -4091,63 +4256,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -4507,63 +4687,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }
@@ -4894,63 +5089,78 @@
     "item_scopes": [
      {
       "item_id": "item-01",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-02",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-03",
-      "scope": "required_missing"
+      "scope": "required_missing",
+      "message": "일부 필수 검사 항목을 확인하지 못했습니다. 안전하다는 의미는 아닙니다."
      },
      {
       "item_id": "item-04",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-05",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-06",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-07",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-08",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-09",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-10",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-11",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-12",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-13",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      },
      {
       "item_id": "item-14",
-      "scope": "full"
+      "scope": "full",
+      "message": "필수 검사 항목을 모두 확인했습니다."
      },
      {
       "item_id": "item-15",
-      "scope": "partial"
+      "scope": "partial",
+      "message": "일부 검사 항목을 확인하지 못했습니다."
      }
     ]
    }

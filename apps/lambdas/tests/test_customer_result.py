@@ -1482,6 +1482,16 @@ def test_item_scopes_tell_safe_from_not_checked_and_changes_nothing_else(monkeyp
     assert (a03["level"], a03["check_status"]) == ("SAFE", "partially_checked")   # 원본 등급은 그대로, 뜻은 item_scopes 가 가른다
     assert scope(_summary(items={"A03": dict(_item(), checked_labels=None)}), "A03") == "unknown"
     assert scope(_summary(**NO_CR), "B03") == "none"
-    monkeypatch.setattr(cr, "_item_scope", lambda *a: "x")
+    monkeypatch.setattr(cr, "_item_scope", lambda *a: "full")
     strip = lambda o: {k: v for k, v in o.items() if k != "generated_at"} | {"check_summary": {k: v for k, v in o["check_summary"].items() if k != "item_scopes"}}
     assert strip(got) == strip(_summary(**given))
+
+
+def test_item_scope_sentences_are_the_pm_ones_and_never_call_an_unchecked_item_safe():   # PM 82차
+    got = _summary(unasked=("A03L07",))["check_summary"]["item_scopes"]
+    assert len(got) == 15 and all(set(n) == {"item_id", "scope", "message"} and n["message"] == cr.ITEM_SCOPE_MSG[n["scope"]] for n in got)
+    assert cr.ITEM_SCOPE_MSG == {
+        "full": "필수 검사 항목을 모두 확인했습니다.", "partial": "일부 검사 항목을 확인하지 못했습니다.",
+        "required_missing": "일부 필수 검사 항목을 확인하지 못했습니다. 안전하다는 의미는 아닙니다.",
+        "undecided": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다.", "none": "해당 항목은 검사하지 못했습니다.",
+        "unknown": "검사 범위를 확인할 수 있는 기록이 없습니다."}

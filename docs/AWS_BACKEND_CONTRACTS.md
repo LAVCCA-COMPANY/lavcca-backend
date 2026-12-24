@@ -67,7 +67,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 - 공통 필수 라벨 13개(PM 80차)를 물었는지는 엔진이 항목마다 남기는 `checked_labels`·`unchecked_labels` 로 확인한다(엔진에 새 칸을 요구하지 않는다). 묻지 않은 라벨이 있으면 `scope` 는 `partial`, 기록이 없으면 `unknown` 이다. 항목 등급과 결과 `status` 는 바꾸지 않는다(이미 나간 결과와의 호환). 라벨 코드는 고객에게 내지 않는다.
 
-**항목을 어디까지 봤는지 `check_summary.item_scopes`(선택, PM 81차 후보):** `[{"item_id", "scope"}]`, 항목 15개. `items[]` 의 모양과 등급·`check_status` 는 바꾸지 않는다. 줄이 없거나 모르는 값이면 `unknown` 으로 읽는다.
+**항목을 어디까지 봤는지 `check_summary.item_scopes`(선택, PM 82차 채택, 미배포):** `[{"item_id", "scope", "message"}]`, 항목 15개. `message` 는 그 항목의 고정 문장(PM 82차 확정) — 클라이언트는 그대로 보여 준다. `SAFE` 를 안전으로 보여도 되는지는 아래 표를 따른다. `items[]` 의 모양과 등급·`check_status` 는 바꾸지 않는다. 줄이 없거나 모르는 값이면 `unknown` 으로 읽는다.
 
 | `scope` | 뜻 | `level: "SAFE"` 를 "안전"으로 보여도 되는가 |
 |---|---|---|

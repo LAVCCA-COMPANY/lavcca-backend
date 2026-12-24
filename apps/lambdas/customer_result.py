@@ -845,7 +845,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["undecided_notes"] = undecided
     out["check_summary"] = _check_summary(out, report, unexplained)
     unasked = _required_missing(scoring)
-    out["check_summary"]["item_scopes"] = [{"item_id": ITEM_ID[i["code"]], "scope": _item_scope(i, unasked)} for i in items]
+    scopes = [(i, _item_scope(i, unasked)) for i in items]
+    out["check_summary"]["item_scopes"] = [{"item_id": ITEM_ID[i["code"]], "scope": s, "message": ITEM_SCOPE_MSG[s]} for i, s in scopes]
     _check_shape(out)
     return out
 
@@ -935,6 +936,16 @@ def _required_missing(scoring) -> set | None:
         if any(c[:3] == code and c not in v["checked_labels"] + v["unchecked_labels"] for c in REQUIRED_LABELS):
             out.add(code)
     return out
+
+
+ITEM_SCOPE_MSG = {   # PM 82차 확정 문구. 엔진 PDF·MD, 프론트와 글자까지 같아야 한다
+    "full": "필수 검사 항목을 모두 확인했습니다.",
+    "partial": "일부 검사 항목을 확인하지 못했습니다.",
+    "required_missing": "일부 필수 검사 항목을 확인하지 못했습니다. 안전하다는 의미는 아닙니다.",
+    "undecided": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다.",
+    "none": "해당 항목은 검사하지 못했습니다.",
+    "unknown": "검사 범위를 확인할 수 있는 기록이 없습니다.",
+}
 
 
 def _item_scope(item, unasked) -> str:
