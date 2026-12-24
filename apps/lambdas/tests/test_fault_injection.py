@@ -650,3 +650,74 @@ def test_lost_stop_event_is_replayed_only_when_ecs_says_stopped(world, monkeypat
     assert (world.db.jobs["j1"]["status"], seen) == (("failed", [("j1", 300, 137)]) if ends else ("running", []))
     dispatcher.reconcile()
     assert len(seen) == ends and world.ecs.started == 1
+
+
+def _lost_stop(world, monkeypatch, status="STOPPED"):
+    """j1 을 띄우고 종료 이벤트를 잃은 상태. 돌려주는 것 = AWS 가 아는 태스크(실제 배포의 taskArn 모양)."""
+    monkeypatch.setenv("CLAIM_GRACE_SEC", "4260")
+    task, real = "a" * 32, world.ecs.run_task
+    monkeypatch.setattr(world.ecs, "run_task", lambda **kw: real(**kw) and {"tasks": [{"taskArn": f"arn:aws:ecs:x:1:task/c/{task}"}]})
+    world.submit("j1")
+    world.poll()
+    t0 = world.clock.t
+    d = {**world.ecs.stopped_event("arn:task/1", 137)["detail"], "lastStatus": status, "taskArn": f"arn:aws:ecs:x:1:task/c/{task}",
+         "startedBy": "job-j1", "startedAt": t0, "stoppedAt": t0 + timedelta(seconds=300)}
+    world.ecs.asked = 0
+
+    def describe_tasks(cluster, tasks):
+        world.ecs.asked += 1
+        return {"tasks": [d]}
+    world.ecs.describe_tasks = describe_tasks
+    world.clock.advance(700)
+    return d
+
+
+def test_lost_stop_settles_once_even_when_the_event_arrives_late_and_twice(world, monkeypatch):
+    d = _lost_stop(world, monkeypatch)
+    dispatcher.reconcile()
+    dispatcher.reconcile()
+    late = json.loads(json.dumps(d, default=lambda t: t.isoformat()))
+    for _ in range(2):
+        dispatcher.task_stopped({"detail": late})
+    b = world.db.budget
+    assert world.db.jobs["j1"]["status"] == "failed" and len(b.rows("j1", "settle")) == 1 and world.ecs.started == 1
+    assert world.ecs.asked == 1   # 끝난 작업은 다시 묻지 않는다
+
+
+def test_two_reconcilers_at_once_settle_once(world, monkeypatch):
+    """조회하는 사이 다른 정리 작업이 먼저 끝냈다."""
+    _lost_stop(world, monkeypatch)
+    real, inside = world.ecs.describe_tasks, []
+
+    def describe_tasks(**kw):
+        if not inside:
+            inside.append(1)
+            dispatcher.reconcile()
+        return real(**kw)
+    world.ecs.describe_tasks = describe_tasks
+    dispatcher.reconcile()
+    assert world.db.jobs["j1"]["status"] == "failed" and len(world.db.budget.rows("j1", "settle")) == 1
+
+
+def test_a_previous_attempts_task_never_ends_the_current_attempt(world, monkeypatch):
+    """새 시도가 잡았는데 번호 칸에 앞 시도의 태스크가 남아 있다."""
+    _lost_stop(world, monkeypatch)
+    world.db.jobs["j1"]["attempt_id"] = "0b7f2a3e-2222-4c1a-9d2e-00000000000b"
+    dispatcher.reconcile()
+    assert world.db.jobs["j1"]["status"] == "running" and not world.db.budget.rows("j1", "settle")
+
+
+def test_task_number_write_failure_keeps_the_old_rule(world, monkeypatch):
+    """번호를 못 남기면 묻지 않는다 — 실행은 그대로고 유예 뒤에만 정리한다."""
+    real = dispatcher._jobs
+
+    def _jobs(job_id, cond, fields, *a):
+        if str(fields.get("error", "")).startswith(dispatcher.LAUNCH_MARK + " "):
+            raise RuntimeError("503")
+        return real(job_id, cond, fields, *a)
+    monkeypatch.setattr(dispatcher, "_jobs", _jobs)
+    _lost_stop(world, monkeypatch)
+    dispatcher.reconcile()
+    assert world.db.jobs["j1"]["status"] == "running" and world.ecs.asked == 0
+    world.clock.advance(3600)
+    assert dispatcher.reconcile()["failed"] == ["j1"] and world.ecs.started == 1

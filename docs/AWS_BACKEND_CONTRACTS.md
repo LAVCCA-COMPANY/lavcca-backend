@@ -174,6 +174,7 @@ r3.5 에서 정할 것: 고객 결과 JSON 의 위치(`failure` 객체), D6 `LEG
 고착 재조정(`dispatcher.reconcile`, 10분 일정, 장애 주입 테스트 `tests/test_fault_injection.py`):
 - 잡은 뒤 RunTask 전에 Lambda 가 죽어 `running` 인데 **이 작업의 태스크(`startedBy=job-<id>`)가 없고** 10분이 지났으면 → 한 번 `queued` 로 되돌려 메시지를 다시 넣는다(`jobs.error` 에 표시). 또 그러면 `failed`(무한 반복 없음).
 - dispatcher 는 RunTask 직전에 `jobs.error` 에 `디스패치: 태스크 시작 요청함`을 남긴다. 이 표시가 있는데 태스크가 없으면 이미 돌았을 수 있다 → 다시 넣지 않고 `failed`(`디스패치 중단(태스크 없음)`, PM 61차 3절). **배포할 때:** 표시 없이 실행 중이던 작업은 전처럼 1회 재투입될 수 있으므로 `running` 0건에서 배포한다.
+- RunTask 가 태스크를 돌려주면 같은 칸을 `디스패치: 태스크 시작 요청함 <태스크 번호>`로 바꾼다. reconcile 은 시작 뒤 600초가 지난 작업의 그 태스크를 `DescribeTasks` 로 묻고, **지금 시도의 태스크가 STOPPED 라는 답일 때만** 종료 이벤트와 같은 처리(`task_stopped`)를 한다. 안 보임·조회 실패·권한 없음·다른 시도는 `CLAIM_GRACE_SEC` 규칙 그대로다. 쓰려면 reconcile 역할에 그 클러스터로 한정한 `ecs:DescribeTasks` 가 필요하다(템플릿에는 아직 없음, 별도 승인).
 - 태스크가 살아 있는데 `running` 이 2시간을 넘으면(워커 제한 3600초 + 유예 300초보다 길게) → `StopTask` → task_stopped 가 `failed`. 워커가 SIGTERM 을 처리하면 `failed` 로 끝난다(엔진 시작 전이면 `retry_later`).
 - 2시간을 넘었는데 태스크가 없으면(중지 이벤트 유실 등) → 재투입하지 않고 `failed`(시간 초과 작업을 다시 돌리지 않는다).
 - `queued` 가 제출(`submitted_at`) 후 6시간을 넘으면(메시지 유실) → `failed`. 모든 갱신은 상태 + `started_at` 조건부라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.

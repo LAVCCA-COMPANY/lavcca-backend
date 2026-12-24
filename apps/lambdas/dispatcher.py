@@ -601,17 +601,20 @@ def live_tasks(job_id: str) -> list:
 
 
 def _replay_lost_stops():
-    """종료 이벤트를 잃은 작업(PM 82차 6절 연구): AWS 가 그 태스크를 STOPPED 라고 직접 답할 때만 이벤트와 같은 길(task_stopped)로 끝낸다.
-    '안 보임'(MISSING·빈 답·조회 실패)은 멈췄다는 증거가 아니다 — 아래 CLAIM_GRACE_SEC 규칙이 그대로 맡는다."""
+    """종료 이벤트를 잃은 작업(PM 83차): AWS 가 지금 시도의 그 태스크를 STOPPED 라고 직접 답할 때만 이벤트와 같은 길(task_stopped)로 끝낸다.
+    '안 보임'(MISSING·빈 답·조회 실패)은 멈췄다는 증거가 아니다 — 아래 CLAIM_GRACE_SEC 규칙이 그대로 맡는다.
+    ecs:DescribeTasks 권한이 없으면 조회 실패와 같다. 정산은 시도마다 한 번(DB)이라 이벤트가 뒤늦게 또 와도 같다."""
     for job in supabase().select("jobs", {"status": "eq.running", "lane": f"eq.{lane()}", "started_at": f"lt.{_ago(600)}",
-                                          "select": "id,error", "order": "started_at.asc", "limit": "50"}):
+                                          "select": "id,error,attempt_id", "order": "started_at.asc", "limit": "50"}):
         m = re.fullmatch(re.escape(LAUNCH_MARK) + " ([0-9a-f]{32})", job.get("error") or "")
         if not m:
             continue
         task = m[1]
         try:
             got = _client("ecs").describe_tasks(cluster=_env("CLUSTER"), tasks=[task]).get("tasks") or []
-            if got and got[0].get("lastStatus") == "STOPPED" and got[0].get("startedBy") == f"job-{job['id']}":
+            cmd = [c for o in ((got[0].get("overrides") or {}).get("containerOverrides") or []) for c in o.get("command") or []] if got else []
+            if got and got[0].get("lastStatus") == "STOPPED" and got[0].get("startedBy") == f"job-{job['id']}" \
+                    and _command_arg(cmd, "--attempt-id") == job.get("attempt_id"):   # 앞 시도의 태스크면 지금 시도를 건드리지 않는다
                 print(f"종료 이벤트 유실 복구: {job['id']}")
                 task_stopped({"detail": json.loads(json.dumps(got[0], default=lambda t: t.isoformat()))})   # boto3 는 시각을 datetime 으로 준다
         except Exception as e:
