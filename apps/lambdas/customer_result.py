@@ -153,7 +153,14 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage"}
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "undecided_notes"}
+# PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
+LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
+                "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
+# 일부 미판정 안내(PM 77차 5절). 문장은 PM 76차 확정, 엔진 PDF·MD 의 UNREAD_SIGNAL_KO 와 글자까지 같다
+UNREAD_REASON = "판정 결과 일부를 읽지 못함"   # 엔진 risk_labels.UNREAD_KO
+UNDECIDED_MSG = {"speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
+                 "screen": "일부 화면을 판정하지 못했습니다. 판정하지 못한 화면이 안전하다는 뜻은 아닙니다."}
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -427,6 +434,13 @@ def screen_quote(text, first, last) -> tuple:
     return (rest, False) if ok else (text, True)
 
 
+def _spot_ok(start, end, loc, frames) -> bool:
+    return (loc in (None, "title", "description") + (("frame",) if frames else ())
+            and all(x is None or _num(x) for x in (start, end))
+            and not (loc in ("title", "description") and (start is not None or end is not None))   # D9: 제목·설명 히트는 시간 없음
+            and not (loc == "frame" and not (_num(start) and _num(end) and 0 <= start <= end)))    # E-2: 화면 히트는 시간 필수
+
+
 def _hits(job_id, scoring, frames=False) -> list:
     """D4: status=hit·counted·level CARE 이상만, 라벨별로 묶음. hit_score·hit_level·evidence = 최고 점수 히트.
     frames = 화면 히트(location frame)를 받는 판(E-2)."""
@@ -438,10 +452,7 @@ def _hits(job_id, scoring, frames=False) -> list:
         if not isinstance(label, str) or item not in ITEMS or not _num(h.get("score")) or not 0 <= h["score"] <= 100:
             raise ConversionError("히트 형식(label·item·score)")
         start, end, loc = h.get("start_sec"), h.get("end_sec"), h.get("location")
-        if (loc not in (None, "title", "description") + (("frame",) if frames else ())
-                or not all(x is None or _num(x) for x in (start, end))
-                or (loc in ("title", "description") and (start is not None or end is not None))   # D9: 제목·설명 히트는 시간 없음
-                or (loc == "frame" and not (_num(start) and _num(end) and 0 <= start <= end))):   # E-2: 화면 히트는 시간 필수
+        if not _spot_ok(start, end, loc, frames):
             raise ConversionError(f"{label}: 히트 위치 형식")
         if not all(isinstance(h.get(k), str) for k in ("label_name", "evidence", "reason")):
             raise ConversionError(f"{label}: 히트 문자열 형식")
@@ -619,6 +630,9 @@ def _public(out: dict) -> dict:
             "suggestion": h["suggestion"], "needs_review": h["needs_review"]})
     cov = out["coverage"]
     pub = {k: v for k, v in out.items() if k in PUBLIC_TOP_KEYS | OPTIONAL_TOP_KEYS}
+    if "low_notes" in out:
+        pub["low_notes"] = [{"item_id": ITEM_ID[n["item_code"]], "kind": n["kind"], "message": LOW_NOTE_MSG[n["kind"]],
+                             "occurrences": n["occurrences"]} for n in out["low_notes"]]
     pub.update(
         genre=None if out["genre"] is None else {"name": out["genre"]["name"]},
         coverage={"status": cov["status"], **{k: refs(cov[k]) for k in ("incomplete_items", "reference_incomplete_items", "excluded_items")}},   # 순서 고정(집합 순회 금지)
@@ -813,6 +827,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["error"]["message"] = COPYRIGHT_TIMEOUT_MSG
     if screen := _screen_coverage(report, vis_status, out["video"]["duration_sec"]):
         out["screen_coverage"] = screen
+    if notes := _low_notes(scoring, version == "risk-labels/v2.4.2"):
+        out["low_notes"] = notes
+    if undecided := _undecided_notes(scoring, vis_status):
+        out["undecided_notes"] = undecided
     _check_shape(out)
     return out
 
@@ -867,6 +885,43 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
     if scope == "none" and visual_status in VISUAL_FAILED:
         return {"scope": scope, "message": SCREEN_NONE_MSG}
     return None
+
+
+def _low_notes(scoring, frames) -> list:
+    """엔진 risk_scoring.low_notes → [{item_code, kind, occurrences}]. 칸이 없으면(v2.4.2) 빈 목록.
+    형식이 틀리면 칸만 빼지 않고 거부한다 — 확인된 위험이 아무 표시 없이 사라지지 않게(hits 와 같은 원칙)."""
+    notes, seen = scoring.get("low_notes", []), set()
+    if not isinstance(notes, list):
+        raise ConversionError("low_notes 형식")
+    for n in notes:
+        if not isinstance(n, dict) or set(n) != {"item", "kind", "occurrences"} or not isinstance(n["item"], str) or n["item"] not in ITEMS \
+                or not isinstance(n["kind"], str) or n["kind"] not in LOW_NOTE_MSG or (n["item"], n["kind"]) in seen \
+                or not isinstance(n["occurrences"], list) or not n["occurrences"]:
+            raise ConversionError("low_notes 형식")
+        seen.add((n["item"], n["kind"]))
+        for o in n["occurrences"]:
+            if not isinstance(o, dict) or set(o) != {"start_sec", "end_sec", "location"} or not (o["location"] is None or isinstance(o["location"], str)) \
+                    or not _spot_ok(o["start_sec"], o["end_sec"], o["location"], frames):
+                raise ConversionError("low_notes 위치 형식")
+    return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
+
+
+def _undecided_notes(scoring, visual_status) -> list:
+    """일부 미판정 안내 → [{kind, message}]. 등급·검사 상태는 바꾸지 않는다. 해당이 없으면 빈 목록(칸을 내지 않는다).
+    조건은 엔진 PDF·MD 의 신호 줄(risk_labels.speech_signal·visual_signal)과 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다.
+    화면을 통째로 못 본 경우는 '일부'가 아니다 — 항목의 visual_incomplete 와 screen_coverage 가 알린다."""
+    vis, items = scoring.get("visual") or {}, scoring.get("items") or {}
+    held = [h.get("location") == "frame" for h in scoring.get("hits") or [] if isinstance(h, dict) and h.get("status") == "hold"]
+    # 형식이 깨져 버린 답도 판정하지 못한 것이다(보조 신호가 없어 일부러 뺀 히트는 bad_ 가 아니다)
+    held += ["frame" in (r.get("raw") or ()) for r in scoring.get("rejected_hits") or []
+             if isinstance(r, dict) and str(r.get("reason")).startswith("bad_")]
+    # 어느 항목인지 모르는 화면 답 때문에만 보류된 항목은 screen 쪽이 알린다
+    screen_unread = any(isinstance(u, dict) and u.get("item") is None for u in vis.get("uncertain") or [])
+    unsure = any(isinstance(v, dict) and v.get("status") == "UNCERTAIN" and not (screen_unread and v.get("status_reason") == UNREAD_REASON)
+                 for v in items.values())
+    kinds = {"speech": bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
+             "screen": visual_status == "ok" and bool(True in held or vis.get("uncertain") or vis.get("held"))}
+    return [{"kind": k, "message": UNDECIDED_MSG[k]} for k in UNDECIDED_MSG if kinds[k]]
 
 
 def _check_shape(out: dict) -> None:

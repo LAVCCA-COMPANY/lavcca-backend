@@ -1278,3 +1278,87 @@ def test_lost_screen_call_touches_only_the_items_it_was_for(key, status):
     assert by(both)["A01"][0] is None and by(both)["A05"] == base
     for bad in (_screen(None, "ok", ["visual"], key), _screen(None, status, ["visual", "stage1"], key)):   # 기록이 어긋나거나 범위를 모르는 단계가 섞임
         assert by(bad)["A05"] == (None, "undetermined")
+
+
+# ── PM 74차 3절: 등급은 SAFE 그대로, 낮은 위험은 따로 알린다 ─────────────────────────────
+def _noted(notes, **kw):
+    rep, jr = _engine(version="risk-labels/v2.4.2", **kw)
+    if notes is not None:
+        rep["risk_scoring"]["low_notes"] = notes
+    return cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+def _note(item="A06", kind="confirmed", **o):
+    return {"item": item, "kind": kind, "occurrences": [{"start_sec": 10.0, "end_sec": 12.5, "location": None, **o}]}
+
+
+def test_low_notes_add_only_their_own_key_and_keep_every_grade():
+    base = _noted(None)
+    assert "low_notes" not in base and _noted([]) == base   # v2.4.2 결과는 그대로
+    got = _noted([_note(), _note(kind="check", start_sec=None, end_sec=None, location="title"), _note("A07", start_sec=286.0, end_sec=287.4, location="frame")])
+    notes = got.pop("low_notes")
+    assert got == base   # 등급·상태·needs_review·히트 무변경
+    assert [(n["item_id"], n["kind"]) for n in notes] == [(cr.ITEM_ID["A06"], "confirmed"), (cr.ITEM_ID["A06"], "check"), (cr.ITEM_ID["A07"], "confirmed")]
+    assert all(set(n) == {"item_id", "kind", "message", "occurrences"} and n["message"] == cr.LOW_NOTE_MSG[n["kind"]] for n in notes)
+    assert "A06" not in str(notes) and "위험으로 판단하지 않았습니다" in notes[1]["message"]
+
+
+@pytest.mark.parametrize("bad", [
+    {}, "x", None, [1], [_note("Z99")], [_note(["A06"])], [_note(kind="danger")], [_note(kind=["check"])], [_note(), _note()],
+    [{**_note(), "occurrences": []}], [{**_note(), "label": "A06L01"}], [_note(score=3)], [_note(start_sec="1")], [_note(start_sec=float("nan"))],
+    [_note(location="title")], [_note(location=["frame"])], [_note(location="frame", start_sec=None)], [_note(location="frame", start_sec=9.0, end_sec=1.0)]])
+def test_malformed_low_notes_are_refused_not_dropped(bad):
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    rep["risk_scoring"]["low_notes"] = bad
+    with pytest.raises(cr.ConversionError):
+        cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+# ── PM 77차 5절: 일부 미판정 안내 ─────────────────────────────
+@pytest.mark.parametrize("change,want", [
+    ({}, []),
+    ({"failed_axes": ["B"]}, ["speech"]),
+    ({"hold": [None]}, ["speech"]), ({"hold": ["title"]}, ["speech"]), ({"hold": ["frame"]}, ["screen"]),
+    ({"hold": ["frame", None]}, ["speech", "screen"]),
+    ({"uncertain": [{"item": "A07", "label": "A07L01"}]}, ["screen"]), ({"uncertain": []}, []),
+    ({"status": "failed"}, []),   # 화면 전체 실패는 '일부'가 아니다(항목의 visual_incomplete 가 알린다)
+    ({"visual": None, "hold": ["description"]}, ["speech"])])
+def test_undecided_notes_follow_the_engine_record_and_change_nothing_else(change, want):
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    sc = rep["risk_scoring"]
+    sc["visual"] = {"status": change.get("status", "ok"), "uncertain": change.get("uncertain", [])}
+    if "visual" in change:
+        del sc["visual"]
+    sc["hits"] = [*sc["hits"], *(dict(_hit("A01L03", "A01", 0.0, None, None if w == "title" else 5.0, None if w == "title" else 6.0), status="hold", counted=False, location=w)
+                                 for w in change.get("hold", []))]
+    sc["failed_axes"] = change.get("failed_axes", [])
+    out = cr.build(dict(_job("j1"), error=None), rep, jr)
+    assert out.get("undecided_notes", []) == [{"kind": k, "message": cr.UNDECIDED_MSG[k]} for k in want] and ("undecided_notes" in out) == bool(want)
+    for h in sc["hits"]:   # 같은 입력에서 보류·실패 축 기록만 지운 결과와 등급·상태·히트가 같다
+        h["status"] = "rejected" if h["status"] == "hold" else h["status"]
+    sc["failed_axes"] = []
+    same = cr.build(dict(_job("j1"), error=None), rep, jr)
+    drop = lambda o: {k: v for k, v in o.items() if k != "undecided_notes"}
+    assert drop(out) == drop(same)
+
+
+@pytest.mark.parametrize("scoring,want", [   # 엔진 신호 줄(speech_signal·visual_signal)과 같은 조건
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": "근거 부족"}}}, ["speech"]),
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": cr.UNREAD_REASON}}}, ["speech"]),
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": cr.UNREAD_REASON}}, "visual": {"uncertain": [{"item": None}]}}, ["screen"]),
+    ({"items": {"A07": {"status": "NOT_CHECKED"}}}, []),
+    ({"rejected_hits": [{"raw": {"label": "A07L01"}, "reason": "bad_segment"}]}, ["speech"]),
+    ({"rejected_hits": [{"raw": {"label": "A07L01", "frame": 3}, "reason": "bad_frame"}]}, ["screen"]),
+    ({"rejected_hits": [{"raw": {"label": "A07L01"}, "reason": "no_aux_signal"}]}, []),
+    ({"rejected_hits": [{"raw": None, "reason": "bad_location"}, "x"]}, ["speech"]),
+    ({"visual": {"held": 2}}, ["screen"]), ({}, [])])
+def test_undecided_notes_use_the_same_conditions_as_the_engine_report(scoring, want):
+    assert [n["kind"] for n in cr._undecided_notes(scoring, "ok")] == want
+
+
+def test_missing_transcript_is_an_undecided_speech_and_old_results_stay_as_they_were():
+    assert [n["kind"] for n in _partial("transcript_gaps", None)["undecided_notes"]] == ["speech"]
+    rep, jr = _engine()
+    for k in ("failed_axes", "visual", "transcript_gaps"):
+        rep["risk_scoring"].pop(k, None)
+    assert "undecided_notes" not in cr.build(dict(_job("j1"), error=None), rep, jr)
