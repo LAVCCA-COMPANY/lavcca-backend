@@ -374,6 +374,23 @@ def _bind(job_id: str, attempt_id: str) -> None:
         print(f"예약 묶기 실패(정산·sweep 이 처리): {job_id} {type(e).__name__}")
 
 
+def _try_bind_last_run(job: dict) -> bool | None:
+    """다시 돌리기 전에 열린 예약을 앞 실행에 묶는다(D79-REL-02). 앞 실행의 묶기와 종료 이벤트가 유실됐으면 그 예약에 실제 비용이
+    걸려 있을 수 있는데, 묶이지 않은 채 queued 가 되면 취소·배차 거부가 비용 없이 푼다. 묶이면 DB 가 모든 해제를 거부하고
+    (BOUND) 다음 실행은 새 예약을 받는다. True = 이번에 새로 묶음, False = 묶을 것이 없음, None = 모름(다시 돌리지 않는다)."""
+    if not job.get("attempt_id"):   # 한 번도 잡힌 적 없다
+        return False
+    try:
+        r = supabase().rpc("lavcca_budget_bind", {"p_job_id": job["id"], "p_attempt_id": job["attempt_id"]})
+        code = r.get("code") if isinstance(r, dict) else None
+    except Exception as e:
+        code = type(e).__name__
+    if code in ("BOUND", "ALREADY_BOUND", "NO_OPEN_RESERVATION", "BOUND_TO_OTHER_ATTEMPT"):
+        return code == "BOUND"
+    print(f"재실행 보류(앞 실행의 예약을 묶지 못함): {job['id']} {code}")
+    return None
+
+
 def dispatch(event, context=None):
     limit = max_running()
     max_defers(), per_owner_cap()   # 설정 오류면 배치 전체 거부(아무것도 띄우지 않음)
@@ -417,7 +434,6 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
-            first_run = not claimed[0].get("error")   # 재투입·재처리·재시도는 error 에 흔적이 남는다 — 그 예약에는 앞 시도의 비용이 걸려 있을 수 있다
             # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
             # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
             if claimed[0].get("user_id") and customer_limit:
@@ -440,8 +456,7 @@ def dispatch(event, context=None):
                 code = prep.get("code") if isinstance(prep, dict) else "BUDGET_UNAVAILABLE"
                 if code == "NOT_CURRENT_ATTEMPT":
                     print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
-                    if first_run:   # 띄우지 않은 취소를 sweep 이 전액으로 닫지 않게(다시 잡힌 작업·묶인 예약은 DB 가 거부)
-                        _release(job_id, "changed_before_launch")
+                    _release(job_id, "changed_before_launch")   # 띄우지 않은 취소를 sweep 이 전액으로 닫지 않게(다시 잡힌 작업·묶인 예약은 DB 가 거부)
                     continue
                 code = code if isinstance(code, str) and code.isupper() else "BUDGET_UNAVAILABLE"
                 if _jobs(job_id, "eq.running", _failed(f"{code}: 예산 확인에서 실행 거부"[:500]), attempt_id):
@@ -450,8 +465,7 @@ def dispatch(event, context=None):
                 continue
             if not _jobs(job_id, "eq.running", {"error": LAUNCH_MARK}, attempt_id):   # 쓰지 못하면(예외) 띄우지 않는다
                 print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
-                if first_run:
-                    _release(job_id, "changed_before_launch")
+                _release(job_id, "changed_before_launch")
                 continue
             try:
                 arn = (run_worker(msg, attempt_id, principal=claimed[0].get("owner_principal")) if lane() == "sandbox"
@@ -587,7 +601,7 @@ def reconcile(event=None, context=None):
     grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "4200"))
     out = {"requeued": [], "failed": [], "stopped": []}
     rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}", "lane": f"eq.{lane()}",
-                                      "select": "id,input_key,include_copyright,risk_genre,error,started_at",
+                                      "select": "id,input_key,include_copyright,risk_genre,error,started_at,attempt_id",
                                       "order": "started_at.asc", "limit": "50"})
     for job in rows:
         jid = job["id"]
@@ -602,7 +616,9 @@ def reconcile(event=None, context=None):
                     _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca reconcile: 실행 시간 초과")
                 out["stopped"].append(jid)
             continue
-        launched = (job.get("error") or "").startswith(LAUNCH_MARK)   # PM 61차 3절: 떴을 수 있으면 다시 돌리지 않는다
+        # PM 61차 3절: 떴을 수 있으면 다시 돌리지 않는다. 문구가 없거나 바뀌어도 원장에 이 시도의 묶음이 있으면 뜬 것이다
+        launched = (job.get("error") or "").startswith(LAUNCH_MARK) or bool(job.get("attempt_id") and supabase().count(
+            "cost_ledger", {"job_id": f"eq.{jid}", "attempt_id": f"eq.{job['attempt_id']}", "kind": "eq.bind"}))
         if overdue or launched or (job.get("error") or "").startswith(REQUEUE_MARK):
             why = ("실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단(태스크 없음): 태스크를 띄운 뒤라 과금 여부 모름 — 자동 재실행 안 함" if launched
                    else "디스패치 중단 2회(태스크 없음)")
@@ -646,6 +662,8 @@ def reconcile(event=None, context=None):
             "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})", "order": "submitted_at.asc", "limit": "20"})):
         jid = job["id"]
         if not JOB_ID_RE.match(jid):
+            continue
+        if _try_bind_last_run(job) is None:   # 다음 주기에 다시
             continue
         runs = supabase().count("cost_ledger", {"job_id": f"eq.{jid}", "kind": "eq.bind"})   # 태스크를 띄운 횟수
         if runs > limit:
@@ -711,7 +729,12 @@ def redrive(event=None, context=None):
             verdict = "skip: 결과 불명확(과금 여부 모름) — 재처리는 새 과금, allow_unknown_result 필요"
         elif dry:
             verdict = "would_requeue"
+        elif (bound := _try_bind_last_run(job)) is None:
+            verdict = "skip: 앞 실행의 예약을 묶지 못함 — 잠시 뒤 다시"
+        elif runs + bound >= max_runs:
+            verdict = f"skip: 실행 {runs + bound}회(상한 {max_runs}, 유실됐던 묶음을 되살려 셈)"
         else:
+            runs += bound
             note = f"관리자 재처리({approval[:60]}, 실행 {runs}회 뒤). 이전: {(job.get('error') or '')[:300]}"
             same = {"id": f"eq.{jid}", "status": "eq.failed", "lane": f"eq.{lane()}"}
             if not supabase().update("jobs", same, {"status": "queued", "error": note[:500], "finished_at": None,
