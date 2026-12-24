@@ -74,6 +74,7 @@ for _stream in (sys.stdout, sys.stderr):
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
+FINAL_WRITE_SEC = 60       # 강제 종료 전에 최종 상태를 쓸 시간(3번 × 10초 + 대기 6초보다 길다)
 FINAL_WRITE_TRIES = 3
 # 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·429·502·503·504 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
@@ -247,6 +248,33 @@ def upload_outputs(out_dir: Path, uri: str, outputs: dict, s3=None, only: set | 
     if errors:
         raise errors[0]
     return len(pairs)
+
+
+class UploadStalled(Exception):
+    pass
+
+
+def upload_or_give_up(deadline, *a, **k) -> int:
+    """업로드가 끝까지 멈추면 강제 종료(_hard_exit) 직전에 기다리기만 그만둔다 — 전에는 실패 기록도 실제 비용도 없이 죽어 예약 전액이 정산됐다.
+    다시 올리지 않고 종료 시각도 늘리지 않는다. 남은 업로드 스레드는 프로세스와 함께 끝난다(__main__ 의 os._exit)."""
+    if not deadline.ends:
+        return upload_outputs(*a, **k)
+    box = {}
+
+    def work():
+        try:
+            box["n"] = upload_outputs(*a, **k)
+        except BaseException as e:   # noqa: BLE001 — 부른 쪽으로 그대로 올린다
+            box["e"] = e
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(max(0, deadline.ends + HARD_GRACE_SEC - FINAL_WRITE_SEC - time.time()))
+    if t.is_alive():
+        deadline.interrupted = True
+        raise UploadStalled("제한 시간 안에 끝나지 않음")
+    if "e" in box:
+        raise box["e"]
+    return box["n"]
 
 
 # ── Supabase 상태 기록 (선택) ─────────────────────────────────────────
@@ -1093,7 +1121,7 @@ def _main(args, deadline: Deadline) -> int:
     _write()
     if args.output_s3:
         try:
-            n = upload_outputs(args.output_dir, args.output_s3, result["outputs"])
+            n = upload_or_give_up(deadline, args.output_dir, args.output_s3, result["outputs"])
             result["outputs"]["s3_prefix"] = args.output_s3
             print(f"☁️  S3 업로드 {n}개 → {args.output_s3}")
         except Exception as e:
@@ -1102,7 +1130,8 @@ def _main(args, deadline: Deadline) -> int:
             result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"[:500]
             _write()
             try:
-                upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
+                if not isinstance(e, UploadStalled):   # 멈춘 저장소에 또 보내면 최종 상태를 쓸 시간까지 쓴다
+                    upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
             except Exception as e2:
                 print(f"⚠️ job_result.json 재업로드 실패: {type(e2).__name__}")
 

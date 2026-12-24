@@ -173,3 +173,29 @@ def test_canceled_attempt_records_llm_cost_only(lab):
     assert lab.db.job["status"] == "canceled" and lab.db.job["report_prefix"] is None   # 공개 안 됨
     q, body, matched = lab.db.patches[-1]
     assert q["status"] == "eq.canceled" and q["attempt_id"] == f"eq.{A}" and set(body) == {"llm_cost_usd"} and matched
+
+
+@pytest.mark.parametrize("stuck_at,published", [("report.md", False), (None, True)])
+def test_stuck_upload_records_failure_and_real_cost_before_the_hard_stop(lab, monkeypatch, stuck_at, published):
+    """업로드가 끝까지 멈추면 강제 종료 전에 failed 와 실제 비용을 남긴다. 다시 올리지 않고, 결과는 공개하지 않는다. 멈추지 않으면 전과 같다."""
+    import threading
+    stop, tried = threading.Event(), []
+    real = lab.s3.upload_file
+
+    def upload_file(path, bucket, key, ExtraArgs=None):
+        tried.append(key.rsplit("/", 1)[-1])
+        if stuck_at and key.endswith(stuck_at):
+            stop.wait(20)
+            raise ConnectionError("시험 끝")
+        real(path, bucket, key, ExtraArgs)
+    lab.s3.upload_file = upload_file
+    monkeypatch.setattr(worker, "FINAL_WRITE_SEC", 3600 + worker.HARD_GRACE_SEC - 2)   # 시작 약 2초 뒤에 그만 기다린다
+    try:
+        code = lab.run(A, b"A")
+        assert (code, lab.db.job["status"], bool(lab.db.job.get("report_prefix"))) == ((0, "ok", True) if published else (1, "failed", False))
+        assert lab.db.job["llm_cost_usd"] is not None and len(tried) == len(set(tried))
+        assert worker._last_deadline.interrupted is not published   # __main__ 이 멈춘 스레드를 기다리지 않는다
+        if not published:
+            assert lab.db.job["error"].startswith("S3 업로드 실패: UploadStalled")
+    finally:
+        stop.set()
