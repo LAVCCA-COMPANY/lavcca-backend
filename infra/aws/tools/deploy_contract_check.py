@@ -5,6 +5,7 @@ deploy_contract_check.py — 승인된 배포 계약(JSON)과 실제 값을 비�
   python infra/aws/tools/deploy_contract_check.py <계약.json> <후보 이름> changeset <스택> <변경 세트>   # 실행하기 전
   python infra/aws/tools/deploy_contract_check.py <계약.json> <후보 이름> deployed                       # 배포한 뒤
   python infra/aws/tools/deploy_contract_check.py <계약.json> <후보 이름> db-sql                          # PM 이 돌릴 조회문만 출력
+  python infra/aws/tools/deploy_contract_check.py <계약.json> <후보 이름> web <lavcca-build.json> <호스팅 입력값.json>   # 계정 확인 말고는 AWS 조회 없음
 
 하나라도 다르면 종료 코드 1. 계약에 승인 기록이 없거나, 후보 이름·AWS 계정이 계약과 다르면 조회 전에 멈춘다.
 기대값: 문자열 = 그 값, null = 없어야 함, "<set>" = 비어 있지 않아야 함(값은 출력하지 않음).
@@ -132,13 +133,27 @@ class Check:
         self.out("\nunion all\n".join(rows) + "\norder by 1;")
 
 
+    def web(self, manifest, params):
+        """프론트 빌드에 박힌 주소와 호스팅 스택(lavcca-web-hosting) 입력값. 다르면 응답 헤더 CSP 가 화면의 접속을 막는다."""
+        m = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        p = {x["ParameterKey"]: x.get("ParameterValue") for x in json.loads(Path(params).read_text(encoding="utf-8"))}
+        for key, name in (("api_origin", "ApiOrigin"), ("auth_origin", "AuthOrigin"), ("upload_origin", "UploadOrigin")):
+            self.ok(f"web {name} = 빌드 {key}", p.get(name), m.get(key) or object())   # 빌드에 값이 없으면 실패
+        if p.get("DomainName"):   # 사용자 도메인이면 화면 주소를 미리 안다. 기본 주소는 스택을 만든 뒤 사람이 대조한다
+            self.ok("web 빌드 app_origin = https://DomainName", m.get("app_origin"), "https://" + p["DomainName"])
+        else:
+            self.out("사람이 확인: 빌드 app_origin 과 스택 출력 WebOrigin(DomainName 입력 없음)")
+        self.ok("web 빌드 dirty", m.get("dirty"), False)
+        self.ok("web 빌드 commit = 계약 commits.frontend", m.get("commit"), self.c["commits"].get("frontend") or object())
+
+
 def main(argv, run=subprocess.run, out=print) -> int:
-    if len(argv) < 3 or argv[2] not in ("template", "changeset", "deployed", "db-sql"):
+    if len(argv) < 3 or argv[2] not in ("template", "changeset", "deployed", "db-sql", "web"):
         out(__doc__)
         return 2
     check = Check(json.loads(Path(argv[0]).read_text(encoding="utf-8")), run, out)
     check.guard(argv[1])
-    {"template": check.template, "changeset": check.changeset, "deployed": check.deployed, "db-sql": check.db_sql}[argv[2]](*argv[3:])
+    {"template": check.template, "changeset": check.changeset, "deployed": check.deployed, "db-sql": check.db_sql, "web": check.web}[argv[2]](*argv[3:])
     out("사람이 확인: 이미지 digest 와 worker·engine 커밋의 연결(빌드 기록), 비밀값 입력(****)")
     out("전부 일치" if not check.bad else f"중단: {check.bad}개 다름")
     return int(bool(check.bad))

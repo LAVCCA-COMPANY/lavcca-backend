@@ -139,3 +139,51 @@ def test_example_contract_is_valid_json_and_is_refused_as_it_is():
     example = ROOT / "infra/aws/tools/deploy_contract.example.json"
     with pytest.raises(SystemExit, match="승인 기록"):
         dcc.main([str(example), "example", "deployed"], run=lambda *a, **k: pytest.fail("called"))
+
+
+def _web(tmp_path, manifest, params, frontend="e" * 40):
+    c = json.loads(json.dumps(CONTRACT)); c["commits"]["frontend"] = frontend
+    files = {"c.json": c, "build.json": manifest, "p.json": [{"ParameterKey": k, "ParameterValue": v} for k, v in params.items()]}
+    for name, body in files.items():
+        (tmp_path / name).write_text(json.dumps(body), encoding="utf-8")
+    lines = []
+    def run(cmd, **k):   # 계정 확인 한 번만 부른다. 그 밖의 AWS 조회는 없어야 한다
+        assert cmd[1:3] == ["sts", "get-caller-identity"], cmd
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"Account": ACCOUNT}), stderr="")
+    code = dcc.main([str(tmp_path / "c.json"), "beta", "web", str(tmp_path / "build.json"), str(tmp_path / "p.json")], run, lines.append)
+    return code, lines
+
+
+WEB = {"api_origin": "https://api.example", "auth_origin": "https://auth.example", "upload_origin": "https://up.example", "dirty": False, "commit": "e" * 40}
+WEB_PARAMS = {"ApiOrigin": "https://api.example", "AuthOrigin": "https://auth.example", "UploadOrigin": "https://up.example", "Stage": "beta"}
+
+
+def test_web_build_and_hosting_inputs_match(tmp_path):
+    code, lines = _web(tmp_path, WEB, WEB_PARAMS)
+    assert code == 0 and "전부 일치" in lines[-1]
+
+
+@pytest.mark.parametrize("manifest, params", [
+    (WEB, dict(WEB_PARAMS, ApiOrigin="https://other.example")),        # 다른 환경의 API 주소
+    (WEB, {k: v for k, v in WEB_PARAMS.items() if k != "UploadOrigin"}),   # 입력값 누락
+    ({k: v for k, v in WEB.items() if k != "auth_origin"}, WEB_PARAMS),    # 빌드에 주소 없음
+    (dict(WEB, dirty=True), WEB_PARAMS),                                # 커밋되지 않은 변경이 든 빌드
+    (dict(WEB, commit="f" * 40), WEB_PARAMS),                           # 승인한 커밋이 아닌 빌드
+])
+def test_web_mismatch_stops(tmp_path, manifest, params):
+    code, lines = _web(tmp_path, manifest, params)
+    assert code == 1 and lines[-1].startswith("중단")
+
+
+def test_web_needs_a_frontend_commit_in_the_contract(tmp_path):
+    code, lines = _web(tmp_path, WEB, WEB_PARAMS, frontend=None)
+    assert code == 1
+
+
+def test_web_app_origin_must_be_the_custom_domain(tmp_path):
+    params = dict(WEB_PARAMS, DomainName="app.example.com")
+    assert _web(tmp_path, dict(WEB, app_origin="https://app.example.com"), params)[0] == 0
+    assert _web(tmp_path, dict(WEB, app_origin="https://dev.example.com"), params)[0] == 1   # 다른 환경의 화면 주소로 만든 빌드
+    assert _web(tmp_path, WEB, params)[0] == 1                                               # 빌드에 화면 주소 없음
+    code, lines = _web(tmp_path, WEB, WEB_PARAMS)
+    assert code == 0 and any("사람이 확인: 빌드 app_origin" in x for x in lines)
