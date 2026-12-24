@@ -24,11 +24,20 @@ Parameters:
   DomainName:
     Type: String
     Default: ""
-    Description: Optional custom domain. Empty = the CloudFront default domain.
+    AllowedPattern: "^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+    Description: Custom domain of this environment, e.g. app.example.com. One domain per stack - never share one between environments.
   CertificateArn:
     Type: String
     Default: ""
-    Description: ACM certificate in us-east-1 for DomainName. Required when DomainName is set.
+    AllowedPattern: "^$|^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36}$"
+    Description: ACM certificate for DomainName. CloudFront only accepts certificates from us-east-1.
+  AllowDefaultDomain:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      true = serve on the CloudFront default domain. That domain is fixed at minimum TLS 1.0 by AWS, so it is for
+      throwaway checks only. The beta service uses a custom domain with TLS 1.2 or later (PM decision).
 
 Rules:
   DomainNeedsCertificate:
@@ -36,6 +45,13 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref CertificateArn, ""]]
         AssertDescription: DomainName needs CertificateArn (us-east-1).
+      - Assert: !Equals [!Ref AllowDefaultDomain, "false"]
+        AssertDescription: Set either DomainName or AllowDefaultDomain=true, not both.
+  DomainRequired:
+    RuleCondition: !Equals [!Ref DomainName, ""]
+    Assertions:
+      - Assert: !Equals [!Ref AllowDefaultDomain, "true"]
+        AssertDescription: DomainName is required (TLS 1.2 or later). The default domain needs AllowDefaultDomain=true.
 
 Conditions:
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
@@ -198,6 +214,11 @@ Resources:
 Outputs:
   WebBucketName: { Value: !Ref WebBucket }
   DistributionId: { Value: !Ref WebDistribution }
+  DnsTarget:
+    Description: With a custom domain, point a CNAME (or alias) record for DomainName at this name. The DNS change is a separate approval.
+    Value: !GetAtt WebDistribution.DomainName
   WebOrigin:
-    Description: Put this origin in the API CorsAllowOrigins and "<origin>/password" in the Supabase redirect allow list.
+    Description: >-
+      Use this origin as the web build's app origin, in the API CorsAllowOrigins, in the upload bucket CORS,
+      and as the front part of invite and password-reset links.
     Value: !If [HasDomain, !Sub "https://${DomainName}", !Sub "https://${WebDistribution.DomainName}"]

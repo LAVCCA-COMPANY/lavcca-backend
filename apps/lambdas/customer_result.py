@@ -589,16 +589,24 @@ def tier2_held_entry(a) -> bool:
         a.get("adjudication") == "label_rejected" and a.get("severity") not in ("WARNING", "CAUTION", "NONE")))
 
 
+# 고객 결과와 위험 등급에 쓰지 않는 호출(N-016, PM 59차): 사건 개요와 사실 주장 추출. 엔진이 단계와 용도를 함께 적은 이 짝만 믿는다 —
+# 단계 이름만으로는 다른 호출(논란 유형 분류 등)과 구분되지 않는다. OPTIONAL_PURPOSES(similar_index 의 사례 검색)와 달리 상태는 partial 로 남긴다
+SIDE_CALLS = {("other", "incident_summary"), ("stage1", "claims")}
+
+
 def _proven_stages(report, key, risk_marked, own_records=True, screen=False):
     """미완료 단계 기록(meta[key] = [{stage, …}])의 단계 집합. 영향 범위를 아는 단계(교정 refine·Tier2·항목 판정 risk)뿐이고
     단계마다 자체 기록이 있을 때만 돌려준다 — refine: meta.refine_failed_budget > 0, tier2: hold_reason=budget_exceeded
     (응답 불명확은 보류된 문장. PM 61차: Tier2 응답이 불명확해도 확정된 위험 등급은 보존한다),
-    risk: 그 사유가 붙은 항목(risk_marked), visual: 화면 라벨을 못 본 항목의 기록(screen, EV-4). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름)."""
+    risk: 그 사유가 붙은 항목(risk_marked), visual: 화면 라벨을 못 본 항목의 기록(screen, EV-4). 기록이 없거나 하나라도 어긋나면 None(영향 범위 모름).
+    SIDE_CALLS 기록은 등급에 영향이 없어 뺀다 — 그것뿐이면 빈 집합."""
     meta = report.get("meta")
     events = meta.get(key) if isinstance(meta, dict) else None
     if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
         return None
-    stages = [e.get("stage") for e in events]
+    if not all(isinstance(e.get(k, ""), str) for e in events for k in ("stage", "purpose")):
+        return None
+    stages = [e.get("stage") for e in events if (e.get("stage"), e.get("purpose")) not in SIDE_CALLS]
     if not all(isinstance(x, str) for x in stages) or not set(stages) <= {"refine", "tier2", "risk", "visual"}:
         return None
     stages = set(stages)
@@ -773,6 +781,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     # 항목 판정(risk) 단계는 사유가 붙은 항목까지만, 그 밖의 단계(전사·장르·stage1·other)나 기록 없음은 전 축에 영향(hidden)
     # 워커 기록(jobs.error 앞머리)만 믿지 않는다: 워커는 판정 누락이 없는 응답 불명확(예: 장르 분류)을 ok 로 끝낸다.
     # 리포트의 단계 기록이나 항목 사유가 있으면 같은 규칙을 적용한다
+    side_call = False   # 고객 결과에 쓰지 않는 호출만 멈춘 종류가 있음(SIDE_CALLS)
     checks = {}   # 종류 → (단계 기록과 항목 사유가 서로 맞음, 사유가 붙은 항목 있음)
     for kind, prefix, key, reason, own in (("budget", "LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "limit_reached", True),
                                            ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False)):
@@ -781,10 +790,12 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
             # EV-4: 화면 단계는 화면 라벨을 못 본 항목(visual_unchecked)까지만 영향을 준다 — 그 항목은 _item_status 가 판정 불가로 둔다
             screen = vis_status == ("budget_exceeded" if kind == "budget" else "failed") and bool(vis_items) and not visual_unscoped
             st = _proven_stages(report, key, marked, own, screen)
+            if st == set() and not marked:
+                side_call = True
+                continue
             checks[kind] = (st is not None and ("risk" in st) == marked, marked or "visual" in (st or ()))
-    budget, unknown = "budget" in checks, "unknown" in checks
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
-    side_only = bool(checks) and all(c == (True, False) for c in checks.values()) and scoring["evaluation_status"] == "ok"
+    side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and scoring["evaluation_status"] == "ok"
     # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
     two_tier = report.get("two_tier")
     adjudicated = two_tier.get("adjudicated") if isinstance(two_tier, dict) else None
@@ -793,7 +804,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     hidden = (not side_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not side_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
-                           or scoring["evaluation_status"] == "partial" or checks or visual_unscoped) else "ok"
+                           or scoring["evaluation_status"] == "partial" or checks or side_call or visual_unscoped) else "ok"
     unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not side_only and not held_only and not scoped))
     if unexplained:
         # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
@@ -813,7 +824,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         reasons["REFERENCE_INCOMPLETE"] = [i["code"] for i in reference]
     order = ("ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED", "REFERENCE_INCOMPLETE")
     # 한도·응답 불명확으로 끝난 partial 은 사유 항목이 어디에 있든 재요청을 권하는 코드(COPYRIGHT_FAILED)를 주 오류로 두지 않는다
-    limited = budget or unknown
+    limited = bool(checks) or side_call
     primary = ("ANALYSIS_INCOMPLETE" if unexplained or limited
                else next((c for c in order if c in reasons), "ANALYSIS_INCOMPLETE" if held_only else None))
 
