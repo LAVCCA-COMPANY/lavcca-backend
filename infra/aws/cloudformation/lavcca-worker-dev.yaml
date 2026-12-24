@@ -120,6 +120,8 @@ Parameters:
   LlmMaxOutputTokens:
     Type: Number
     Default: 16384   # 배포된 Sandbox Proxy 와 같은 값. 65536 이면 전사 1건 최악값(x2)이 약 $0.98 → 작업 상한 $0.89433 을 넘어 첫 호출부터 거부
+    MinValue: 1
+    MaxValue: 16384   # 올리려면 작업 상한(0.89433)과 함께 PM 승인
   LlmOutputReserveFactor:
     Type: String
     Default: "2"
@@ -148,6 +150,10 @@ Rules:
         AssertDescription: LlmPricesPer1M is required when PublicLlmProxy=true
       - Assert: !Not [!Equals [!Ref ImageDigest, ""]]
         AssertDescription: PublicLlmProxy=true needs a promoted ImageDigest that contains sandbox_signer.py
+      - Assert: !Equals [!Ref LlmSingleSend, "true"]   # 빠뜨리면 재전송·대체 모델·원장 밖 유료 AWS Transcribe 가 켜진 채 배포된다
+        AssertDescription: PublicLlmProxy=true needs LlmSingleSend=true (cost protection)
+      - Assert: !Contains [["2", "3"], !Ref LlmOutputReserveFactor]   # 2 미만이면 생각 토큰까지 쓴 실비가 예약을 넘을 수 있다
+        AssertDescription: PublicLlmProxy=true needs LlmOutputReserveFactor 2 or 3
   VisionNeedsProxy:
     RuleCondition: !Equals [!Ref PublicVisionProxy, "true"]
     Assertions:

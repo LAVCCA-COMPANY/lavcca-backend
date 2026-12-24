@@ -103,6 +103,9 @@ def test_auth_outage_is_not_401():
     assert Supabase("https://x", SECRET, opener=FakeHTTP(status=401)).get_user("t") is None
     with pytest.raises(SupabaseError, match="503"):
         Supabase("https://x", SECRET, opener=FakeHTTP(status=503)).get_user("t")
+    with pytest.raises(SupabaseError):   # 요청 제한은 로그인 실패가 아니다(401 이면 웹이 로그인을 지운다)
+        Supabase("https://x", SECRET, opener=FakeHTTP(status=429)).get_user("t")
+    assert Supabase("https://x", SECRET, opener=FakeHTTP(status=403)).get_user("t") is None
 
 
 # ── 2. SQS 메시지 스키마·버전 ────────────────────────────────────────────

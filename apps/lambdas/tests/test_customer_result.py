@@ -1372,10 +1372,12 @@ FULL, PART = {"scope": "full", "max_gap_sec": 4.2}, {"scope": "partial", "last_c
 MUSIC = {"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}
 
 
-def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, **engine):
+def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unasked=(), **engine):
     rep, jr = _engine(version="risk-labels/v2.4.2", **engine)
     rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
     rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
+    for c, v in rep["risk_scoring"]["items"].items():   # 필수 라벨을 다 물은 기록. unasked = 묻지 않은 것
+        v.setdefault("checked_labels", [x for x in cr.REQUIRED_LABELS if x[:3] == c and x not in unasked])
     if status != "ok":
         rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
     if rep.get("copyright"):
@@ -1406,6 +1408,8 @@ def test_check_summary_tells_the_seven_states_apart(given, scope, not_covered, m
     got = out.pop("check_summary")
     assert (got["scope"], [(n["check"], n["reason"]) for n in got["not_covered"]]) == (scope, not_covered)
     assert got["all_checked"] is (scope == "complete" and not not_covered)
+    assert got.get("message") == (cr.REQUESTED_DONE_MSG if scope == "complete" and not_covered else None)   # 부분·판정 불가·범위 불명에는 쓰지 않는다
+    assert [n.get("message") for n in got["not_covered"]] == [cr.MUSIC_OFF_MSG if n["check"] == "music" else None for n in got["not_covered"]]
     assert got["risk_found"] is any(i["axis"] != "C" and i["level"] in cr.RISKY for i in out["items"])
     real = cr._check_summary
     monkeypatch.setattr(cr, "_check_summary", lambda *a: {"scope": "x"})
@@ -1417,3 +1421,50 @@ def test_check_summary_tells_the_seven_states_apart(given, scope, not_covered, m
 
 def test_failed_job_has_no_summary():
     assert "check_summary" not in cr.build_failed(_job("j1", "failed"), {"code": "ANALYSIS_INCOMPLETE", "message": "x", "retryable": False, "fault": "system"})
+
+
+def test_check_notes_say_count_or_time_is_unknown_and_change_nothing_else():   # PM 80차 확정 문장
+    def made(flags=(), start=1.0, level="CARE", counted=True, loc=None):
+        h = dict(_hit("A05L01", "A05", 50.0 if level != "SAFE" else 10.0, level, start, start, loc), flags=list(flags), counted=counted)
+        return _summary(items={"A05": _item(level=level)}, hits=[h])
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_notes")}
+    plain = made()
+    assert "check_notes" not in plain and "check_notes" not in made(["count_missing"], counted=False)
+    for flag in ("count_missing", "count_invalid"):
+        got = made([flag])
+        assert got["check_notes"] == [{"item_id": cr.ITEM_ID["A05"], "kind": "count_unknown", "message": cr.CHECK_NOTE_MSG["count_unknown"],
+                                       "occurrences": [{"start_sec": 1.0, "end_sec": 1.0, "location": None}]}]
+        assert drop(got) == drop(plain)
+    assert [n["kind"] for n in made(["count_missing"], start=None)["check_notes"]] == ["count_unknown", "time_unknown"]
+    assert [n["kind"] for n in made(start=None, level="SAFE")["check_notes"]] == ["time_unknown"]   # 저점수 히트도 안내한다
+    assert "check_notes" not in made(["count_missing"], level="SAFE", loc="title")   # 위치 형식이 틀린 저점수 히트 때문에 결과를 거부하지 않는다
+    assert "check_notes" not in made(start=None, loc="title")   # 제목·설명에는 원래 시각이 없다
+
+
+def test_fixed_sentences_of_pm_80():
+    assert cr.CHECK_NOTE_MSG == {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
+                                 "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
+    assert cr.MUSIC_OFF_MSG == "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
+    assert cr.REQUESTED_DONE_MSG == "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+
+
+def test_unasked_required_label_is_told_in_the_summary_and_changes_nothing_else():   # A-3: A03L07 을 묻지 않았는데 검사 완료로 보였다
+    clean, got = _summary(music=OFF), _summary(music=OFF, unasked=("A03L07",))
+    assert clean["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
+    assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == ("partial", False) and "message" not in got["check_summary"]
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(got) == drop(clean) and "A03L07" not in json.dumps(got)
+
+
+def test_required_label_without_a_screen_to_check_is_unsupported_not_unasked():
+    got = _summary(cov={"scope": "no_screen"}, items={"A03": dict(_item(unchecked=("A03L07", "A03L08")), checked_labels=["A03L01", "A03L06"])})
+    assert (got["status"], got["check_summary"]["scope"]) == ("ok", "complete")
+
+
+def test_no_record_of_asked_labels_never_claims_completion():   # 기록이 없는 결과: 등급·상태는 그대로, 완료 문장만 쓰지 않는다
+    old = _summary(items={"A03": dict(_item(), checked_labels=None)}, music=OFF)
+    new = _summary(music=OFF)
+    assert (old["check_summary"]["scope"], old["check_summary"]["all_checked"]) == ("unknown", False) and "message" not in old["check_summary"]
+    assert new["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(old) == drop(new)

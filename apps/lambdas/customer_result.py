@@ -153,7 +153,7 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "undecided_notes", "check_summary"}
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
@@ -161,6 +161,13 @@ LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인
 UNREAD_REASON = "판정 결과 일부를 읽지 못함"   # 엔진 risk_labels.UNREAD_KO
 UNDECIDED_MSG = {"speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
                  "screen": "일부 화면을 판정하지 못했습니다. 판정하지 못한 화면이 안전하다는 뜻은 아닙니다."}
+# 히트에 덧붙는 안내(PM 80차 확정 문장). 엔진 PDF·MD 의 COUNT_NOTE_KO·TIME_NOTE_KO 와 글자까지 같다
+CHECK_NOTE_MSG = {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
+                  "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
+MUSIC_OFF_MSG = "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
+REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+# 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
+REQUIRED_LABELS = ("A02L02", "A02L07", "A03L01", "A03L06", "A03L07", "A03L08", "B01L02", "B01L03", "B01L05", "B02L01", "B02L03", "B02L05", "B04L04")
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -633,6 +640,9 @@ def _public(out: dict) -> dict:
     if "low_notes" in out:
         pub["low_notes"] = [{"item_id": ITEM_ID[n["item_code"]], "kind": n["kind"], "message": LOW_NOTE_MSG[n["kind"]],
                              "occurrences": n["occurrences"]} for n in out["low_notes"]]
+    if "check_notes" in out:
+        pub["check_notes"] = [{"item_id": ITEM_ID[n["item_code"]], "kind": n["kind"], "message": CHECK_NOTE_MSG[n["kind"]],
+                               "occurrences": n["occurrences"]} for n in out["check_notes"]]
     pub.update(
         genre=None if out["genre"] is None else {"name": out["genre"]["name"]},
         coverage={"status": cov["status"], **{k: refs(cov[k]) for k in ("incomplete_items", "reference_incomplete_items", "excluded_items")}},   # 순서 고정(집합 순회 금지)
@@ -829,6 +839,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["screen_coverage"] = screen
     if notes := _low_notes(scoring, version == "risk-labels/v2.4.2"):
         out["low_notes"] = notes
+    if notes := _check_notes(scoring, version == "risk-labels/v2.4.2"):
+        out["check_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
     out["check_summary"] = _check_summary(out, report, unexplained)
@@ -907,6 +919,42 @@ def _low_notes(scoring, frames) -> list:
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
 
 
+def _required_missing(scoring) -> set | None:
+    """공통 필수 라벨을 묻지 않은 항목 코드(PM 80차 11절). 엔진이 항목마다 남기는 checked_labels·unchecked_labels 어디에도 없으면 묻지 않은 것이다 —
+    자동 장르가 항목의 기본 라벨을 장르 라벨로 바꾸면 이렇게 된다. unchecked_labels 에 있으면 볼 매체가 없거나 못 본 것이라 원래 규칙이 다룬다.
+    CHECKED 항목에 그 기록이 없으면 None(다 물었는지 모름). 요약 칸만 바꾼다 — 이미 나간 결과의 등급·상태는 그대로 둔다."""
+    out = set()
+    for code in {c[:3] for c in REQUIRED_LABELS}:
+        v = scoring["items"][code]
+        if v.get("status") != "CHECKED":
+            continue
+        if not isinstance(v.get("checked_labels"), list) or not isinstance(v.get("unchecked_labels"), list):
+            return None
+        if any(c[:3] == code and c not in v["checked_labels"] + v["unchecked_labels"] for c in REQUIRED_LABELS):
+            out.add(code)
+    return out
+
+
+def _check_notes(scoring, frames) -> list:
+    """점수에 든 히트의 횟수·시각을 모를 때의 안내 → [{item_code, kind, occurrences}]. 등급·히트는 바꾸지 않는다.
+    조건은 엔진 PDF·MD(risk_labels.low_note_rows)와 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다. 저점수 히트도 든다."""
+    out = {}
+    for h in scoring.get("hits") or []:
+        if not isinstance(h, dict) or h.get("counted") is not True or not isinstance(h.get("item"), str) or h["item"] not in ITEMS:
+            continue
+        spot = {k: h.get(k) for k in ("start_sec", "end_sec", "location")}
+        if not _spot_ok(*spot.values(), frames):   # 위험 히트면 _hits 가 이미 거부했다. 저점수 히트 때문에 결과 전체를 막지 않는다
+            continue
+        flags = h["flags"] if isinstance(h.get("flags"), list) else []
+        kinds = {"count_unknown": "count_missing" in flags or "count_invalid" in flags,
+                 "time_unknown": spot["location"] is None and spot["start_sec"] is None}
+        for kind in (k for k in CHECK_NOTE_MSG if kinds[k]):
+            row = out.setdefault((h["item"], kind), {"item_code": h["item"], "kind": kind, "occurrences": []})
+            if spot not in row["occurrences"]:
+                row["occurrences"].append(spot)
+    return [out[k] for k in sorted(out)]
+
+
 def _check_summary(out, report, unexplained=False) -> dict:
     """웹 맨 위 문장용(PM 79차 2절) → {"scope", "all_checked", "risk_found", "not_covered"}. 다른 칸은 바꾸지 않는다.
     scope: complete = 요청된 검사를 마침, partial = 보지 못한 곳이 있음(무엇을 못 봤는지 모를 때도), undecided = 보기는 했지만 일부를 판정하지 못함,
@@ -918,12 +966,13 @@ def _check_summary(out, report, unexplained=False) -> dict:
     screen, rec = (out.get("screen_coverage") or {}).get("scope"), (report.get("meta") or {}).get("screen_coverage")
     copyright_, raw = out["copyright"], report.get("copyright") or {}
     music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
-    if unexplained or screen in ("partial", "none") or (copyright_.get("music_checked") is False and not music_off) \
+    unasked = _required_missing(report["risk_scoring"])
+    if unexplained or unasked or screen in ("partial", "none") or (copyright_.get("music_checked") is False and not music_off) \
             or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes"):
         scope = "undecided"
-    elif not (screen == "full" or isinstance(rec, dict) and rec.get("scope") == "no_screen") \
+    elif unasked is None or not (screen == "full" or isinstance(rec, dict) and rec.get("scope") == "no_screen") \
             or (copyright_["status"] == "ok" and not music_off and "music_check" not in raw):   # 음악 검사를 마쳤는지 적지 않던 엔진
         scope = "unknown"
     else:
@@ -931,8 +980,10 @@ def _check_summary(out, report, unexplained=False) -> dict:
     gone = [("copyright", "not_requested")] if copyright_["status"] == "not_requested" else [("music", "not_provided")] if music_off else []
     if any(i["check_status"] == "unsupported" for i in out["items"]):
         gone.append(("items", "not_provided"))
-    return {"scope": scope, "all_checked": scope == "complete" and not gone, "not_covered": [{"check": c, "reason": r} for c, r in gone],
-            "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"])}
+    return {"scope": scope, "all_checked": scope == "complete" and not gone,
+            "not_covered": [{"check": c, "reason": r, **({"message": MUSIC_OFF_MSG} if c == "music" else {})} for c, r in gone],
+            "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"]),
+            **({"message": REQUESTED_DONE_MSG} if scope == "complete" and gone else {})}   # 요청된 검사를 실제로 마친 기록이 있을 때만(PM 80차)
 
 
 def _undecided_notes(scoring, visual_status) -> list:
