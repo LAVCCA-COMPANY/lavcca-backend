@@ -44,6 +44,9 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 **낮은 위험 안내 `low_notes`(PM 74차 3절, 문장 PM 75차 확정):** 등급이 SAFE 인 위험을 등급과 따로 알리는 선택 칸. `[{item_id, kind, message, occurrences}]`, `kind` = `confirmed`(직접 근거) · `check`(간접 근거 또는 사람 확인 필요 — 확정 위험이 아니다).
 엔진 `risk_scoring.low_notes`(`item`, `kind`, `occurrences`)가 있을 때만 낸다. v2.4.2 결과는 그대로다. 점수·등급·검사 상태·`needs_review`는 바꾸지 않는다. 형식이 틀리면 칸만 빼지 않고 변환을 거부한다(위험이 말없이 사라지지 않게). 배포는 프론트 → 백엔드 → 엔진.
 
+**일부 미판정 안내 `undecided_notes`(PM 77차 5절, 문장 PM 76차 확정):** 말이나 화면의 일부를 판정하지 못했을 때만 내는 선택 칸. `[{kind, message}]`, `kind` = `speech` · `screen`, 종류마다 최대 1건.
+`speech` = 판정 못 한 축, 보류한 말·제목·설명, 전사 못 한 구간. `screen` = 보류한 화면, 화면 모델이 판정 불가로 적은 항목. 화면을 통째로 못 본 경우는 내지 않는다(항목의 `visual_incomplete`, `screen_coverage`). **`status` 가 `ok` 여도 올 수 있다.** 등급·검사 상태·히트는 바꾸지 않는다. 칸이 없다고 "모두 판정함"이라고 쓰지 않는다. 배포는 프론트 → 백엔드, 엔진 배포는 필요 없다.
+
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
 | HTTP | code | 언제 | 재시도 |

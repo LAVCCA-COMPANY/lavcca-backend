@@ -153,10 +153,13 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes"}
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "undecided_notes"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
+# 일부 미판정 안내(PM 77차 5절). 문장은 PM 76차 확정, 엔진 PDF·MD 의 UNREAD_SIGNAL_KO 와 글자까지 같다
+UNDECIDED_MSG = {"speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
+                 "screen": "일부 화면을 판정하지 못했습니다. 판정하지 못한 화면이 안전하다는 뜻은 아닙니다."}
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -825,6 +828,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["screen_coverage"] = screen
     if notes := _low_notes(scoring, version == "risk-labels/v2.4.2"):
         out["low_notes"] = notes
+    if undecided := _undecided_notes(scoring, vis_status):
+        out["undecided_notes"] = undecided
     _check_shape(out)
     return out
 
@@ -898,6 +903,16 @@ def _low_notes(scoring, frames) -> list:
                     or not _spot_ok(o["start_sec"], o["end_sec"], o["location"], frames):
                 raise ConversionError("low_notes 위치 형식")
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
+
+
+def _undecided_notes(scoring, visual_status) -> list:
+    """일부 미판정 안내 → [{kind, message}]. 등급·검사 상태는 바꾸지 않는다. 해당이 없으면 빈 목록(칸을 내지 않는다).
+    speech = 판정 못 한 축, 보류한 말·제목·설명, 전사 못 한 구간. screen = 보류한 화면, 화면 모델이 판정 불가로 적은 항목.
+    화면을 통째로 못 본 경우는 '일부'가 아니다 — 항목의 visual_incomplete 와 screen_coverage 가 알린다."""
+    held = [h.get("location") == "frame" for h in scoring.get("hits") or [] if isinstance(h, dict) and h.get("status") == "hold"]
+    kinds = {"speech": bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or False in held),
+             "screen": visual_status == "ok" and bool(True in held or scoring["visual"].get("uncertain"))}
+    return [{"kind": k, "message": UNDECIDED_MSG[k]} for k in UNDECIDED_MSG if kinds[k]]
 
 
 def _check_shape(out: dict) -> None:

@@ -1312,3 +1312,39 @@ def test_malformed_low_notes_are_refused_not_dropped(bad):
     rep["risk_scoring"]["low_notes"] = bad
     with pytest.raises(cr.ConversionError):
         cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+# ── PM 77차 5절: 일부 미판정 안내 ─────────────────────────────
+@pytest.mark.parametrize("change,want", [
+    ({}, []),
+    ({"failed_axes": ["B"]}, ["speech"]),
+    ({"hold": [None]}, ["speech"]), ({"hold": ["title"]}, ["speech"]), ({"hold": ["frame"]}, ["screen"]),
+    ({"hold": ["frame", None]}, ["speech", "screen"]),
+    ({"uncertain": [{"item": "A07", "label": "A07L01"}]}, ["screen"]), ({"uncertain": []}, []),
+    ({"status": "failed"}, []),   # 화면 전체 실패는 '일부'가 아니다(항목의 visual_incomplete 가 알린다)
+    ({"visual": None, "hold": ["description"]}, ["speech"])])
+def test_undecided_notes_follow_the_engine_record_and_change_nothing_else(change, want):
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    sc = rep["risk_scoring"]
+    sc["visual"] = {"status": change.get("status", "ok"), "uncertain": change.get("uncertain", [])}
+    if "visual" in change:
+        del sc["visual"]
+    sc["hits"] = [*sc["hits"], *(dict(_hit("A01L03", "A01", 0.0, None, None if w == "title" else 5.0, None if w == "title" else 6.0), status="hold", counted=False, location=w)
+                                 for w in change.get("hold", []))]
+    sc["failed_axes"] = change.get("failed_axes", [])
+    out = cr.build(dict(_job("j1"), error=None), rep, jr)
+    assert out.get("undecided_notes", []) == [{"kind": k, "message": cr.UNDECIDED_MSG[k]} for k in want] and ("undecided_notes" in out) == bool(want)
+    for h in sc["hits"]:   # 같은 입력에서 보류·실패 축 기록만 지운 결과와 등급·상태·히트가 같다
+        h["status"] = "rejected" if h["status"] == "hold" else h["status"]
+    sc["failed_axes"] = []
+    same = cr.build(dict(_job("j1"), error=None), rep, jr)
+    drop = lambda o: {k: v for k, v in o.items() if k != "undecided_notes"}
+    assert drop(out) == drop(same)
+
+
+def test_missing_transcript_is_an_undecided_speech_and_old_results_stay_as_they_were():
+    assert [n["kind"] for n in _partial("transcript_gaps", None)["undecided_notes"]] == ["speech"]
+    rep, jr = _engine()
+    for k in ("failed_axes", "visual", "transcript_gaps"):
+        rep["risk_scoring"].pop(k, None)
+    assert "undecided_notes" not in cr.build(dict(_job("j1"), error=None), rep, jr)
