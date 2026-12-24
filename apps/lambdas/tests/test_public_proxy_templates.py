@@ -61,7 +61,7 @@ def test_worker_default_off_equals_main():
     if old is None:
         import pytest
         pytest.skip("origin/main 없음")
-    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False, "VisionProxyOn": False}   # 병합 뒤에는 main 에도 두 조건이 있다
+    off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False, "VisionProxyOn": False, "SingleSend": False}   # 병합 뒤에는 main 에도 두 조건이 있다
     assert rendered(_now("lavcca-worker-dev.yaml"), off) == rendered(old, off)
 
 
@@ -80,7 +80,7 @@ def test_api_default_off_equals_main():
 
 def test_worker_on_has_no_real_llm_or_service_keys():
     r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True, "HasPrices": False,
-                                                   "VisionProxyOn": False})
+                                                   "VisionProxyOn": False, "SingleSend": False})
     signer, worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"]
     assert signer["Name"] == "signer" and signer["EntryPoint"] == ["python", "sandbox_signer.py"] and "Secrets" not in signer
     assert worker["DependsOn"] == [{"ContainerName": "signer", "Condition": "HEALTHY"}]
@@ -104,7 +104,7 @@ def test_worker_on_has_no_real_llm_or_service_keys():
 
 def test_vision_proxy_on_leaves_no_google_key_in_task():
     r = rendered(_now("lavcca-worker-dev.yaml"), {"CreateOidc": False, "UseDigest": True, "ProxyOn": True, "HasPrices": False,
-                                                   "VisionProxyOn": True})
+                                                   "VisionProxyOn": True, "SingleSend": False})
     worker = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"][1]
     env = {e["Name"]: e["Value"] for e in worker["Environment"]}
     assert {s["Name"] for s in worker["Secrets"]} == {"YOUTUBE_API_KEY"}
@@ -131,3 +131,16 @@ def test_api_on_dispatcher_gets_token_secret_only():
     assert sids["PublicJobTokenKey"]["Resource"] == {"Ref": "PublicJobTokenSecretArn"}
     for k in ("TaskStoppedFunction", "ReconcilerFunction"):   # 정산·정리 함수는 토큰 키를 모른다
         assert "JOB_TOKEN_SECRET_ARN" not in r[k]["Properties"]["Environment"]["Variables"]
+
+
+def test_single_send_changes_only_four_engine_settings():
+    """켜면 같은 요청을 한 번만 보내게 하는 환경값과 동시 요청 2개 제한, 모두 4개만 바뀐다(이미지·권한·다른 설정은 그대로)."""
+    on = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False, "VisionProxyOn": False}
+    a, b = (rendered(_now("lavcca-worker-dev.yaml"), {**on, "SingleSend": x}) for x in (False, True))
+    env = [{e["Name"]: e["Value"] for t in r.values() if t["Type"] == "AWS::ECS::TaskDefinition"
+            for e in t["Properties"]["ContainerDefinitions"][-1].pop("Environment")} for r in (a, b)]
+    assert a == b
+    assert {k: v for k, v in env[1].items() if env[0].get(k) != v} == {
+        "GEMINI_RETRIES": "1", "GEN_MODEL_FALLBACK": "models/gemini-3.8-flash", "TRANSCRIBE_FALLBACK": "off",
+        "LLM_MAX_CONCURRENCY": "2"}
+    assert set(env[0]) <= set(env[1])
