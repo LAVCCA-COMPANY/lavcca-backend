@@ -312,7 +312,13 @@
     }
    },
    "error": null,
-   "error_details": []
+   "error_details": [],
+   "check_summary": {
+    "scope": "unknown",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": true
+   }
   },
   "ok_copyright_not_requested": {
    "schema": "lavcca.result/v2",
@@ -523,7 +529,18 @@
     "suggestion": null
    },
    "error": null,
-   "error_details": []
+   "error_details": [],
+   "check_summary": {
+    "scope": "unknown",
+    "all_checked": false,
+    "not_covered": [
+     {
+      "check": "copyright",
+      "reason": "not_requested"
+     }
+    ],
+    "risk_found": false
+   }
   },
   "partial_items_failed": {
    "schema": "lavcca.result/v2",
@@ -802,6 +819,8 @@
    ],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
     "risk_found": true
    }
   },
@@ -1042,6 +1061,8 @@
    ],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
     "risk_found": false
    }
   },
@@ -1268,6 +1289,8 @@
    ],
    "check_summary": {
     "scope": "undecided",
+    "all_checked": false,
+    "not_covered": [],
     "risk_found": false
    }
   },
@@ -1569,6 +1592,8 @@
    ],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
     "risk_found": false
    }
   },
@@ -1838,6 +1863,8 @@
    ],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
     "risk_found": true
    }
   },
@@ -2075,6 +2102,13 @@
    ],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [
+     {
+      "check": "copyright",
+      "reason": "not_requested"
+     }
+    ],
     "risk_found": false
    }
   },
@@ -2295,6 +2329,13 @@
    "error_details": [],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [
+     {
+      "check": "copyright",
+      "reason": "not_requested"
+     }
+    ],
     "risk_found": false
    }
   },
@@ -2696,6 +2737,8 @@
    ],
    "check_summary": {
     "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
     "risk_found": true
    }
   },

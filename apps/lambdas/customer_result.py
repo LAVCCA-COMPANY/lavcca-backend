@@ -831,8 +831,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["low_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
-    if summary := _check_summary(out, report, unexplained):
-        out["check_summary"] = summary
+    out["check_summary"] = _check_summary(out, report, unexplained)
     _check_shape(out)
     return out
 
@@ -908,24 +907,32 @@ def _low_notes(scoring, frames) -> list:
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
 
 
-def _check_summary(out, report, unexplained=False) -> dict | None:
-    """웹 맨 위 문장용(PM 78차 4절 후보) → {"scope": complete·partial·undecided, "risk_found": bool}. 다른 칸은 바꾸지 않는다.
-    partial = 보지 못한 곳이 있음, undecided = 보기는 했지만 일부를 판정하지 못함. unexplained = 무엇을 못 봤는지 모름 → partial. 화면을 어디까지 봤는지 기록이 없으면(옛 엔진)
-    다 봤다고 말할 수 없으므로 칸을 내지 않는다(None)."""
+def _check_summary(out, report, unexplained=False) -> dict:
+    """웹 맨 위 문장용(PM 79차 2절) → {"scope", "all_checked", "risk_found", "not_covered"}. 다른 칸은 바꾸지 않는다.
+    scope: complete = 요청된 검사를 마침, partial = 보지 못한 곳이 있음(무엇을 못 봤는지 모를 때도), undecided = 보기는 했지만 일부를 판정하지 못함,
+    unknown = 옛 결과라 어디까지 봤는지 기록이 없음. all_checked 만이 "모두 검사했다"는 말의 근거다."""
     undecided = {"undetermined", "pending_review"}   # check_reason 이 이것이면 판정 불가, 그 밖의 미완료는 보지 못한 것
     if ((report["risk_scoring"].get("visual") or {}).get("status")) == "ok":
         undecided.add("visual_incomplete")   # 화면은 봤고 모델이 그 항목을 판정 불가로 적었다
     todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]   # B03 의 미완료는 늘 저작권 검사를 다 못 한 것이다
-    screen = (out.get("screen_coverage") or {}).get("scope")
-    if unexplained or screen in ("partial", "none") or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
+    screen, rec = (out.get("screen_coverage") or {}).get("scope"), (report.get("meta") or {}).get("screen_coverage")
+    copyright_, raw = out["copyright"], report.get("copyright") or {}
+    music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
+    if unexplained or screen in ("partial", "none") or (copyright_.get("music_checked") is False and not music_off) \
+            or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes"):
         scope = "undecided"
-    elif screen == "full" or isinstance(rec := (report.get("meta") or {}).get("screen_coverage"), dict) and rec.get("scope") == "no_screen":
-        scope = "complete"
+    elif not (screen == "full" or isinstance(rec, dict) and rec.get("scope") == "no_screen") \
+            or (copyright_["status"] == "ok" and not music_off and "music_check" not in raw):   # 음악 검사를 마쳤는지 적지 않던 엔진
+        scope = "unknown"
     else:
-        return None
-    return {"scope": scope, "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"])}
+        scope = "complete"
+    gone = [("copyright", "not_requested")] if copyright_["status"] == "not_requested" else [("music", "not_provided")] if music_off else []
+    if any(i["check_status"] == "unsupported" for i in out["items"]):
+        gone.append(("items", "not_provided"))
+    return {"scope": scope, "all_checked": scope == "complete" and not gone, "not_covered": [{"check": c, "reason": r} for c, r in gone],
+            "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"])}
 
 
 def _undecided_notes(scoring, visual_status) -> list:

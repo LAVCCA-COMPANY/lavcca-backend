@@ -1140,7 +1140,8 @@ def test_music_not_checked_is_told_without_changing_anything_else(cr_level):
     out = cr.build(_job("j1"), rep, jr)
     assert "music_checked" not in before["copyright"]                     # 기록이 없는 기존 결과는 그대로
     assert out["copyright"].pop("music_checked") is False
-    assert {**out, "generated_at": None} == {**before, "generated_at": None}
+    assert out["check_summary"]["all_checked"] is False
+    assert {**out, "generated_at": None, "check_summary": 0} == {**before, "generated_at": None, "check_summary": 0}
 
 
 @pytest.mark.parametrize("value", [True, None, "false", 0])
@@ -1169,7 +1170,7 @@ def test_music_that_did_not_finish_is_told_as_not_checked(check, told):
     rep["copyright"].update(music_enabled=True, music_check=check)
     out = cr.build(_job("j1"), rep, jr)
     assert out["copyright"].pop("music_checked", None) is (None if told else False)   # 끝났어도 "검사함"이라고는 하지 않는다(기존 계약)
-    assert {**out, "generated_at": None} == {**before, "generated_at": None}          # 등급·상태는 그대로
+    assert {**out, "generated_at": None, "check_summary": 0} == {**before, "generated_at": None, "check_summary": 0}   # 등급·상태는 그대로
 
 
 # ── PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석 ─────────────────────────────
@@ -1368,47 +1369,51 @@ def test_missing_transcript_is_an_undecided_speech_and_old_results_stay_as_they_
 FULL, PART = {"scope": "full", "max_gap_sec": 4.2}, {"scope": "partial", "last_checked_sec": 10.0}
 
 
-@pytest.mark.parametrize("cov,status,change,want", [
-    (FULL, "ok", {}, "complete"), (PART, "ok", {}, "partial"), ({"scope": "none"}, "failed", {}, "partial"),
-    (None, "ok", {}, None),   # 화면을 어디까지 봤는지 모르는 옛 결과 — 다 봤다고 하지 않는다
-    (FULL, "ok", {"visual": {"status": "ok", "uncertain": [{"item": "A07"}]}}, "undecided"),
-    (PART, "ok", {"visual": {"status": "ok", "uncertain": [{"item": "A07"}]}}, "partial"),
-    (None, "ok", {"visual": {"status": "ok", "uncertain": [{"item": "A07"}]}}, "undecided")])
-def test_check_summary_never_claims_more_than_was_checked(cov, status, change, want, monkeypatch):
-    real = cr.build_internal
-    def build(job, rep, jr):
-        rep["risk_scoring"].update(change)
-        return real(job, rep, jr)
-    monkeypatch.setattr(cr, "build_internal", build)
-    out = _screen(cov, status)
-    got = out.pop("check_summary", None)
-    assert (got and got["scope"]) == want
-    if got:
-        assert got["risk_found"] is any(i["axis"] != "C" and i["level"] in cr.RISKY for i in out["items"])
-    monkeypatch.setattr(cr, "_check_summary", lambda *a: None)
-    plain = _screen(cov, status)
-    assert {k: v for k, v in out.items() if k != "generated_at"} == {k: v for k, v in plain.items() if k != "generated_at"}   # 등급·상태·다른 칸 그대로
+MUSIC = {"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}
 
 
-def test_audio_only_input_can_be_complete():
-    out = {"items": [], "status": "ok"}
-    assert cr._check_summary(out, {"meta": {"screen_coverage": {"scope": "no_screen"}}, "risk_scoring": {}}) == {"scope": "complete", "risk_found": False}
-    assert cr._check_summary(out, {"meta": {}, "risk_scoring": {}}) is None
+def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, **engine):
+    rep, jr = _engine(version="risk-labels/v2.4.2", **engine)
+    rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
+    rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
+    if status != "ok":
+        rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
+    if rep.get("copyright"):
+        rep["copyright"].update(music or {})
+    if engine.get("cr_level") == "HIGH":
+        rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = True   # 검색을 다 못 했는데 SAFE 인 기록은 변환이 거부한다
+    return cr.build(dict(_job("j1", requested=engine.get("requested", True)), error=None), rep, jr)
 
 
-@pytest.mark.parametrize("case,want", [("done", "complete"), ("failed", "partial"), ("timeout", "partial"), ("search", "partial"),
-                                       ("music", "complete"), ("not_requested", "complete")])
-def test_check_summary_with_an_unfinished_copyright_check(case, want):
-    """화면·발화는 다 봤을 때. 음악만 안 본 결과와 요청하지 않은 결과는 complete 이고 copyright 칸이 따로 알린다."""
-    rep, jr = _engine(version="risk-labels/v2.4.2", requested=case != "not_requested", cr_ok=case not in ("failed", "timeout"),
-                      cr_level="HIGH" if case == "search" else "SAFE")   # 검색을 다 못 했는데 SAFE 인 기록은 변환이 거부한다
-    rep["meta"]["screen_coverage"], rep["risk_scoring"]["visual"] = FULL, {"status": "ok"}
-    if case == "timeout":
-        jr["copyright_fail_reason"] = "timeout"
-    if case == "search":
-        rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = True
-    if case == "music":
-        rep["copyright"]["music_enabled"] = False
-    out = cr.build(dict(_job("j1", requested=case != "not_requested"), error=None), rep, jr)
-    assert out["check_summary"]["scope"] == want
-    assert (out["copyright"].get("music_checked"), out["copyright"]["status"] == "not_requested") == (False if case == "music" else None, case == "not_requested")
+UNSURE, OFF, NO_CR = {"uncertain": [{"item": "A07"}]}, {"music_enabled": False}, {"requested": False}
+BROKEN = {"music_enabled": True, "music_check": {"status": "provider_error", "incomplete": True}}
+
+
+@pytest.mark.parametrize("given,scope,not_covered", [
+    ({}, "complete", []), ({"cov": {"scope": "no_screen"}}, "complete", []),                             # 소리만 있는 파일
+    ({"cov": PART}, "partial", []), ({"cov": {"scope": "none"}, "status": "failed"}, "partial", []),
+    ({"change": UNSURE}, "undecided", []), ({"cov": PART, "change": UNSURE}, "partial", []), ({"cov": None, "change": UNSURE}, "undecided", []),
+    ({"cov": None}, "unknown", []), ({"cov": "깨짐"}, "unknown", []), ({"music": None}, "unknown", []),    # 기록이 없던 옛 결과
+    ({"music": {"music_enabled": True}}, "unknown", []),                                                 # 설정값만으로는 검사했다고 하지 않는다
+    ({"music": OFF}, "complete", [("music", "not_provided")]), ({"music": BROKEN}, "partial", []),       # 꺼 둔 것과 켰는데 못 마친 것은 다르다
+    ({"music": OFF, "cov": None}, "unknown", [("music", "not_provided")]),
+    ({**NO_CR}, "complete", [("copyright", "not_requested")]),
+    ({"cr_ok": False}, "partial", []), ({"cr_level": "HIGH"}, "partial", []),                            # 저작권 실패, 이미지 검색 미완료(≠ 판정 불가)
+    ({"items": {"A08": _item("NOT_CHECKED", "no_checkable_media", None, unchecked=())}}, "complete", [("items", "not_provided")]),
+])
+def test_check_summary_tells_the_seven_states_apart(given, scope, not_covered, monkeypatch):
+    out = _summary(**given)
+    got = out.pop("check_summary")
+    assert (got["scope"], [(n["check"], n["reason"]) for n in got["not_covered"]]) == (scope, not_covered)
+    assert got["all_checked"] is (scope == "complete" and not not_covered)
+    assert got["risk_found"] is any(i["axis"] != "C" and i["level"] in cr.RISKY for i in out["items"])
+    real = cr._check_summary
+    monkeypatch.setattr(cr, "_check_summary", lambda *a: {"scope": "x"})
+    plain = _summary(**given)
+    monkeypatch.setattr(cr, "_check_summary", real)
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(out) == drop(plain)   # 등급·상태·다른 칸 그대로
+
+
+def test_failed_job_has_no_summary():
+    assert "check_summary" not in cr.build_failed(_job("j1", "failed"), {"code": "ANALYSIS_INCOMPLETE", "message": "x", "retryable": False, "fault": "system"})

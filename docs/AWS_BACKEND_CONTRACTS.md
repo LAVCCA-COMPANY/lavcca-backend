@@ -47,8 +47,20 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 **일부 미판정 안내 `undecided_notes`(PM 77차 5절, 문장 PM 76차 확정):** 말이나 화면의 일부를 판정하지 못했을 때만 내는 선택 칸. `[{kind, message}]`, `kind` = `speech` · `screen`, 종류마다 최대 1건.
 `speech` = 판정 못 한 축, 판정 불가 항목, 보류하거나 형식이 깨져 버린 말·제목·설명 답, 전사 못 한 구간. `screen` = 보류하거나 형식이 깨져 버린 화면 답, 화면 모델이 판정 불가로 적은 항목. 조건은 엔진 PDF·MD의 신호 줄과 같다. 화면을 통째로 못 본 경우는 내지 않는다(항목의 `visual_incomplete`, `screen_coverage`). **`status` 가 `ok` 여도 올 수 있다.** 등급·검사 상태·히트는 바꾸지 않는다. 칸이 없다고 "모두 판정함"이라고 쓰지 않는다. 배포는 프론트 → 백엔드, 엔진 배포는 필요 없다.
 
-**맨 위 문장용 요약 `check_summary`(PM 78차 4절 후보, 미채택):** `{"scope": "complete"|"partial"|"undecided", "risk_found": true|false}`. `partial` = 보지 못한 곳이 있음(화면 일부·없음, 전사 누락, 실패 항목), `undecided` = 보기는 했지만 일부를 판정하지 못함, `complete` = A·B 검사와 화면 확인을 마침. 둘 다 해당하면 `partial`.
-**칸이 없으면 모른다는 뜻이다**(화면 범위 기록이 없는 옛 엔진 결과). "모두 검사를 마쳤습니다"는 `complete` 일 때만 쓴다. `complete` 도 음악 검사, 요청하지 않은 저작권 검사, 제외 항목까지 마쳤다는 뜻은 아니다. 분석 실패는 지금처럼 `status: "failed"` 로 구분한다. 등급·상태·다른 칸은 바꾸지 않는다.
+**맨 위 문장용 요약 `check_summary`(PM 79차 2절 채택):** ok·partial 결과에 실린다. `{"scope", "all_checked", "not_covered", "risk_found"}`. 등급·상태·다른 칸은 바꾸지 않는다.
+
+| 상태 | 읽는 법 |
+|---|---|
+| 요청된 검사 완료 | `scope: "complete"` |
+| 일부 검사 완료 | `scope: "partial"` — 보지 못한 곳이 있음(화면 일부·없음, 전사 누락, 실패 항목, 저작권 이미지 검색·음악 검사 미완료, 무엇을 못 봤는지 모름) |
+| 판정 불가 | `scope: "undecided"` — 보기는 했지만 일부를 판정하지 못함. 보지 못한 곳도 있으면 `partial` |
+| 검사 실패 | `status: "failed"` (이 칸 없음) |
+| 정책상 제공하지 않는 검사 | `not_covered` 의 `reason: "not_provided"` — `check` 는 `music` 또는 `items`(제외 항목은 `coverage.excluded_items`) |
+| 고객이 요청하지 않은 검사 | `not_covered` 의 `{"check": "copyright", "reason": "not_requested"}` |
+| 검사 범위를 알 수 없음 | `scope: "unknown"`, 또는 이 칸이 없음(옛 API) |
+
+- **"모두 검사를 마쳤습니다"는 `all_checked: true` 일 때만 쓴다.** 음악 검사가 꺼진 결과, 저작권을 요청하지 않은 결과, 범위를 모르는 옛 결과는 모두 `false` 다.
+- `risk_found` 는 A·B 항목에 주의 이상 등급이 있는지다. `false` 는 `scope` 와 함께 읽는다. 모르는 `scope` 값은 `unknown` 으로 본다.
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
