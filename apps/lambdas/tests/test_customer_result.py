@@ -1260,9 +1260,9 @@ def _screen(cov, status="ok", stage=None, key="llm_result_unknown", unchecked=("
 def test_screen_coverage_says_only_what_the_engine_recorded(cov, status, want):
     out = _screen(cov, status)
     assert out.get("screen_coverage") == (None if want is None else {"scope": want[0], "message": want[1]})
-    assert set(out) - {"screen_coverage"} == cr.PUBLIC_TOP_KEYS
+    assert set(out) - {"screen_coverage", "check_summary"} == cr.PUBLIC_TOP_KEYS
     plain = _screen(None, status)
-    assert {k: v for k, v in out.items() if k not in ("screen_coverage", "generated_at")} == {k: v for k, v in plain.items() if k != "generated_at"}   # 등급·상태는 그대로
+    assert {k: v for k, v in out.items() if k not in ("screen_coverage", "check_summary", "generated_at")} == {k: v for k, v in plain.items() if k not in ("check_summary", "generated_at")}   # 등급·상태는 그대로
 
 
 @pytest.mark.parametrize("key,status", [("llm_result_unknown", "failed"), ("llm_budget_exceeded", "budget_exceeded")])
@@ -1338,7 +1338,7 @@ def test_undecided_notes_follow_the_engine_record_and_change_nothing_else(change
         h["status"] = "rejected" if h["status"] == "hold" else h["status"]
     sc["failed_axes"] = []
     same = cr.build(dict(_job("j1"), error=None), rep, jr)
-    drop = lambda o: {k: v for k, v in o.items() if k != "undecided_notes"}
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("undecided_notes", "check_summary")}   # check_summary 는 이 안내를 요약한 칸
     assert drop(out) == drop(same)
 
 
@@ -1362,3 +1362,35 @@ def test_missing_transcript_is_an_undecided_speech_and_old_results_stay_as_they_
     for k in ("failed_axes", "visual", "transcript_gaps"):
         rep["risk_scoring"].pop(k, None)
     assert "undecided_notes" not in cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+# ── PM 78차 4절 후보: 웹 맨 위 문장용 요약 ─────────────────────────
+FULL, PART = {"scope": "full", "max_gap_sec": 4.2}, {"scope": "partial", "last_checked_sec": 10.0}
+
+
+@pytest.mark.parametrize("cov,status,change,want", [
+    (FULL, "ok", {}, "complete"), (PART, "ok", {}, "partial"), ({"scope": "none"}, "failed", {}, "partial"),
+    (None, "ok", {}, None),   # 화면을 어디까지 봤는지 모르는 옛 결과 — 다 봤다고 하지 않는다
+    (FULL, "ok", {"visual": {"status": "ok", "uncertain": [{"item": "A07"}]}}, "undecided"),
+    (PART, "ok", {"visual": {"status": "ok", "uncertain": [{"item": "A07"}]}}, "partial"),
+    (None, "ok", {"visual": {"status": "ok", "uncertain": [{"item": "A07"}]}}, "undecided")])
+def test_check_summary_never_claims_more_than_was_checked(cov, status, change, want, monkeypatch):
+    real = cr.build_internal
+    def build(job, rep, jr):
+        rep["risk_scoring"].update(change)
+        return real(job, rep, jr)
+    monkeypatch.setattr(cr, "build_internal", build)
+    out = _screen(cov, status)
+    got = out.pop("check_summary", None)
+    assert (got and got["scope"]) == want
+    if got:
+        assert got["risk_found"] is any(i["axis"] != "C" and i["level"] in cr.RISKY for i in out["items"])
+    monkeypatch.setattr(cr, "_check_summary", lambda *a: None)
+    plain = _screen(cov, status)
+    assert {k: v for k, v in out.items() if k != "generated_at"} == {k: v for k, v in plain.items() if k != "generated_at"}   # 등급·상태·다른 칸 그대로
+
+
+def test_audio_only_input_can_be_complete():
+    out = {"items": [], "status": "ok"}
+    assert cr._check_summary(out, {"meta": {"screen_coverage": {"scope": "no_screen"}}, "risk_scoring": {}}) == {"scope": "complete", "risk_found": False}
+    assert cr._check_summary(out, {"meta": {}, "risk_scoring": {}}) is None

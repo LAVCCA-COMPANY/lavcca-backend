@@ -153,7 +153,7 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "undecided_notes"}
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "undecided_notes", "check_summary"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
@@ -831,6 +831,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["low_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
+    if summary := _check_summary(out, report):
+        out["check_summary"] = summary
     _check_shape(out)
     return out
 
@@ -904,6 +906,26 @@ def _low_notes(scoring, frames) -> list:
                     or not _spot_ok(o["start_sec"], o["end_sec"], o["location"], frames):
                 raise ConversionError("low_notes 위치 형식")
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
+
+
+def _check_summary(out, report) -> dict | None:
+    """웹 맨 위 문장용(PM 78차 4절 후보) → {"scope": complete·partial·undecided, "risk_found": bool}. 다른 칸은 바꾸지 않는다.
+    partial = 보지 못한 곳이 있음, undecided = 보기는 했지만 일부를 판정하지 못함. 화면을 어디까지 봤는지 기록이 없으면(옛 엔진)
+    다 봤다고 말할 수 없으므로 칸을 내지 않는다(None)."""
+    undecided = {"undetermined", "pending_review"}   # check_reason 이 이것이면 판정 불가, 그 밖의 미완료는 보지 못한 것
+    if ((report["risk_scoring"].get("visual") or {}).get("status")) == "ok":
+        undecided.add("visual_incomplete")   # 화면은 봤고 모델이 그 항목을 판정 불가로 적었다
+    todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]
+    screen = (out.get("screen_coverage") or {}).get("scope")
+    if screen in ("partial", "none") or any(i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
+        scope = "partial"
+    elif todo or out.get("undecided_notes"):
+        scope = "undecided"
+    elif screen == "full" or isinstance(rec := (report.get("meta") or {}).get("screen_coverage"), dict) and rec.get("scope") == "no_screen":
+        scope = "complete"
+    else:
+        return None
+    return {"scope": scope, "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"])}
 
 
 def _undecided_notes(scoring, visual_status) -> list:
