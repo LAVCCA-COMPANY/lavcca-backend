@@ -17,9 +17,9 @@ ACCOUNT, DIGEST, BODY = "123456789012", "sha256:" + "a" * 64, "Resources: {}  # 
 SECRET_ARN = f"arn:aws:secretsmanager:ap-northeast-2:{ACCOUNT}:secret:proxy-SECRETVALUE"
 STORED = re.sub(r"[^\x00-\x7f]", "?", BODY)   # CloudFormation 이 돌려주는 모양
 CONTRACT = {
-    "candidate": "beta", "approval": "PM 00차",
+    "candidate": "beta", "approval": "PM 00차", "commits": {k: c * 40 for k, c in zip(("api", "worker", "engine", "proxy"), "abcd")},
     "environment": {"region": "ap-northeast-2", "account_sha256": hashlib.sha256(ACCOUNT.encode()).hexdigest()},
-    "stacks": {"lavcca-worker-dev": {"template_sha256": hashlib.sha256(STORED.encode()).hexdigest(), "may_replace": ["WorkerTaskDefinition"],
+    "stacks": {"lavcca-worker-dev": {"template_sha256": hashlib.sha256(STORED.encode()).hexdigest(), "may_replace": ["WorkerTaskDefinition"], "unchecked": ["TaskCpu"],
                                      "parameters": {"LlmSingleSend": "true", "PublicLlmProxy": "true", "ImageDigest": DIGEST, "PublicProxySecretArn": "<set>"}}},
     "lambda_env": {"lavcca-worker-dev/ProxyFunction": {"LLM_MAX_OUTPUT_TOKENS": "16384", "RETRY_LATER_SINCE": None}},
     "task_definitions": {"lavcca-worker": {"container": "worker", "image_digest": DIGEST,
@@ -78,6 +78,11 @@ def test_matching_change_set_and_deployment_pass(tmp_path):
     (CONTRACT, ["e2e", *CS[1:]], ACCOUNT),                  # 다른 후보의 계약
     (CONTRACT, CS, "999999999999"),                         # 다른 AWS 계정
     (CONTRACT, ["beta", "changeset", "lavcca-api-prod", "cs1"], ACCOUNT),   # 계약에 없는 스택
+    ({**CONTRACT, "stacks": {}}, ["beta", "deployed"], ACCOUNT),             # 비교할 것이 없는 계약
+    ({k: v for k, v in CONTRACT.items() if k != "task_definitions"}, ["beta", "deployed"], ACCOUNT),
+    ({**CONTRACT, "db": {}}, ["beta", "deployed"], ACCOUNT),
+    ({**CONTRACT, "commits": {**CONTRACT["commits"], "engine": "69c8a55"}}, CS, ACCOUNT),   # 줄인 커밋
+    ({**CONTRACT, "stacks": {"lavcca-worker-dev": {**CONTRACT["stacks"]["lavcca-worker-dev"], "parameters": {"ProxyCodeKey": "lambdas/" + "e" * 40 + ".zip"}}}}, CS, ACCOUNT),   # commits 에 없는 커밋의 코드
 ])
 def test_wrong_contract_candidate_account_or_stack_stops_before_checking(tmp_path, contract, argv, account):
     with pytest.raises(SystemExit) as e:
@@ -90,7 +95,9 @@ def test_wrong_contract_candidate_account_or_stack_stops_before_checking(tmp_pat
     ({"new": {k: v for k, v in PARAMS.items() if k != "PublicLlmProxy"}}, "PublicLlmProxy"),   # Proxy 없이
     ({"new": {**PARAMS, "ImageDigest": ""}}, "ImageDigest"),                               # digest 없음
     ({"new": {**PARAMS, "PublicProxySecretArn": ""}}, "PublicProxySecretArn"),
-    ({"new": {**PARAMS, "TaskCpu": "8192"}}, "계약에 없는 입력값"),
+    ({"new": {**PARAMS, "TaskCpu": "8192"}}, "지금 값 그대로"),
+    ({"new": {**PARAMS, "NewGuard": "false"}}, "계약에 없는 입력값 이름"),   # 템플릿이 새로 추가한 입력값을 계약이 모른다
+    ({"new": PARAMS, "now": {k: v for k, v in PARAMS.items() if k != "TaskCpu"}}, "지금 값 그대로"),
     ({"body": STORED + "# changed\n"}, "템플릿"),
     ({"changes": [{"Action": "Remove", "LogicalResourceId": "JobsQueue", "ResourceType": "AWS::SQS::Queue"}]}, "삭제·교체"),
 ])
@@ -107,6 +114,7 @@ def test_change_set_that_differs_from_the_contract_fails(tmp_path, over, failed)
     ({"lambda": {"LLM_MAX_OUTPUT_TOKENS": "16384", "RETRY_LATER_SINCE": "2026-12-01"}}, "RETRY_LATER_SINCE"),   # 없어야 하는 값
     ({"now": {**PARAMS, "LlmSingleSend": "false"}}, "LlmSingleSend"),
     ({"status": "UPDATE_ROLLBACK_COMPLETE"}, "상태"),
+    ({"now": {**PARAMS, "NewGuard": "false"}}, "계약에 없는 입력값 이름"),
 ])
 def test_deployment_that_differs_from_the_contract_fails_without_printing_other_values(tmp_path, over, failed):
     code, text, _ = run_with(world(**over), ["beta", "deployed"], tmp=tmp_path)

@@ -1,13 +1,14 @@
 {
   "candidate": "example",
   "approval": "",
-  "commits": {"api": "", "worker": "", "engine": "", "proxy": ""},
+  "commits": {"api": "<40 hex>", "worker": "<40 hex>", "engine": "<40 hex>", "proxy": "<40 hex>"},
   "environment": {"region": "ap-northeast-2", "account_sha256": "<sha256 of the 12-digit account id>"},
   "stacks": {
     "lavcca-worker-dev": {
       "template_sha256": "<sha256 after non-ASCII characters are replaced with ?>",
       "parameters": {"PublicLlmProxy": "true", "LlmSingleSend": "true", "LlmMaxOutputTokens": "16384", "LlmOutputReserveFactor": "2",
                      "ImageDigest": "sha256:<64 hex>", "ProxyCodeKey": "<s3 key>", "PublicProxySecretArn": "<set>", "LlmPricesPer1M": "<exact json>"},
+      "unchecked": ["VpcId", "TaskCpu", "TaskMemory"],
       "may_replace": ["WorkerTaskDefinition"]
     },
     "lavcca-api-dev": {

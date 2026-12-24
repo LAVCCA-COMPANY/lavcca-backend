@@ -9,6 +9,8 @@ deploy_contract_check.py — 승인된 배포 계약(JSON)과 실제 값을 비�
 하나라도 다르면 종료 코드 1. 계약에 승인 기록이 없거나, 후보 이름·AWS 계정이 계약과 다르면 조회 전에 멈춘다.
 기대값: 문자열 = 그 값, null = 없어야 함, "<set>" = 비어 있지 않아야 함(값은 출력하지 않음).
 계약 예시는 deploy_contract.example.json (승인 기록이 비어 있어 그대로는 거부된다).
+계약에 없는 입력값 이름이 스택에 있으면 실패한다. 일부러 비교하지 않을 이름은 스택의 "unchecked" 목록에 적는다(변경 세트에서는 지금 값 그대로여야 한다).
+한계: 비밀값 입력(NoEcho)은 **** 로만 와서 바뀌어도 알 수 없다. 엔진 커밋은 이미지에 표시가 없어 digest 일치와 빌드 기록으로 확인한다.
 AWS_PROFILE 은 부르는 쪽이 정한다. DB 에는 접속하지 않는다 — db-sql 의 결과는 사람이 확인한다.
 """
 import hashlib
@@ -47,6 +49,14 @@ class Check:
             raise SystemExit("중단: 계약에 승인 기록(approval)이 없다")
         if candidate != self.c.get("candidate"):
             raise SystemExit("중단: 후보 이름이 계약과 다르다")
+        if not all(self.c.get(k) for k in ("stacks", "lambda_env", "task_definitions", "db")):   # 비교 0건이 "전부 일치"가 되지 않게
+            raise SystemExit("중단: 계약에 stacks·lambda_env·task_definitions·db 가운데 빠지거나 빈 항목이 있다")
+        commits = self.c.get("commits") or {}
+        if not all(re.fullmatch(r"[0-9a-f]{40}", str(commits.get(k) or "")) for k in ("api", "worker", "engine", "proxy")):
+            raise SystemExit("중단: 계약의 commits(api·worker·engine·proxy)는 40자 커밋이어야 한다")
+        named = re.findall(r"[0-9a-f]{40}", json.dumps([s.get("parameters") for s in self.c["stacks"].values()]))
+        if set(named) - set(commits.values()):   # 코드 키에 든 커밋은 commits 에 적힌 것이어야 한다
+            raise SystemExit("중단: 입력값에 든 커밋이 계약의 commits 에 없다")
         account = self.aws("sts", "get-caller-identity")["Account"]
         if hashlib.sha256(account.encode()).hexdigest() != self.c["environment"]["account_sha256"]:
             raise SystemExit("중단: 지금 AWS 계정이 계약의 환경과 다르다")
@@ -61,8 +71,10 @@ class Check:
         self.ok(f"{name} 템플릿", hashlib.sha256(re.sub(r"[^\x00-\x7f]", "?", text).encode()).hexdigest(), self.stack(name)["template_sha256"])
 
     def params(self, name, got):
-        for k, want in self.stack(name)["parameters"].items():
+        spec = self.stack(name)
+        for k, want in spec["parameters"].items():
             self.ok(f"{name} {k}", got.get(k), want)
+        self.ok(f"{name} 계약에 없는 입력값 이름", sorted(set(got) - set(spec["parameters"]) - set(spec.get("unchecked", []))), [])
 
     def template(self, folder):
         for name in self.c["stacks"]:
@@ -78,7 +90,7 @@ class Check:
         self.params(name, new)
         now = {p["ParameterKey"]: p.get("ParameterValue")
                for p in self.aws("cloudformation", "describe-stacks", "--stack-name", name)["Stacks"][0].get("Parameters", [])}
-        self.ok("계약에 없는 입력값은 그대로", sorted(k for k in new if k not in spec["parameters"] and k in now and new[k] != now[k]), [])
+        self.ok("비교하지 않는 입력값은 지금 값 그대로", sorted(k for k in new if k not in spec["parameters"] and (k not in now or new[k] != now[k])), [])
         rows = [x["ResourceChange"] for x in c.get("Changes", [])]
         self.ok("삭제·교체는 계약에 적힌 것만", sorted(r["LogicalResourceId"] for r in rows if (r["Action"] == "Remove" or r.get("Replacement") in ("True", "Conditional"))
                                             and r["LogicalResourceId"] not in spec.get("may_replace", [])), [])
@@ -127,6 +139,7 @@ def main(argv, run=subprocess.run, out=print) -> int:
     check = Check(json.loads(Path(argv[0]).read_text(encoding="utf-8")), run, out)
     check.guard(argv[1])
     {"template": check.template, "changeset": check.changeset, "deployed": check.deployed, "db-sql": check.db_sql}[argv[2]](*argv[3:])
+    out("사람이 확인: 이미지 digest 와 worker·engine 커밋의 연결(빌드 기록), 비밀값 입력(****)")
     out("전부 일치" if not check.bad else f"중단: {check.bad}개 다름")
     return int(bool(check.bad))
 
