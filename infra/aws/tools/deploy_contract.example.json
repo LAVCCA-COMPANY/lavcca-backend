@@ -1,0 +1,31 @@
+{
+  "candidate": "example",
+  "approval": "",
+  "commits": {"api": "<40 hex>", "worker": "<40 hex>", "engine": "<40 hex>", "proxy": "<40 hex>"},
+  "environment": {"region": "ap-northeast-2", "account_sha256": "<sha256 of the 12-digit account id>"},
+  "stacks": {
+    "lavcca-worker-dev": {
+      "template_sha256": "<sha256 after non-ASCII characters are replaced with ?>",
+      "parameters": {"PublicLlmProxy": "true", "LlmSingleSend": "true", "LlmMaxOutputTokens": "16384", "LlmOutputReserveFactor": "2",
+                     "ImageDigest": "sha256:<64 hex>", "ProxyCodeKey": "<s3 key>", "PublicProxySecretArn": "<set>", "LlmPricesPer1M": "<exact json>"},
+      "unchecked": ["VpcId", "TaskCpu", "TaskMemory"],
+      "may_replace": ["WorkerTaskDefinition"]
+    },
+    "lavcca-api-dev": {
+      "template_sha256": "<sha256>",
+      "parameters": {"CodeKey": "<s3 key>", "MaxRunning": "1", "RetryLaterSince": "", "InternalSubmitEnabled": "false",
+                     "SandboxSubmitEnabled": "false", "CustomerCancelEnabled": "false", "PublicJobTokenSecretArn": "<set>"}
+    }
+  },
+  "lambda_env": {
+    "lavcca-api-dev/DispatcherFunction": {"PUBLIC_LLM_PROXY": "true", "MAX_RUNNING": "1"},
+    "lavcca-api-dev/ReconcilerFunction": {"CLAIM_GRACE_SEC": "<value approved for this candidate>", "RETRY_LATER_SINCE": ""}
+  },
+  "task_definitions": {
+    "lavcca-worker": {"container": "worker", "image_digest": "sha256:<64 hex>",
+                      "environment": {"GEMINI_RETRIES": "1", "GEN_MODEL_FALLBACK": "models/gemini-3.8-flash", "TRANSCRIBE_FALLBACK": "off",
+                                      "LLM_MAX_CONCURRENCY": "2", "GEMINI_API_KEY": "public-proxy-dummy"}}
+  },
+  "db": {"0018": "function:lavcca_public_llm_gate", "0020": "column:jobs.idempotency_key", "0022": "table:public_llm_policy",
+         "0024": "table:vision_calls", "0025": "function:lavcca_ledger_check"}
+}
