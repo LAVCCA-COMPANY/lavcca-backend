@@ -24,10 +24,11 @@ SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 상한 = v2.3.9
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
 # 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
-# E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
+# E-1(PM 6차·7차, 82차): 지원 = 목록에 적은 세 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
 # v2.4.2 = ai main 8798c8a(PR #37 병합, PM 8차 — 7차 잠정 기준 49b56a9 와 트리 동일). 합성 입력으로만 검증 — 실제 엔진 출력 검증은 미완료
-SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2))
-VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
+# v2.4.11 = C02L02 정의·지시문만 고친 판(PM 82차, 결과 형식은 v2.4.2 와 같음). 합성 입력으로만 검증 — 실제 엔진 출력 검증은 미완료
+SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2), (2, 4, 11))
+VISUAL_VERSIONS = ("risk-labels/v2.4.2", "risk-labels/v2.4.11")   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
 VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)
 VISUAL_FAILED = ("no_frames", "failed", "budget_exceeded")   # 화면 라벨을 보지 못한 상태 — 영향 항목에 visual_unchecked 가 붙는다
 VERSION_RE = re.compile(r"risk-labels/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -507,7 +508,7 @@ def _visual(scoring, version) -> tuple:
     항목 코드가 계약 15개 밖이면 어느 항목인지 모른다 → 영향 범위 모름(E-4 보수 판정)."""
     visual = scoring.get("visual")
     status = visual.get("status") if isinstance(visual, dict) else None
-    if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
+    if visual is not None and (version not in VISUAL_VERSIONS or status not in VISUAL_STATUS):
         raise ConversionError("visual 형식")
     expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames"}.get(status)
     items = set()
@@ -729,7 +730,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     vis_status, vis_items, visual_unscoped = _visual(scoring, version)
-    hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
+    hits = _hits(job["id"], scoring, version in VISUAL_VERSIONS)
 
     items = []
     for code, (axis, name) in ITEMS.items():
@@ -837,9 +838,9 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["error"]["message"] = COPYRIGHT_TIMEOUT_MSG
     if screen := _screen_coverage(report, vis_status, out["video"]["duration_sec"]):
         out["screen_coverage"] = screen
-    if notes := _low_notes(scoring, version == "risk-labels/v2.4.2"):
+    if notes := _low_notes(scoring, version in VISUAL_VERSIONS):
         out["low_notes"] = notes
-    if notes := _check_notes(scoring, version == "risk-labels/v2.4.2"):
+    if notes := _check_notes(scoring, version in VISUAL_VERSIONS):
         out["check_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided

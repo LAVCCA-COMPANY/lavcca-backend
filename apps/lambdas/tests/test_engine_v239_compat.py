@@ -36,8 +36,8 @@ def test_fixture_is_from_the_v239_engine_and_has_the_new_field():
 @pytest.mark.parametrize("version", ["risk-labels/v2.3.10", "risk-labels/v2.4.0", "risk-labels/v3.0.0"])
 @pytest.mark.parametrize("name", sorted(V239["cases"]))
 def test_engines_above_v239_are_not_supported(name, version):
-    """PM 2026-12-21: v2.3.10·v2.4.0 은 계약 변경·호환성 검증 전까지 지원 완료가 아니다. E-1: 지원은 v2.3.9·v2.4.2 두 판뿐."""
-    assert cr.SUPPORTED_VERSIONS == ((2, 3, 9), (2, 4, 2))
+    """PM 2026-12-21: v2.3.10·v2.4.0 은 계약 변경·호환성 검증 전까지 지원 완료가 아니다. E-1: 지원은 목록에 적은 판뿐."""
+    assert cr.SUPPORTED_VERSIONS == ((2, 3, 9), (2, 4, 2), (2, 4, 11))   # PM 82차: v2.4.11 추가
     doc = copy.deepcopy(V239)
     doc["cases"][name]["report"]["risk_scoring"]["version"] = version
     with pytest.raises(cr.ConversionError):
