@@ -244,12 +244,8 @@ def _unconvertible_recent(user_id) -> list:
     for job in rows:
         try:
             report, jr = _load_internal(job)
-        except (json.JSONDecodeError, UnicodeDecodeError):   # 원본이 깨짐 — 다시 읽어도 같다(설정 오류 같은 다른 ValueError 는 아래 일시 장애로)
-            out.append(job["id"])
-            continue
         except Exception as e:
-            # 시간 초과 예외는 response=None 을 가진다 — 그 경우도 일시 장애로(독립 검수 M-1)
-            if (((getattr(e, "response", None) or {}).get("Error") or {}).get("Code")) in ("NoSuchKey", "404"):   # 끝난 작업의 원본이 없다 = 영구 누락
+            if _original_lost(e):
                 out.append(job["id"])
             else:
                 print(f"면제 판정: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job.get('id')} {type(e).__name__}")
@@ -422,7 +418,7 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     if job["status"] != "uploading":
-        return _err(409, "ALREADY_SUBMITTED", f"이미 제출됨(status={job['status']})")
+        return _err(409, "ALREADY_SUBMITTED", "이미 제출됨")
     try:
         head = s3().head_object(Bucket=_env("UPLOAD_BUCKET"), Key=job["input_key"])
     except Exception:
@@ -486,7 +482,7 @@ def cancel_job(job, job_id, owner: dict, cancelable=CANCELABLE):
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
     was = job["status"]
     if was not in cancelable:
-        return _err(409, "NOT_CANCELABLE", f"취소할 수 없는 상태(status={'failed' if was == 'retry_later' else was})")
+        return _err(409, "NOT_CANCELABLE", "취소할 수 없는 상태입니다.")
     done = supabase().update("jobs", dict({"id": f"eq.{job_id}", "status": f"eq.{was}"}, **owner),
                              {"status": "canceled", "error": f"사용자 취소({was})",
                               "finished_at": datetime.now(timezone.utc).isoformat()})
@@ -612,6 +608,14 @@ def _nothing_judged(job) -> bool:
         return False
 
 
+def _original_lost(e) -> bool:
+    """결과 원본이 영구히 없거나 깨졌나. 그 밖(시간 초과·5xx·권한·설정 오류)은 다시 읽으면 될 수 있다."""
+    if isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)):
+        return True
+    # 시간 초과 예외는 response=None 을 가진다 — 그 경우도 일시 장애로(독립 검수 M-1)
+    return (((getattr(e, "response", None) or {}).get("Error") or {}).get("Code")) in ("NoSuchKey", "404")
+
+
 def _load_internal(job):
     """결과 폴더의 _internal/report.json·job_result.json(워커가 올린 원본) — 변환 입력으로만 쓰고 고객에게 그대로 주지 않는다."""
     bucket, prefix = _env("OUTPUT_BUCKET"), _result_prefix(job)
@@ -633,7 +637,14 @@ def job_status(user, job_id):
     if st in ("ok", "partial"):
         _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
         try:
-            report, jr = _load_internal(job)
+            try:
+                report, jr = _load_internal(job)
+            except Exception as e:
+                if _original_lost(e):
+                    raise
+                # 잠깐 못 읽은 것을 최종 실패로 답하지 않는다(웹이 조회를 멈춘다)
+                print(f"상태 조회: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job_id} {type(e).__name__}")
+                return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
             out = customer_result.build(job, report, jr)
             st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
         except customer_result.LegacyResult:

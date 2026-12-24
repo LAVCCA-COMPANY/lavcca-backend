@@ -230,12 +230,22 @@ def upload_outputs(out_dir: Path, uri: str, outputs: dict, s3=None, only: set | 
     if prefix and not prefix.endswith("/"):
         prefix += "/"
     pairs = [(p, k) for p, k in upload_layout(out_dir, outputs) if only is None or p.name in only]
+    errors = []   # 파일 하나가 실패해도 나머지 증거는 올린다. 3개째면 S3 전체 장애로 보고 멈춘다(제한 시간)
     for p, key in pairs:
+        if errors and p.name == "job_result.json":   # 상태가 아직 성공으로 적혀 있다 — 호출자가 고쳐서 다시 올린다
+            break
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         if p.suffix in (".md", ".log", ".json"):
             ctype = {"md": "text/markdown", "log": "text/plain",
                      "json": "application/json"}[p.suffix[1:]] + "; charset=utf-8"
-        s3.upload_file(str(p), bucket, prefix + key, ExtraArgs={"ContentType": ctype})
+        try:
+            s3.upload_file(str(p), bucket, prefix + key, ExtraArgs={"ContentType": ctype})
+        except Exception as e:
+            errors.append(e)
+            if len(errors) == 3:
+                break
+    if errors:
+        raise errors[0]
     return len(pairs)
 
 
@@ -867,7 +877,10 @@ def run_job(args) -> dict:
         valid = has_valid_judgment(report or {})
         held_reasons = fail_reasons or [r for r in retry_reasons if r.startswith("Tier2")]
         tier2_held = bool(held_reasons) and valid
-        ended = "failed" if (fail_reasons and not valid) or all_lost else "partial"
+        # 필수 축 A·B 가 둘 다 실패하고 남은 판정이 없으면 C 축 기록만으로 부분 분석이라고 하지 않는다(계약: 전체 분석 실패)
+        no_required = not valid and {"A", "B"} <= set(((report or {}).get("meta") or {}).get("natam_failed_axes") or []) \
+            and isinstance(((report or {}).get("risk_scoring") or {}).get("items"), dict)
+        ended = "failed" if (fail_reasons and not valid) or all_lost or no_required else "partial"
         # 이 문구는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다 — 전에 partial(변환 불가)로 받던 일일 한도 면제 자격을 잇는다
         gap = "전 항목 미판정" if all_lost else None
         budget_hit = bool(q["llm_budget_exceeded"] or q["tier2_budget_held"])
@@ -898,6 +911,8 @@ def run_job(args) -> dict:
         elif retry_reasons and not valid:   # 보여 줄 판정이 없다
             result["error"] = (f"{RESULT_UNKNOWN}: {gap or '일시 장애로 미판정'}(과금 여부 확인 불가) — "
                                "자동 재실행 안 함, SAFE 로 읽지 말 것. " + ", ".join(retry_reasons))[:500]
+        elif no_required:
+            result["error"] = "판정 누락: 필수 축 A·B 전부 미판정 — SAFE 로 읽지 말 것"
         else:
             # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
             incomplete = result["quality"]["natam_evaluation_status"] == "partial"
@@ -923,7 +938,7 @@ def run_job(args) -> dict:
         result["error"] = e.reason
     except Exception as e:
         traceback.print_exc()
-        result["error"] = f"{type(e).__name__}: {e}"
+        result["error"] = f"{type(e).__name__}: {e}"[:500]   # Proxy 는 2000자를 넘는 기록을 거부한다 → 최종 상태가 남지 않는다
         if BUDGET_EXCEEDED in str(e):   # 예산 소진이 분석 전체를 멈춤(예: 전사 403) — 재시도하지 않는다
             result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
@@ -1055,8 +1070,9 @@ def _main(args, deadline: Deadline) -> int:
         path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 밀려난 시도는 올리지 않는다(비용). 이 확인과 업로드 사이에 밀려나도 시도별 폴더라 현재 결과는 그대로다
-    if args.attempt_id and not status.update_retrying(args.job_id, args.attempt_id, status="running"):
-        print("⚠️ 업로드 전: 이 시도가 현재 시도가 아님(또는 기록 실패) — 업로드 생략")
+    # 기록 호출 자체가 실패한 것(None)은 밀려난 것이 아니다 — 이미 돈을 쓴 결과라 올리고, 공개는 아래 최종 기록의 조건이 정한다
+    if args.attempt_id and status.update_retrying(args.job_id, args.attempt_id, status="running") is False:
+        print("⚠️ 업로드 전: 이 시도가 현재 시도가 아님 — 업로드 생략")
         return 1
     status.add_steps(args.job_id, result["steps"])
     result["status_write_errors"] = status.error_count()
@@ -1069,8 +1085,12 @@ def _main(args, deadline: Deadline) -> int:
         except Exception as e:
             traceback.print_exc()
             result["status"] = "failed"
-            result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"
+            result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"[:500]
             _write()
+            try:
+                upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
+            except Exception as e2:
+                print(f"⚠️ job_result.json 재업로드 실패: {type(e2).__name__}")
 
     # 최종 상태는 업로드 뒤에 쓴다(웹은 ok 를 보고 report_prefix 의 파일을 받는다) — 이 기록이 곧 결과 공개.
     # 일시 오류(None)만 다시 시도한다. 0행(소유권 잃음)은 다시 시도해도 같다. 실패하면 job_result.json 만 다시 올린다

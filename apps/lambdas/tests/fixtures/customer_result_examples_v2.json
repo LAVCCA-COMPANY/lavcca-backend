@@ -312,7 +312,13 @@
     }
    },
    "error": null,
-   "error_details": []
+   "error_details": [],
+   "check_summary": {
+    "scope": "unknown",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": true
+   }
   },
   "ok_copyright_not_requested": {
    "schema": "lavcca.result/v2",
@@ -523,7 +529,18 @@
     "suggestion": null
    },
    "error": null,
-   "error_details": []
+   "error_details": [],
+   "check_summary": {
+    "scope": "unknown",
+    "all_checked": false,
+    "not_covered": [
+     {
+      "check": "copyright",
+      "reason": "not_requested"
+     }
+    ],
+    "risk_found": false
+   }
   },
   "partial_items_failed": {
    "schema": "lavcca.result/v2",
@@ -793,7 +810,19 @@
     "retryable": false,
     "fault": "system"
    },
-   "error_details": []
+   "error_details": [],
+   "undecided_notes": [
+    {
+     "kind": "speech",
+     "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."
+    }
+   ],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": true
+   }
   },
   "partial_copyright_failed_and_reference": {
    "schema": "lavcca.result/v2",
@@ -1023,7 +1052,19 @@
       "item-15"
      ]
     }
-   ]
+   ],
+   "undecided_notes": [
+    {
+     "kind": "speech",
+     "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."
+    }
+   ],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": false
+   }
   },
   "partial_reference_only": {
    "schema": "lavcca.result/v2",
@@ -1239,7 +1280,19 @@
     "retryable": false,
     "fault": "system"
    },
-   "error_details": []
+   "error_details": [],
+   "undecided_notes": [
+    {
+     "kind": "speech",
+     "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."
+    }
+   ],
+   "check_summary": {
+    "scope": "undecided",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": false
+   }
   },
   "partial_transcript_gaps": {
    "schema": "lavcca.result/v2",
@@ -1530,7 +1583,19 @@
       "item-15"
      ]
     }
-   ]
+   ],
+   "undecided_notes": [
+    {
+     "kind": "speech",
+     "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."
+    }
+   ],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": false
+   }
   },
   "partial_limit_reached_scoped": {
    "schema": "lavcca.result/v2",
@@ -1789,7 +1854,19 @@
     "retryable": false,
     "fault": "system"
    },
-   "error_details": []
+   "error_details": [],
+   "undecided_notes": [
+    {
+     "kind": "speech",
+     "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."
+    }
+   ],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": true
+   }
   },
   "partial_limit_reached_reference_only": {
    "schema": "lavcca.result/v2",
@@ -2022,7 +2099,18 @@
       "item-15"
      ]
     }
-   ]
+   ],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [
+     {
+      "check": "copyright",
+      "reason": "not_requested"
+     }
+    ],
+    "risk_found": false
+   }
   },
   "partial_grades_kept": {
    "schema": "lavcca.result/v2",
@@ -2238,7 +2326,18 @@
     "retryable": false,
     "fault": "system"
    },
-   "error_details": []
+   "error_details": [],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [
+     {
+      "check": "copyright",
+      "reason": "not_requested"
+     }
+    ],
+    "risk_found": false
+   }
   },
   "partial_scope_unknown": {
    "schema": "lavcca.result/v2",
@@ -2635,7 +2734,13 @@
       "item-15"
      ]
     }
-   ]
+   ],
+   "check_summary": {
+    "scope": "partial",
+    "all_checked": false,
+    "not_covered": [],
+    "risk_found": true
+   }
   },
   "failed_no_speech": {
    "schema": "lavcca.result/v2",

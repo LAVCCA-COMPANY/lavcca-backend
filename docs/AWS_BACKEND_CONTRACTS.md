@@ -44,6 +44,24 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 **낮은 위험 안내 `low_notes`(PM 74차 3절, 문장 PM 75차 확정):** 등급이 SAFE 인 위험을 등급과 따로 알리는 선택 칸. `[{item_id, kind, message, occurrences}]`, `kind` = `confirmed`(직접 근거) · `check`(간접 근거 또는 사람 확인 필요 — 확정 위험이 아니다).
 엔진 `risk_scoring.low_notes`(`item`, `kind`, `occurrences`)가 있을 때만 낸다. v2.4.2 결과는 그대로다. 점수·등급·검사 상태·`needs_review`는 바꾸지 않는다. 형식이 틀리면 칸만 빼지 않고 변환을 거부한다(위험이 말없이 사라지지 않게). 배포는 프론트 → 백엔드 → 엔진.
 
+**일부 미판정 안내 `undecided_notes`(PM 77차 5절, 문장 PM 76차 확정):** 말이나 화면의 일부를 판정하지 못했을 때만 내는 선택 칸. `[{kind, message}]`, `kind` = `speech` · `screen`, 종류마다 최대 1건.
+`speech` = 판정 못 한 축, 판정 불가 항목, 보류하거나 형식이 깨져 버린 말·제목·설명 답, 전사 못 한 구간. `screen` = 보류하거나 형식이 깨져 버린 화면 답, 화면 모델이 판정 불가로 적은 항목. 조건은 엔진 PDF·MD의 신호 줄과 같다. 화면을 통째로 못 본 경우는 내지 않는다(항목의 `visual_incomplete`, `screen_coverage`). **`status` 가 `ok` 여도 올 수 있다.** 등급·검사 상태·히트는 바꾸지 않는다. 칸이 없다고 "모두 판정함"이라고 쓰지 않는다. 배포는 프론트 → 백엔드, 엔진 배포는 필요 없다.
+
+**맨 위 문장용 요약 `check_summary`(PM 79차 2절 채택):** ok·partial 결과에 실린다. `{"scope", "all_checked", "not_covered", "risk_found"}`. 등급·상태·다른 칸은 바꾸지 않는다.
+
+| 상태 | 읽는 법 |
+|---|---|
+| 요청된 검사 완료 | `scope: "complete"` |
+| 일부 검사 완료 | `scope: "partial"` — 보지 못한 곳이 있음(화면 일부·없음, 전사 누락, 실패 항목, 저작권 이미지 검색·음악 검사 미완료, 무엇을 못 봤는지 모름) |
+| 판정 불가 | `scope: "undecided"` — 보기는 했지만 일부를 판정하지 못함. 보지 못한 곳도 있으면 `partial` |
+| 검사 실패 | `status: "failed"` (이 칸 없음) |
+| 정책상 제공하지 않는 검사 | `not_covered` 의 `reason: "not_provided"` — `check` 는 `music` 또는 `items`(제외 항목은 `coverage.excluded_items`) |
+| 고객이 요청하지 않은 검사 | `not_covered` 의 `{"check": "copyright", "reason": "not_requested"}` |
+| 검사 범위를 알 수 없음 | `scope: "unknown"`, 또는 이 칸이 없음(옛 API) |
+
+- **"모두 검사를 마쳤습니다"는 `all_checked: true` 일 때만 쓴다.** 음악 검사가 꺼진 결과, 저작권을 요청하지 않은 결과, 범위를 모르는 옛 결과는 모두 `false` 다.
+- `risk_found` 는 A·B 항목에 주의 이상 등급이 있는지다. `false` 는 `scope` 와 함께 읽는다. 모르는 `scope` 값은 `unknown` 으로 본다.
+
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
 | HTTP | code | 언제 | 재시도 |
@@ -65,7 +83,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
 | 423 | `BUDGET_HOLD` | 제출: 정산 초과(예약 × 1.2)·정산 누락 반복으로 버킷·프로그램 보류(0011) | PM 확인 후 |
-| 503 | `AUTH_UNAVAILABLE` · `UPSTREAM_UNAVAILABLE` | Supabase Auth 장애(401 과 구분) / Supabase 데이터 API 오류 | 잠시 후 |
+| 503 | `AUTH_UNAVAILABLE` · `UPSTREAM_UNAVAILABLE` | Supabase Auth 장애(401 과 구분) / Supabase 데이터 API 오류, `GET /jobs/{id}`에서 결과 원본을 잠시 읽지 못함(원본이 없거나 깨진 것은 지금처럼 200 + `failed`) | 잠시 후 |
 | 503 | `HALTED` · `BUDGET_UNAVAILABLE` | 제출: 긴급 중단(control_flags halt) / 예산 확인 불가(RPC 오류·0011 미적용·파라미터·버킷 대응 없음). 큐에 넣지 않음 | PM·잠시 후 |
 
 ### 1-1. 내부 팀원 API (`/internal/v1/*` — `me` 는 2026-12-07 배포, 나머지는 Phase 2 미배포)

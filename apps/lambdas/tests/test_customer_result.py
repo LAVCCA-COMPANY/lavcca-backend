@@ -1140,7 +1140,8 @@ def test_music_not_checked_is_told_without_changing_anything_else(cr_level):
     out = cr.build(_job("j1"), rep, jr)
     assert "music_checked" not in before["copyright"]                     # 기록이 없는 기존 결과는 그대로
     assert out["copyright"].pop("music_checked") is False
-    assert {**out, "generated_at": None} == {**before, "generated_at": None}
+    assert out["check_summary"]["all_checked"] is False
+    assert {**out, "generated_at": None, "check_summary": 0} == {**before, "generated_at": None, "check_summary": 0}
 
 
 @pytest.mark.parametrize("value", [True, None, "false", 0])
@@ -1169,7 +1170,7 @@ def test_music_that_did_not_finish_is_told_as_not_checked(check, told):
     rep["copyright"].update(music_enabled=True, music_check=check)
     out = cr.build(_job("j1"), rep, jr)
     assert out["copyright"].pop("music_checked", None) is (None if told else False)   # 끝났어도 "검사함"이라고는 하지 않는다(기존 계약)
-    assert {**out, "generated_at": None} == {**before, "generated_at": None}          # 등급·상태는 그대로
+    assert {**out, "generated_at": None, "check_summary": 0} == {**before, "generated_at": None, "check_summary": 0}   # 등급·상태는 그대로
 
 
 # ── PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석 ─────────────────────────────
@@ -1260,9 +1261,9 @@ def _screen(cov, status="ok", stage=None, key="llm_result_unknown", unchecked=("
 def test_screen_coverage_says_only_what_the_engine_recorded(cov, status, want):
     out = _screen(cov, status)
     assert out.get("screen_coverage") == (None if want is None else {"scope": want[0], "message": want[1]})
-    assert set(out) - {"screen_coverage"} == cr.PUBLIC_TOP_KEYS
+    assert set(out) - {"screen_coverage", "check_summary"} == cr.PUBLIC_TOP_KEYS
     plain = _screen(None, status)
-    assert {k: v for k, v in out.items() if k not in ("screen_coverage", "generated_at")} == {k: v for k, v in plain.items() if k != "generated_at"}   # 등급·상태는 그대로
+    assert {k: v for k, v in out.items() if k not in ("screen_coverage", "check_summary", "generated_at")} == {k: v for k, v in plain.items() if k not in ("check_summary", "generated_at")}   # 등급·상태는 그대로
 
 
 @pytest.mark.parametrize("key,status", [("llm_result_unknown", "failed"), ("llm_budget_exceeded", "budget_exceeded")])
@@ -1312,3 +1313,107 @@ def test_malformed_low_notes_are_refused_not_dropped(bad):
     rep["risk_scoring"]["low_notes"] = bad
     with pytest.raises(cr.ConversionError):
         cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+# ── PM 77차 5절: 일부 미판정 안내 ─────────────────────────────
+@pytest.mark.parametrize("change,want", [
+    ({}, []),
+    ({"failed_axes": ["B"]}, ["speech"]),
+    ({"hold": [None]}, ["speech"]), ({"hold": ["title"]}, ["speech"]), ({"hold": ["frame"]}, ["screen"]),
+    ({"hold": ["frame", None]}, ["speech", "screen"]),
+    ({"uncertain": [{"item": "A07", "label": "A07L01"}]}, ["screen"]), ({"uncertain": []}, []),
+    ({"status": "failed"}, []),   # 화면 전체 실패는 '일부'가 아니다(항목의 visual_incomplete 가 알린다)
+    ({"visual": None, "hold": ["description"]}, ["speech"])])
+def test_undecided_notes_follow_the_engine_record_and_change_nothing_else(change, want):
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    sc = rep["risk_scoring"]
+    sc["visual"] = {"status": change.get("status", "ok"), "uncertain": change.get("uncertain", [])}
+    if "visual" in change:
+        del sc["visual"]
+    sc["hits"] = [*sc["hits"], *(dict(_hit("A01L03", "A01", 0.0, None, None if w == "title" else 5.0, None if w == "title" else 6.0), status="hold", counted=False, location=w)
+                                 for w in change.get("hold", []))]
+    sc["failed_axes"] = change.get("failed_axes", [])
+    out = cr.build(dict(_job("j1"), error=None), rep, jr)
+    assert out.get("undecided_notes", []) == [{"kind": k, "message": cr.UNDECIDED_MSG[k]} for k in want] and ("undecided_notes" in out) == bool(want)
+    for h in sc["hits"]:   # 같은 입력에서 보류·실패 축 기록만 지운 결과와 등급·상태·히트가 같다
+        h["status"] = "rejected" if h["status"] == "hold" else h["status"]
+    sc["failed_axes"] = []
+    same = cr.build(dict(_job("j1"), error=None), rep, jr)
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("undecided_notes", "check_summary")}   # check_summary 는 이 안내를 요약한 칸
+    assert drop(out) == drop(same)
+
+
+@pytest.mark.parametrize("scoring,want", [   # 엔진 신호 줄(speech_signal·visual_signal)과 같은 조건
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": "근거 부족"}}}, ["speech"]),
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": cr.UNREAD_REASON}}}, ["speech"]),
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": cr.UNREAD_REASON}}, "visual": {"uncertain": [{"item": None}]}}, ["screen"]),
+    ({"items": {"A07": {"status": "NOT_CHECKED"}}}, []),
+    ({"rejected_hits": [{"raw": {"label": "A07L01"}, "reason": "bad_segment"}]}, ["speech"]),
+    ({"rejected_hits": [{"raw": {"label": "A07L01", "frame": 3}, "reason": "bad_frame"}]}, ["screen"]),
+    ({"rejected_hits": [{"raw": {"label": "A07L01"}, "reason": "no_aux_signal"}]}, []),
+    ({"rejected_hits": [{"raw": None, "reason": "bad_location"}, "x"]}, ["speech"]),
+    ({"visual": {"held": 2}}, ["screen"]), ({}, [])])
+def test_undecided_notes_use_the_same_conditions_as_the_engine_report(scoring, want):
+    assert [n["kind"] for n in cr._undecided_notes(scoring, "ok")] == want
+
+
+def test_missing_transcript_is_an_undecided_speech_and_old_results_stay_as_they_were():
+    assert [n["kind"] for n in _partial("transcript_gaps", None)["undecided_notes"]] == ["speech"]
+    rep, jr = _engine()
+    for k in ("failed_axes", "visual", "transcript_gaps"):
+        rep["risk_scoring"].pop(k, None)
+    assert "undecided_notes" not in cr.build(dict(_job("j1"), error=None), rep, jr)
+
+
+# ── PM 78차 4절 후보: 웹 맨 위 문장용 요약 ─────────────────────────
+FULL, PART = {"scope": "full", "max_gap_sec": 4.2}, {"scope": "partial", "last_checked_sec": 10.0}
+
+
+MUSIC = {"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}
+
+
+def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, **engine):
+    rep, jr = _engine(version="risk-labels/v2.4.2", **engine)
+    rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
+    rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
+    if status != "ok":
+        rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
+    if rep.get("copyright"):
+        rep["copyright"].update(music or {})
+    if engine.get("cr_level") == "HIGH":
+        rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = True   # 검색을 다 못 했는데 SAFE 인 기록은 변환이 거부한다
+    return cr.build(dict(_job("j1", requested=engine.get("requested", True)), error=None), rep, jr)
+
+
+UNSURE, OFF, NO_CR = {"uncertain": [{"item": "A07"}]}, {"music_enabled": False}, {"requested": False}
+BROKEN = {"music_enabled": True, "music_check": {"status": "provider_error", "incomplete": True}}
+
+
+@pytest.mark.parametrize("given,scope,not_covered", [
+    ({}, "complete", []), ({"cov": {"scope": "no_screen"}}, "complete", []),                             # 소리만 있는 파일
+    ({"cov": PART}, "partial", []), ({"cov": {"scope": "none"}, "status": "failed"}, "partial", []),
+    ({"change": UNSURE}, "undecided", []), ({"cov": PART, "change": UNSURE}, "partial", []), ({"cov": None, "change": UNSURE}, "undecided", []),
+    ({"cov": None}, "unknown", []), ({"cov": "깨짐"}, "unknown", []), ({"music": None}, "unknown", []),    # 기록이 없던 옛 결과
+    ({"music": {"music_enabled": True}}, "unknown", []),                                                 # 설정값만으로는 검사했다고 하지 않는다
+    ({"music": OFF}, "complete", [("music", "not_provided")]), ({"music": BROKEN}, "partial", []),       # 꺼 둔 것과 켰는데 못 마친 것은 다르다
+    ({"music": OFF, "cov": None}, "unknown", [("music", "not_provided")]),
+    ({**NO_CR}, "complete", [("copyright", "not_requested")]),
+    ({"cr_ok": False}, "partial", []), ({"cr_level": "HIGH"}, "partial", []),                            # 저작권 실패, 이미지 검색 미완료(≠ 판정 불가)
+    ({"items": {"A08": _item("NOT_CHECKED", "no_checkable_media", None, unchecked=())}}, "complete", [("items", "not_provided")]),
+])
+def test_check_summary_tells_the_seven_states_apart(given, scope, not_covered, monkeypatch):
+    out = _summary(**given)
+    got = out.pop("check_summary")
+    assert (got["scope"], [(n["check"], n["reason"]) for n in got["not_covered"]]) == (scope, not_covered)
+    assert got["all_checked"] is (scope == "complete" and not not_covered)
+    assert got["risk_found"] is any(i["axis"] != "C" and i["level"] in cr.RISKY for i in out["items"])
+    real = cr._check_summary
+    monkeypatch.setattr(cr, "_check_summary", lambda *a: {"scope": "x"})
+    plain = _summary(**given)
+    monkeypatch.setattr(cr, "_check_summary", real)
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(out) == drop(plain)   # 등급·상태·다른 칸 그대로
+
+
+def test_failed_job_has_no_summary():
+    assert "check_summary" not in cr.build_failed(_job("j1", "failed"), {"code": "ANALYSIS_INCOMPLETE", "message": "x", "retryable": False, "fault": "system"})

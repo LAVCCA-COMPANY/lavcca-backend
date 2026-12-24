@@ -87,6 +87,29 @@ def test_job_object_survives_unreadable_internal_files():
     assert api.handler(_ev("GET", "/jobs/j1/result"))["statusCode"] == 500
 
 
+@pytest.mark.parametrize("response", [None, {"Error": {"Code": "SlowDown"}}])
+def test_a_passing_s3_error_is_not_a_final_failure(response):
+    """잠깐 못 읽으면 503(다시 조회). 200 + failed 로 답하면 웹이 조회를 멈춘다."""
+    assert _call("ok")[1]["display_status"] == "done"
+    s3, real = api._clients["s3"], api._clients["s3"].get_object
+    class Slow(Exception): ...
+    Slow.response = response
+    def down(**k): raise Slow()
+    s3.get_object = down
+    r = api.handler(_ev("GET", "/jobs/j1"))
+    assert (r["statusCode"], json.loads(r["body"])["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+    s3.get_object = real
+    assert json.loads(api.handler(_ev("GET", "/jobs/j1"))["body"])["display_status"] == "done"
+
+
+@pytest.mark.parametrize("path", ["submit", "cancel"])
+@pytest.mark.parametrize("st", ["retry_later", "partial"])
+def test_refusal_text_has_no_internal_status(st, path):
+    _call(st, "partial_b_failed")
+    r = api.handler(_ev("POST", f"/jobs/j1/{path}", {}))
+    assert r["statusCode"] == 409 and "status" not in json.loads(r["body"])["error"] and st not in r["body"]
+
+
 def test_job_object_ok_but_customer_partial_is_not_done():
     body = _call("ok", "partial_b_failed")[1]
     assert body["status"] == "partial" and body["display_status"] == "done_partial" and body["error"]["code"] == "ANALYSIS_INCOMPLETE"
