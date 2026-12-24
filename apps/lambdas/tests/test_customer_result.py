@@ -1394,3 +1394,21 @@ def test_audio_only_input_can_be_complete():
     out = {"items": [], "status": "ok"}
     assert cr._check_summary(out, {"meta": {"screen_coverage": {"scope": "no_screen"}}, "risk_scoring": {}}) == {"scope": "complete", "risk_found": False}
     assert cr._check_summary(out, {"meta": {}, "risk_scoring": {}}) is None
+
+
+@pytest.mark.parametrize("case,want", [("done", "complete"), ("failed", "partial"), ("timeout", "partial"), ("search", "partial"),
+                                       ("music", "complete"), ("not_requested", "complete")])
+def test_check_summary_with_an_unfinished_copyright_check(case, want):
+    """화면·발화는 다 봤을 때. 음악만 안 본 결과와 요청하지 않은 결과는 complete 이고 copyright 칸이 따로 알린다."""
+    rep, jr = _engine(version="risk-labels/v2.4.2", requested=case != "not_requested", cr_ok=case not in ("failed", "timeout"),
+                      cr_level="HIGH" if case == "search" else "SAFE")   # 검색을 다 못 했는데 SAFE 인 기록은 변환이 거부한다
+    rep["meta"]["screen_coverage"], rep["risk_scoring"]["visual"] = FULL, {"status": "ok"}
+    if case == "timeout":
+        jr["copyright_fail_reason"] = "timeout"
+    if case == "search":
+        rep["risk_scoring"]["items"]["B03"]["search_incomplete"] = True
+    if case == "music":
+        rep["copyright"]["music_enabled"] = False
+    out = cr.build(dict(_job("j1", requested=case != "not_requested"), error=None), rep, jr)
+    assert out["check_summary"]["scope"] == want
+    assert (out["copyright"].get("music_checked"), out["copyright"]["status"] == "not_requested") == (False if case == "music" else None, case == "not_requested")

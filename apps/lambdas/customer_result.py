@@ -915,9 +915,9 @@ def _check_summary(out, report, unexplained=False) -> dict | None:
     undecided = {"undetermined", "pending_review"}   # check_reason 이 이것이면 판정 불가, 그 밖의 미완료는 보지 못한 것
     if ((report["risk_scoring"].get("visual") or {}).get("status")) == "ok":
         undecided.add("visual_incomplete")   # 화면은 봤고 모델이 그 항목을 판정 불가로 적었다
-    todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]
+    todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]   # B03 의 미완료는 늘 저작권 검사를 다 못 한 것이다
     screen = (out.get("screen_coverage") or {}).get("scope")
-    if unexplained or screen in ("partial", "none") or any(i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
+    if unexplained or screen in ("partial", "none") or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes"):
         scope = "undecided"
