@@ -417,6 +417,7 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            first_run = not claimed[0].get("error")   # 재투입·재처리·재시도는 error 에 흔적이 남는다 — 그 예약에는 앞 시도의 비용이 걸려 있을 수 있다
             # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
             # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
             if claimed[0].get("user_id") and customer_limit:
@@ -439,6 +440,8 @@ def dispatch(event, context=None):
                 code = prep.get("code") if isinstance(prep, dict) else "BUDGET_UNAVAILABLE"
                 if code == "NOT_CURRENT_ATTEMPT":
                     print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
+                    if first_run:   # 띄우지 않은 취소를 sweep 이 전액으로 닫지 않게(다시 잡힌 작업·묶인 예약은 DB 가 거부)
+                        _release(job_id, "changed_before_launch")
                     continue
                 code = code if isinstance(code, str) and code.isupper() else "BUDGET_UNAVAILABLE"
                 if _jobs(job_id, "eq.running", _failed(f"{code}: 예산 확인에서 실행 거부"[:500]), attempt_id):
@@ -447,6 +450,8 @@ def dispatch(event, context=None):
                 continue
             if not _jobs(job_id, "eq.running", {"error": LAUNCH_MARK}, attempt_id):   # 쓰지 못하면(예외) 띄우지 않는다
                 print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
+                if first_run:
+                    _release(job_id, "changed_before_launch")
                 continue
             try:
                 arn = (run_worker(msg, attempt_id, principal=claimed[0].get("owner_principal")) if lane() == "sandbox"
