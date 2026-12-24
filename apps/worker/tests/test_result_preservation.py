@@ -122,3 +122,9 @@ def test_long_engine_error_is_recorded_through_proxy(lab, monkeypatch, n):
     monkeypatch.setattr(iso, "_fake_engine", boom)
     lab.run(A, b"A")
     assert lab.db.job["status"] == "failed", lab.db.job
+
+
+def test_engine_without_a_report_keeps_its_own_error(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: (None, None))
+    _, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == "failed" and res["error"].startswith("리포트 3종 중 누락")

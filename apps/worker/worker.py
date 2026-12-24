@@ -878,8 +878,8 @@ def run_job(args) -> dict:
         held_reasons = fail_reasons or [r for r in retry_reasons if r.startswith("Tier2")]
         tier2_held = bool(held_reasons) and valid
         # 필수 축 A·B 가 둘 다 실패하고 남은 판정이 없으면 C 축 기록만으로 부분 분석이라고 하지 않는다(계약: 전체 분석 실패)
-        no_required = not valid and {"A", "B"} <= set((report.get("meta") or {}).get("natam_failed_axes") or []) \
-            and isinstance((report.get("risk_scoring") or {}).get("items"), dict)
+        no_required = not valid and {"A", "B"} <= set(((report or {}).get("meta") or {}).get("natam_failed_axes") or []) \
+            and isinstance(((report or {}).get("risk_scoring") or {}).get("items"), dict)
         ended = "failed" if (fail_reasons and not valid) or all_lost or no_required else "partial"
         # 이 문구는 customer_result.SYSTEM_FAULT_PREFIXES 와 같아야 한다 — 전에 partial(변환 불가)로 받던 일일 한도 면제 자격을 잇는다
         gap = "전 항목 미판정" if all_lost else None
