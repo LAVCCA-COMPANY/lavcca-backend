@@ -831,7 +831,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["low_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
-    if summary := _check_summary(out, report):
+    if summary := _check_summary(out, report, unexplained):
         out["check_summary"] = summary
     _check_shape(out)
     return out
@@ -908,16 +908,16 @@ def _low_notes(scoring, frames) -> list:
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
 
 
-def _check_summary(out, report) -> dict | None:
+def _check_summary(out, report, unexplained=False) -> dict | None:
     """웹 맨 위 문장용(PM 78차 4절 후보) → {"scope": complete·partial·undecided, "risk_found": bool}. 다른 칸은 바꾸지 않는다.
-    partial = 보지 못한 곳이 있음, undecided = 보기는 했지만 일부를 판정하지 못함. 화면을 어디까지 봤는지 기록이 없으면(옛 엔진)
+    partial = 보지 못한 곳이 있음, undecided = 보기는 했지만 일부를 판정하지 못함. unexplained = 무엇을 못 봤는지 모름 → partial. 화면을 어디까지 봤는지 기록이 없으면(옛 엔진)
     다 봤다고 말할 수 없으므로 칸을 내지 않는다(None)."""
     undecided = {"undetermined", "pending_review"}   # check_reason 이 이것이면 판정 불가, 그 밖의 미완료는 보지 못한 것
     if ((report["risk_scoring"].get("visual") or {}).get("status")) == "ok":
         undecided.add("visual_incomplete")   # 화면은 봤고 모델이 그 항목을 판정 불가로 적었다
     todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]
     screen = (out.get("screen_coverage") or {}).get("scope")
-    if screen in ("partial", "none") or any(i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
+    if unexplained or screen in ("partial", "none") or any(i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes"):
         scope = "undecided"

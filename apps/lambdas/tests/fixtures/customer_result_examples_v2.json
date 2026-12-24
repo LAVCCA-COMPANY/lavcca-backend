@@ -2695,7 +2695,7 @@
     }
    ],
    "check_summary": {
-    "scope": "undecided",
+    "scope": "partial",
     "risk_found": true
    }
   },
