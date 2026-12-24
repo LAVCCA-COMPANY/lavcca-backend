@@ -319,7 +319,8 @@ def _defer(msg: dict) -> bool:
     """같은 메시지를 DEFER_SECONDS 뒤로 다시 넣는다(미룸 +1). 한도를 넘으면 retry_later 로 끝내고 False."""
     job_id, defers = msg["job_id"], msg["defers"] + 1
     if defers > max_defers():
-        _jobs(job_id, "eq.queued", {"status": "retry_later", "error": "대기열 지연 한도 초과"})
+        if _jobs(job_id, "eq.queued", {"status": "retry_later", "error": "대기열 지연 한도 초과"}):
+            _release(job_id, "defer_limit")   # queued = 뜬 태스크 없음. 한 번 잡혔던 작업은 sweep 이 전액으로 닫는다
         print(f"retry_later: {job_id}")
         return False
     _client("sqs").send_message(
@@ -389,6 +390,7 @@ def dispatch(event, context=None):
             failures.append({"itemIdentifier": rec["messageId"]})
             continue
         job_id = msg["job_id"]
+        swapped = False   # 더 오래된 작업으로 바꿨나 — 이 메시지는 이미 다시 넣었고 수신 횟수도 남의 것이다
         try:
             if running_count() >= limit:
                 _defer(msg)
@@ -406,7 +408,7 @@ def dispatch(event, context=None):
                 else:
                     if _defer(msg):   # 먼저 이 메시지를 살려 두고(유실 없음) 더 오래된 작업을 잡는다
                         print(f"먼저 온 작업 우선: {pick['id']} (메시지 {job_id})")
-                        msg, job_id = older, pick["id"]
+                        msg, job_id, swapped = older, pick["id"], True
                     else:
                         continue
             attempt_id = str(uuid.uuid4())
@@ -423,7 +425,8 @@ def dispatch(event, context=None):
                 msg = {**msg, "genre": claimed[0]["risk_genre"]}
         except Exception as e:
             print(f"실패: {rec.get('messageId')} {type(e).__name__}: {e}")
-            failures.append({"itemIdentifier": rec["messageId"]})
+            if not swapped:
+                failures.append({"itemIdentifier": rec["messageId"]})
             continue
         try:
             # 앞선 RunTask 가 예외(응답 시간 초과 등)를 냈어도 태스크는 떴을 수 있다 — 재시도에서 두 번 띄우지 않는다
@@ -456,7 +459,7 @@ def dispatch(event, context=None):
         except LaunchUnknown as e:
             print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
         except Exception as e:
-            last = int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
+            last = not swapped and int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
                 # 태스크는 확실히 안 떴다(거부·실패 응답·예산 RPC 오류) — failed 로 바꾼 뒤에만 예약 해제
                 if _jobs(job_id, "eq.running", _failed(f"워커 시작 실패: {type(e).__name__}"[:500]), attempt_id):
@@ -464,7 +467,8 @@ def dispatch(event, context=None):
             else:
                 _jobs(job_id, "eq.running", {"status": "queued"}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
             print(f"RunTask 실패({'마지막, failed' if last else '재시도'}): {job_id} {type(e).__name__}: {e}")
-            failures.append({"itemIdentifier": rec["messageId"]})
+            if not swapped:   # 바꿔 잡은 작업은 자기 메시지가 다시 시도한다
+                failures.append({"itemIdentifier": rec["messageId"]})
     return {"batchItemFailures": failures}
 
 
@@ -599,6 +603,8 @@ def reconcile(event=None, context=None):
                    else "디스패치 중단 2회(태스크 없음)")
             if supabase().update("jobs", same, _failed(why)):
                 out["failed"].append(jid)
+                if not launched:   # RunTask 를 부르기 전에 끊겼다 — 쓰지 않은 예약을 sweep 이 전액으로 닫지 않게(묶인 예약은 DB 가 거부)
+                    _release(jid, "reconcile_never_launched")
             continue
         if not supabase().update("jobs", same, {"status": "queued", "error": REQUEUE_MARK}):
             continue   # 그 사이 워커·다른 처리가 바꿨다
@@ -609,15 +615,18 @@ def reconcile(event=None, context=None):
         except Exception as e:
             supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                               _failed(f"재투입 실패: {type(e).__name__}"))
+            _release(jid, "requeue_failed")
             out["failed"].append(jid)
     for job in supabase().select("jobs", {"status": "eq.queued", "submitted_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
                                           "lane": f"eq.{lane()}", "select": "id", "limit": "50"}):
         if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                              _failed("대기열에서 처리되지 않음(시간 초과)")):
+            _release(job["id"], "queue_expired")
             out["failed"].append(job["id"])
     # 사용자 취소(0016): API 는 StopTask 권한이 없다 → 최근 취소된 작업의 살아 있는 태스크를 여기서 멈춘다(정산은 task_stopped)
     for job in supabase().select("jobs", {"status": "eq.canceled", "lane": f"eq.{lane()}", "finished_at": f"gt.{_ago(hard)}",
-                                          "select": "id", "limit": "50"}):
+                                          "started_at": "not.is.null",   # 뜬 적 없는 취소가 50개 자리를 채우지 않게
+                                          "select": "id", "order": "finished_at.asc", "limit": "50"}):
         tasks = live_tasks(job["id"]) if JOB_ID_RE.match(job["id"]) else []
         for arn in tasks:
             _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca: 사용자 취소")
@@ -646,6 +655,7 @@ def reconcile(event=None, context=None):
         except Exception as e:
             supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
                               _failed(f"재투입 실패: {type(e).__name__}"))
+            _release(jid, "requeue_failed")
             out["failed"].append(jid)
     print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")
     try:   # 상태 정리 뒤에(방금 failed 로 바뀐 작업도 다음 sweep 에서 본다). 실패해도 위 정리는 유지(다음 10분에 다시)

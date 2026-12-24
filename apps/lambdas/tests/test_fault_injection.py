@@ -116,6 +116,8 @@ def _match(row, key, cond):
         return v is not None and datetime.fromisoformat(v) > datetime.fromisoformat(arg)
     if op == "is" and arg == "null":
         return v is None
+    if op == "not":
+        return not _match(row, key, arg)
     raise AssertionError(cond)
 
 
@@ -409,3 +411,73 @@ def test_load_with_owner_cap_lets_second_owner_in_early(world, monkeypatch):
     a = [j for j in order if j[0] == "A"]
     assert a == sorted(a)                                        # 같은 소유자 안에서는 여전히 먼저 온 순서
     # 대가: 상한은 엄격(빈자리가 있어도 A 는 2개까지) → 이 부하에서 전체 완료가 약 35분 → 55분. 그래서 기본은 꺼짐
+
+
+# ── PM 77차 C-13: 실행한 적 없는 작업의 예약과 바꿔 잡은 작업의 재시도 ──────────────
+@pytest.mark.parametrize("grace", ["600", "4260"])
+def test_a_job_that_never_launched_gives_its_reservation_back(world, monkeypatch, grace):
+    """잡은 직후 DB 가 끊겨 RunTask 를 부르지 못함. 전에는 sweep 이 예약 전액으로 닫았고, 한 달에 3건이면 전체 접수가 멈췄다."""
+    monkeypatch.setenv("CLAIM_GRACE_SEC", grace)
+    w = world
+    w.submit("j")
+    assert w.db.budget._reserve(w.db.jobs["j"])["ok"]
+    monkeypatch.setattr(dispatcher, "live_tasks", lambda j: (_ for _ in ()).throw(SystemExit()))
+    for _ in range(2):   # 한 번은 재투입되고(600초), 두 번째도 끊기면 실패로 끝난다
+        try:
+            w.poll()
+        except SystemExit:
+            pass
+        with monkeypatch.context() as m:
+            m.setattr(dispatcher, "live_tasks", lambda j: [])
+            for _ in range(8):
+                w.clock.advance(600)
+                if dispatcher.reconcile()["requeued"]:
+                    break
+    assert (w.db.jobs["j"]["status"], w.ecs.started, w.db.budget.is_open("j")) == ("failed", 0, False)
+    assert len(w.db.budget.rows("j", "release")) == 1 and not w.db.budget.rows("j", "settle")
+
+
+def test_a_job_that_may_have_launched_keeps_its_reservation(world):
+    w = world
+    w.submit("j")
+    w.db.budget._reserve(w.db.jobs["j"])
+    w.db.jobs["j"].update(status="running", started_at=w.clock.t.isoformat(), error=dispatcher.LAUNCH_MARK)
+    w.clock.advance(601)
+    assert dispatcher.reconcile()["failed"] == ["j"] and w.db.budget.is_open("j")
+
+
+@pytest.mark.parametrize("n", [1, 2, 4])
+def test_refused_launch_of_an_older_job_does_not_copy_the_message(world, n):
+    """새 메시지로 더 오래된 작업을 잡았는데 RunTask 가 거부됨 → 메시지가 늘지 않고, 다른 작업의 수신 횟수로 실패시키지 않는다."""
+    w = world
+    for i in range(n):
+        w.submit(f"j{i}")
+        w.clock.advance(1)
+    w.sqs.msgs.reverse()
+    w.ecs.fail = True
+    for _ in range(n * 2):
+        w.poll()
+        w.clock.advance(1)
+        bodies = [json.loads(m["body"])["job_id"] for m in w.sqs.msgs]
+        assert sorted(bodies) == sorted(set(bodies))
+    w.ecs.fail = False
+    for _ in range(400):
+        w.poll()
+        for arn in [a for a, t in w.ecs.tasks.items() if t["status"] == "RUNNING"]:
+            w.db.jobs[w.ecs.tasks[arn]["job_id"]].update(status="ok")
+            w.ecs.tasks[arn]["status"] = "STOPPED"
+        w.clock.advance(20)
+    assert {j["status"] for j in w.db.jobs.values()} == {"ok"} and w.ecs.started == n and not w.sqs.dlq
+
+
+def test_canceled_jobs_that_never_ran_do_not_hide_a_running_one(world, monkeypatch):
+    w = world
+    w.submit("live")
+    w.poll()
+    now = w.clock.t.isoformat()
+    for i in range(50):
+        w.db.jobs[f"c{i:02}"] = {"id": f"c{i:02}", "status": "canceled", "submitted_at": "2026-11-30T00:00:00+00:00", "finished_at": now}
+    w.db.jobs["live"].update(status="canceled", finished_at=now)
+    real = w.db.select
+    w.db.select = lambda t, p: real(t, p)[:int(p.get("limit", 10 ** 9))]
+    assert dispatcher.reconcile()["stopped"] == ["live"]
