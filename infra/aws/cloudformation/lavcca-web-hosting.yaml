@@ -1,0 +1,203 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  LAVCCA customer web hosting candidate (not deployed). Private S3 bucket read only by one CloudFront
+  distribution (origin access control). HTTPS only. History routing falls back to /index.html except
+  under /assets/ and /fonts/, where a missing file stays 404. Create only with PM approval.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedPattern: "^[a-z0-9-]{2,16}$"
+    Description: Short name used in resource names, e.g. beta.
+  ApiOrigin:
+    Type: String
+    AllowedPattern: "^https://[A-Za-z0-9.-]+$"
+    Description: API origin the web build calls. Must equal the address baked into the build (lavcca-build.json).
+  AuthOrigin:
+    Type: String
+    AllowedPattern: "^https://[A-Za-z0-9.-]+$"
+    Description: Supabase project origin. Must equal the build value.
+  UploadOrigin:
+    Type: String
+    AllowedPattern: "^https://[A-Za-z0-9.-]+$"
+    Description: Upload bucket origin (presigned POST host). Must equal the build value.
+  DomainName:
+    Type: String
+    Default: ""
+    Description: Optional custom domain. Empty = the CloudFront default domain.
+  CertificateArn:
+    Type: String
+    Default: ""
+    Description: ACM certificate in us-east-1 for DomainName. Required when DomainName is set.
+
+Rules:
+  DomainNeedsCertificate:
+    RuleCondition: !Not [!Equals [!Ref DomainName, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CertificateArn, ""]]
+        AssertDescription: DomainName needs CertificateArn (us-east-1).
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+
+Resources:
+  WebBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "lavcca-${Stage}-web-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      VersioningConfiguration: { Status: Enabled }   # rollback = restore the previous index.html version
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-old-versions, Status: Enabled, NoncurrentVersionExpiration: { NoncurrentDays: 30 } }
+
+  WebOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "lavcca-${Stage}-web"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # No s3:ListBucket on purpose: a missing object answers 403, mapped to 404 below, and the bucket cannot be listed.
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudFrontReadOnly
+            Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub "${WebBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                "AWS:SourceArn": !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${WebDistribution}"
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt WebBucket.Arn, !Sub "${WebBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  SpaRouteFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub "lavcca-${Stage}-web-route"
+      AutoPublish: true
+      FunctionConfig: { Comment: "history routing: paths without a file extension get /index.html", Runtime: cloudfront-js-2.0 }
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          var uri = request.uri;
+          if (uri.indexOf('/assets/') === 0 || uri.indexOf('/fonts/') === 0) return request;
+          var last = uri.substring(uri.lastIndexOf('/') + 1);
+          if (last.indexOf('.') === -1) request.uri = '/index.html';
+          return request;
+        }
+
+  SecurityHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub "lavcca-${Stage}-web-headers"
+        SecurityHeadersConfig:
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: false, Override: true }
+          ContentTypeOptions: { Override: true }
+          FrameOptions: { FrameOption: DENY, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: no-referrer, Override: true }   # same as the page meta
+          ContentSecurityPolicy:
+            Override: true
+            # The page also carries a meta connect-src; both apply, so these three origins must equal the build values.
+            # img-src data: = one CSS background; media-src blob: = local video playback and length reading.
+            # style-src needs 'unsafe-inline': the build uses inline style attributes (QA, Chromium and Firefox, real build).
+            ContentSecurityPolicy: !Sub >-
+              script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self' blob:;
+              connect-src 'self' ${ApiOrigin} ${AuthOrigin} ${UploadOrigin};
+              frame-ancestors 'none'; base-uri 'self'; object-src 'none'
+
+  NoStoreHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub "lavcca-${Stage}-web-headers-nostore"
+        CustomHeadersConfig:
+          Items:
+            - { Header: Cache-Control, Value: "no-cache", Override: true }
+        SecurityHeadersConfig:
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: false, Override: true }
+          ContentTypeOptions: { Override: true }
+          FrameOptions: { FrameOption: DENY, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: no-referrer, Override: true }   # same as the page meta
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Sub >-
+              script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self' blob:;
+              connect-src 'self' ${ApiOrigin} ${AuthOrigin} ${UploadOrigin};
+              frame-ancestors 'none'; base-uri 'self'; object-src 'none'
+
+  WebDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "lavcca ${Stage} web"
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_200          # includes Seoul/Tokyo edges
+        DefaultRootObject: index.html
+        Aliases: !If [HasDomain, [!Ref DomainName], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasDomain
+          - { AcmCertificateArn: !Ref CertificateArn, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021 }
+          - { CloudFrontDefaultCertificate: true }
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOac.Id
+            S3OriginConfig: { OriginAccessIdentity: "" }
+        # index.html, lavcca-build.json, favicon, robots: no hash in the name -> the browser re-checks every time.
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad   # AWS managed CachingDisabled: a new index.html is live at once, no invalidation step
+          ResponseHeadersPolicyId: !Ref NoStoreHeaders
+          FunctionAssociations:
+            - { EventType: viewer-request, FunctionARN: !GetAtt SpaRouteFunction.FunctionMetadata.FunctionARN }
+        CacheBehaviors:
+          # Hashed file names: the upload sets Cache-Control max-age=31536000, immutable on these objects.
+          - PathPattern: "assets/*"
+            TargetOriginId: web
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6   # AWS managed CachingOptimized
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
+          # Font names carry no hash: the upload sets a short max-age (one day) on these objects.
+          - PathPattern: "fonts/*"
+            TargetOriginId: web
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
+        CustomErrorResponses:
+          - { ErrorCode: 403, ResponseCode: 404, ResponsePagePath: /index.html, ErrorCachingMinTTL: 10 }
+
+Outputs:
+  WebBucketName: { Value: !Ref WebBucket }
+  DistributionId: { Value: !Ref WebDistribution }
+  WebOrigin:
+    Description: Put this origin in the API CorsAllowOrigins and "<origin>/password" in the Supabase redirect allow list.
+    Value: !If [HasDomain, !Sub "https://${DomainName}", !Sub "https://${WebDistribution.DomainName}"]
