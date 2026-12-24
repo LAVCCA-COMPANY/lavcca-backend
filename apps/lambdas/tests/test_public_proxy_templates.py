@@ -117,7 +117,7 @@ def test_vision_proxy_on_leaves_no_google_key_in_task():
 def test_worker_on_requires_inputs_by_rule():
     t = yaml.load(_now("lavcca-worker-dev.yaml"), Loader=_Cfn)
     asserts = t["Rules"]["PublicProxyInputs"]["Assertions"]
-    named = {a["Assert"]["Fn::Not"][0]["Fn::Equals"][0]["Ref"] for a in asserts}
+    named = {a["Assert"]["Fn::Not"][0]["Fn::Equals"][0]["Ref"] for a in asserts if "Fn::Not" in a["Assert"]}
     assert named == {"ProxyCodeKey", "PublicProxySecretArn", "LlmPricesPer1M", "ImageDigest"}
 
 
@@ -131,6 +131,33 @@ def test_api_on_dispatcher_gets_token_secret_only():
     assert sids["PublicJobTokenKey"]["Resource"] == {"Ref": "PublicJobTokenSecretArn"}
     for k in ("TaskStoppedFunction", "ReconcilerFunction"):   # 정산·정리 함수는 토큰 키를 모른다
         assert "JOB_TOKEN_SECRET_ARN" not in r[k]["Properties"]["Environment"]["Variables"]
+
+
+def _allowed(**given):
+    """CloudFormation Rules 를 그대로 계산: 거부 사유 목록(빈 목록 = 변경 세트 통과)."""
+    t = yaml.load(_now("lavcca-worker-dev.yaml"), Loader=_Cfn)
+    v = {k: str(p.get("Default", "")) for k, p in t["Parameters"].items()} | given
+
+    def ev(x):
+        if not isinstance(x, dict):
+            return x
+        (k, a), = x.items()
+        a = [ev(i) for i in a] if isinstance(a, list) else a
+        return {"Ref": lambda: v[a], "Fn::Equals": lambda: a[0] == a[1], "Fn::Not": lambda: not a[0], "Fn::And": lambda: all(a),
+                "Fn::Or": lambda: any(a), "Fn::Contains": lambda: a[1] in a[0]}[k]()
+    return [s["AssertDescription"] for r in t["Rules"].values() if ev(r.get("RuleCondition", True)) for s in r["Assertions"] if not ev(s["Assert"])]
+
+
+def test_turning_the_proxy_on_without_cost_protection_is_refused():
+    """값을 빠뜨리거나 잘못 넣으면 배포 전에(변경 세트에서) 거부된다."""
+    good = {"PublicLlmProxy": "true", "LlmSingleSend": "true", "ProxyCodeKey": "k", "LlmPricesPer1M": "{}", "ImageDigest": "sha256:a",
+            "PublicProxySecretArn": "arn:aws:secretsmanager:ap-northeast-2:111122223333:secret:x"}
+    assert _allowed() == [] and _allowed(**good) == []
+    for k in ("LlmSingleSend", "ProxyCodeKey", "LlmPricesPer1M", "ImageDigest", "PublicProxySecretArn"):
+        assert len(_allowed(**{x: y for x, y in good.items() if x != k})) == 1, k
+    assert len(_allowed(**good, LlmOutputReserveFactor="1")) == len(_allowed(**good, LlmOutputReserveFactor="1.5")) == 1
+    p = yaml.load(_now("lavcca-worker-dev.yaml"), Loader=_Cfn)["Parameters"]["LlmMaxOutputTokens"]
+    assert p["MaxValue"] == p["Default"] == 16384
 
 
 def test_single_send_changes_only_four_engine_settings():
