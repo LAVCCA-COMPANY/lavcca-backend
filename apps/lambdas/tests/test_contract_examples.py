@@ -36,7 +36,8 @@ def _noted(n, asked=True, hit=None):
     c["report"]["copyright"]["music_enabled"] = False
     for code, v in s["items"].items():
         v["unchecked_labels"] = [x for x in v.get("unchecked_labels") or [] if x not in cr.REQUIRED_LABELS]   # 옛 자료는 화면 라벨을 '볼 매체 없음'으로 적었다
-        v["checked_labels"] = [x for x in cr.REQUIRED_LABELS if x[:3] == code and (asked or x != "A03L07")]
+        v["checked_labels"] = [code + "L01"] + [x for x in cr.REQUIRED_LABELS if x[:3] == code and x != code + "L01" and (asked or x != "A03L07")]
+    s["scan_scope"] = {"speech": {"status": "checked", "reason": None}, "frames": {"status": "not_checked", "reason": "no_screen"}}
     if hit:
         h = next(h for h in s["hits"] if h.get("counted") and h.get("location") is None)
         h.update(hit)

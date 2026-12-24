@@ -56,7 +56,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 일부 검사 완료 | `scope: "partial"` — 보지 못한 곳이 있음(화면 일부·없음, 전사 누락, 실패 항목, 저작권 이미지 검색·음악 검사 미완료, 무엇을 못 봤는지 모름) |
 | 판정 불가 | `scope: "undecided"` — 보기는 했지만 일부를 판정하지 못함. 보지 못한 곳도 있으면 `partial` |
 | 검사 실패 | `status: "failed"` (이 칸 없음) |
-| 정책상 제공하지 않는 검사 | `not_covered` 의 `reason: "not_provided"` — `check` 는 `music` 또는 `items`(제외 항목은 `coverage.excluded_items`) |
+| 정책상 제공하지 않는 검사 | `not_covered` 의 `reason: "not_provided"` — `check` 는 `music`, `media`(소리·썸네일 등 보지 않는 매체, PM 83차), `items`(제외 항목은 `coverage.excluded_items`) |
 | 고객이 요청하지 않은 검사 | `not_covered` 의 `{"check": "copyright", "reason": "not_requested"}` |
 | 검사 범위를 알 수 없음 | `scope: "unknown"`, 또는 이 칸이 없음(옛 API) |
 
@@ -71,12 +71,16 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 | `scope` | 뜻 | `level: "SAFE"` 를 "안전"으로 보여도 되는가 |
 |---|---|---|
-| `full` | 물어야 할 라벨을 모두 봄 | 예 |
-| `partial` | 볼 수 없는 매체의 라벨이 남음(지금의 `partially_checked`) | 확인한 범위에서만 |
+| `full` | 제공하는 필수 검사를 모두 봄. 제공하지 않는 매체의 라벨은 남을 수 있다(PM 83차) | 예. `not_covered` 의 `media` 를 함께 알린다 |
+| `partial` | 제공하는 검사 중 보지 못한 것이 있음(화면 일부·없음, 음악 검사 미완료, 남은 라벨의 까닭을 확인할 수 없음) | 확인한 범위에서만 |
 | `required_missing` | 꼭 물어야 할 라벨을 묻지 않음 | **아니오** |
-| `undecided` | 봤지만 판정하지 못함 | 해당 없음(등급이 없거나 찾은 위험만 있음) |
+| `undecided` | 봤지만 판정하지 못했거나 보류한 답이 있음 | 해당 없음(등급이 없거나 찾은 위험만 있음) |
 | `none` | 보지 않음(요청 안 함·실패·미지원). 이유는 `check_reason` | 해당 없음 |
-| `unknown` | 물었는지 기록이 없음 | **아니오** |
+| `unknown` | 물었는지, 어디까지 봤는지 기록이 없음(옛 결과) | **아니오** |
+
+- 항목의 `check_status: "partially_checked"`·`check_reason: "media_not_supported"` 는 그대로 온다. **항목이 끝났는지는 `item_scopes` 로 읽는다.** 남은 라벨이 제공하지 않는 매체 때문인지는 엔진의 매체별 기록(`scan_scope`)으로 말과 화면을 실제로 본 것이 확인될 때만 인정한다.
+- 그런 항목이 있으면 `not_covered` 에 `{"check": "media", "reason": "not_provided"}` 가 붙고 `all_checked` 는 `false` 다. 안내 문장은 `check_summary.message` 를 쓴다.
+- 맨 위 `scope` 가 `complete` 면 모든 항목은 `full` 이거나 `none`(요청하지 않음·제공하지 않음)이다.
 
 **횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 
