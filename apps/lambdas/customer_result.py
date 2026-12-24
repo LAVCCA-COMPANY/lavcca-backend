@@ -166,6 +166,8 @@ CHECK_NOTE_MSG = {"count_unknown": "위험 표현의 발생 횟수를 정확히 
                   "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
 MUSIC_OFF_MSG = "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
 REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+# 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
+REQUIRED_LABELS = ("A02L02", "A02L07", "A03L01", "A03L06", "A03L07", "A03L08", "B01L02", "B01L03", "B01L05", "B02L01", "B02L03", "B02L05", "B04L04")
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -917,6 +919,22 @@ def _low_notes(scoring, frames) -> list:
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
 
 
+def _required_missing(scoring) -> set | None:
+    """공통 필수 라벨을 묻지 않은 항목 코드(PM 80차 11절). 엔진이 항목마다 남기는 checked_labels·unchecked_labels 어디에도 없으면 묻지 않은 것이다 —
+    자동 장르가 항목의 기본 라벨을 장르 라벨로 바꾸면 이렇게 된다. unchecked_labels 에 있으면 볼 매체가 없거나 못 본 것이라 원래 규칙이 다룬다.
+    CHECKED 항목에 그 기록이 없으면 None(다 물었는지 모름). 요약 칸만 바꾼다 — 이미 나간 결과의 등급·상태는 그대로 둔다."""
+    out = set()
+    for code in {c[:3] for c in REQUIRED_LABELS}:
+        v = scoring["items"][code]
+        if v.get("status") != "CHECKED":
+            continue
+        if not isinstance(v.get("checked_labels"), list) or not isinstance(v.get("unchecked_labels"), list):
+            return None
+        if any(c[:3] == code and c not in v["checked_labels"] + v["unchecked_labels"] for c in REQUIRED_LABELS):
+            out.add(code)
+    return out
+
+
 def _check_notes(scoring, frames) -> list:
     """점수에 든 히트의 횟수·시각을 모를 때의 안내 → [{item_code, kind, occurrences}]. 등급·히트는 바꾸지 않는다.
     조건은 엔진 PDF·MD(risk_labels.low_note_rows)와 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다. 저점수 히트도 든다."""
@@ -948,12 +966,13 @@ def _check_summary(out, report, unexplained=False) -> dict:
     screen, rec = (out.get("screen_coverage") or {}).get("scope"), (report.get("meta") or {}).get("screen_coverage")
     copyright_, raw = out["copyright"], report.get("copyright") or {}
     music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
-    if unexplained or screen in ("partial", "none") or (copyright_.get("music_checked") is False and not music_off) \
+    unasked = _required_missing(report["risk_scoring"])
+    if unexplained or unasked or screen in ("partial", "none") or (copyright_.get("music_checked") is False and not music_off) \
             or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes"):
         scope = "undecided"
-    elif not (screen == "full" or isinstance(rec, dict) and rec.get("scope") == "no_screen") \
+    elif unasked is None or not (screen == "full" or isinstance(rec, dict) and rec.get("scope") == "no_screen") \
             or (copyright_["status"] == "ok" and not music_off and "music_check" not in raw):   # 음악 검사를 마쳤는지 적지 않던 엔진
         scope = "unknown"
     else:
