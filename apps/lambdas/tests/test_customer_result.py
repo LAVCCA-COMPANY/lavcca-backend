@@ -1468,3 +1468,76 @@ def test_no_record_of_asked_labels_never_claims_completion():   # 기록이 없�
     assert new["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
     assert drop(old) == drop(new)
+
+
+# ── N-016(PM 59차): 고객 결과에 쓰지 않는 사건 개요·사실 주장 추출의 실패 ─────
+SUMMARY, CLAIMS = {"stage": "other", "purpose": "incident_summary"}, {"stage": "stage1", "purpose": "claims"}
+KINDS = [("llm_budget_exceeded", "LLM_BUDGET_EXCEEDED: x"), ("llm_result_unknown", None)]
+
+
+def _side(events, key="llm_budget_exceeded", error="LLM_BUDGET_EXCEEDED: x", **meta):
+    job, rep, jr = _fx("ok_copyright_care", "partial" if error else "ok")
+    before = cr.build_internal(dict(job, status="ok"), copy.deepcopy(rep), jr)
+    rep["meta"].update({key: events}, **meta)
+    return cr.build_internal(dict(job, error=error), rep, jr), before
+
+
+@pytest.mark.parametrize("key,error", KINDS)
+@pytest.mark.parametrize("events", [[SUMMARY], [CLAIMS], [SUMMARY, dict(CLAIMS, scope="job_cap", model="m")]])
+def test_n016_side_call_failure_keeps_every_grade(events, key, error):
+    out, before = _side(events, key, error)
+    assert all(out[k] == before[k] for k in ("axes", "items", "hits", "copyright"))
+    assert out["status"] == "partial" and (out["error"]["code"], out["error"]["retryable"]) == ("ANALYSIS_INCOMPLETE", False)
+    assert out["error"]["message"] == cr.GRADES_KEPT_MSG
+
+
+@pytest.mark.parametrize("key,error", KINDS)
+@pytest.mark.parametrize("bad", [
+    {"stage": "other"}, {"stage": "stage1"}, {"stage": "stage1", "purpose": "incident_summary"}, {"stage": "other", "purpose": "claims"},
+    {"stage": "transcribe", "purpose": "claims"}, {"stage": "genre", "purpose": "incident_summary"}, {"stage": "risk", "purpose": "claims"},
+    {"stage": "other", "purpose": "case_search"}, {"stage": "other", "purpose": ["incident_summary"]}, {"purpose": "claims"}, "stage1"])
+def test_n016_only_the_exact_pair_is_trusted(bad, key, error):
+    """짝이 다르거나 용도가 없으면, 옆에 맞는 기록이 있어도 지금처럼 전 항목 판정 불가"""
+    out, _ = _side([SUMMARY, bad], key, error)
+    assert not [i for i in out["items"] if i["level"] == "SAFE" and i["code"] != "B03"] and out["status"] == "partial"
+
+
+def test_n016_side_call_with_refine_still_needs_the_refine_record():
+    events = [SUMMARY, {"stage": "refine"}]
+    assert _side(events, refine_failed_budget=2)[0]["axes"]["A"]["check_status"] == "complete"
+    assert _side(events)[0]["axes"]["A"]["check_status"] == "incomplete"
+
+
+@pytest.mark.parametrize("mark,only_that_item", [(("NOT_CHECKED", "budget_exceeded"), False), (("UNCERTAIN", None), True)])
+def test_n016_side_call_next_to_an_unjudged_item(mark, only_that_item):
+    """다른 까닭으로 못 본 항목은 그 항목만. 한도 때문이라는데 단계 기록이 선택 호출뿐이면 기록이 어긋난 것 → 전 항목 판정 불가"""
+    job, rep, jr = _fx("ok_copyright_care", "partial")
+    rep["risk_scoring"]["items"]["A01"].update(status=mark[0], status_reason=mark[1], level="UNKNOWN")
+    rep["risk_scoring"]["evaluation_status"] = "partial"
+    rep["meta"]["llm_budget_exceeded"] = [CLAIMS]
+    out = cr.build_internal(dict(job, error="LLM_BUDGET_EXCEEDED: x"), rep, jr)
+    lost = [i["code"] for i in out["items"] if i["check_status"] in ("undetermined", "failed")]
+    assert out["status"] == "partial" and "A01" in lost and (lost == ["A01"]) is only_that_item
+
+
+@pytest.mark.parametrize("key,error", KINDS)
+@pytest.mark.parametrize("requested", [True, False])
+def test_n016_side_call_does_not_save_a_job_with_no_valid_required_grade(key, error, requested):
+    """A·B 가 모두 미판정이면 부수 호출 기록이 있어도 전체 실패다. 저작권 검사만 성공한 작업(requested)도 같다(PM 54·56차)."""
+    job, rep, jr = _fx("ok_copyright_care", "partial", requested)
+    if not requested:
+        rep.pop("copyright", None)
+        jr.update(copyright_requested=False, copyright_ok=None)
+        rep["risk_scoring"]["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_not_requested", level="UNKNOWN")
+    rep["meta"][key] = [SUMMARY, CLAIMS]
+    job["error"] = error
+    assert not cr.nothing_judged(job, rep, jr)   # 판정이 남아 있으면 걸리지 않는다
+    for code, v in rep["risk_scoring"]["items"].items():
+        if code != "B03":
+            v.update(status="NOT_CHECKED", status_reason="evaluation_failed", level="UNKNOWN")
+    rep["risk_scoring"].update(evaluation_status="failed", hits=[])
+    rep["meta"]["natam_evaluation_status"] = "failed"
+    jr.update(job_id=job["id"], status="partial", quality={**(jr.get("quality") or {}), "natam_evaluation_status": "failed"})
+    assert cr.nothing_judged(job, rep, jr)
+    with pytest.raises(cr.NoJudgment):
+        cr.build_internal(job, rep, jr)
