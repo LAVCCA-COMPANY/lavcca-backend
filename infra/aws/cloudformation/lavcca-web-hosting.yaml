@@ -114,14 +114,14 @@ Resources:
           StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: false, Override: true }
           ContentTypeOptions: { Override: true }
           FrameOptions: { FrameOption: DENY, Override: true }
-          ReferrerPolicy: { ReferrerPolicy: strict-origin-when-cross-origin, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: no-referrer, Override: true }   # same as the page meta
           ContentSecurityPolicy:
             Override: true
             # The page also carries a meta connect-src; both apply, so these three origins must equal the build values.
             # img-src data: = one CSS background; media-src blob: = local video playback and length reading.
-            # script-src/style-src are left out until QA checks a real build (inline style attributes unverified).
+            # style-src needs 'unsafe-inline': the build uses inline style attributes (QA, Chromium and Firefox, real build).
             ContentSecurityPolicy: !Sub >-
-              font-src 'self'; img-src 'self' data:; media-src 'self' blob:;
+              script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self' blob:;
               connect-src 'self' ${ApiOrigin} ${AuthOrigin} ${UploadOrigin};
               frame-ancestors 'none'; base-uri 'self'; object-src 'none'
 
@@ -137,11 +137,11 @@ Resources:
           StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: false, Override: true }
           ContentTypeOptions: { Override: true }
           FrameOptions: { FrameOption: DENY, Override: true }
-          ReferrerPolicy: { ReferrerPolicy: strict-origin-when-cross-origin, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: no-referrer, Override: true }   # same as the page meta
           ContentSecurityPolicy:
             Override: true
             ContentSecurityPolicy: !Sub >-
-              font-src 'self'; img-src 'self' data:; media-src 'self' blob:;
+              script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self' blob:;
               connect-src 'self' ${ApiOrigin} ${AuthOrigin} ${UploadOrigin};
               frame-ancestors 'none'; base-uri 'self'; object-src 'none'
 

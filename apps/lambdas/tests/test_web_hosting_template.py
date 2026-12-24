@@ -48,7 +48,7 @@ def test_route_function_rewrites_pages_but_not_files():
 def test_csp_takes_the_three_build_origins_and_nothing_external():
     for name in ("SecurityHeaders", "NoStoreHeaders"):
         csp = str(_res()[name]["Properties"]["ResponseHeadersPolicyConfig"]["SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"])
-        assert "connect-src 'self' ${ApiOrigin} ${AuthOrigin} ${UploadOrigin};" in csp and "frame-ancestors 'none'" in csp
+        assert "connect-src 'self' ${ApiOrigin} ${AuthOrigin} ${UploadOrigin};" in csp and "frame-ancestors 'none'" in csp and "script-src 'self';" in csp
         assert not re.search(r"https?://", csp) and "*" not in csp   # 주소는 입력값으로만, 와일드카드 없음
 
 
