@@ -481,3 +481,53 @@ def test_canceled_jobs_that_never_ran_do_not_hide_a_running_one(world, monkeypat
     real = w.db.select
     w.db.select = lambda t, p: real(t, p)[:int(p.get("limit", 10 ** 9))]
     assert dispatcher.reconcile()["stopped"] == ["live"]
+
+
+@pytest.mark.parametrize("when", ["예산 확인 전", "띄움 표시 전"])
+def test_cancel_just_before_launch_gives_the_reservation_back(world, monkeypatch, when):
+    """잡은 뒤 RunTask 를 부르기 전에 고객이 취소하면 뜨지 않은 것이 확실하다 → 예약 해제(전액 정산·월 보류 건수에 넣지 않는다)."""
+    world.submit("j1")
+    world.db.jobs["j1"].update(status="uploading", user_id="u1")   # 제출 = 예약까지
+    world.db.budget.call("lavcca_budget_submit", {"p_job_id": "j1", "p_principal": None, "p_user_id": "u1", "p_input_bytes": 1})
+    rpc = world.db.rpc
+
+    def cancel_during(fn, args):
+        hit = fn == "lavcca_budget_prepare_run"
+        if hit and when == "예산 확인 전":
+            world.db.jobs["j1"]["status"] = "canceled"
+        r = rpc(fn, args)
+        if hit and when != "예산 확인 전":
+            world.db.jobs["j1"]["status"] = "canceled"
+        return r
+
+    monkeypatch.setattr(world.db, "rpc", cancel_during)
+    world.poll()
+    assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "canceled"
+    assert len(world.db.budget.rows("j1", "reserve")) == len(world.db.budget.rows("j1", "release")) == 1
+    assert not world.db.budget.rows("j1", "settle")
+
+
+def test_cancel_before_a_rerun_keeps_what_the_first_run_may_have_spent(world, monkeypatch):
+    """앞 시도가 떴는데 예약 묶기와 종료 이벤트가 모두 유실된 뒤 관리자가 재처리한 작업 — 그 예약은 앞 시도의 비용일 수 있다 → 풀지 않는다."""
+    world.submit("j1")
+    world.db.jobs["j1"].update(status="uploading", user_id="u1")
+    world.db.budget.call("lavcca_budget_submit", {"p_job_id": "j1", "p_principal": None, "p_user_id": "u1", "p_input_bytes": 1})
+    world.db.budget.fail.add("lavcca_budget_bind")
+    world.poll()
+    assert world.ecs.started == 1 and not world.db.budget.rows("j1", "bind")
+    world.ecs.stopped_event("arn:task/1", 137)   # 이벤트는 유실: task_stopped 를 부르지 않는다
+    world.clock.advance(1200)
+    dispatcher.reconcile()
+    assert world.db.jobs["j1"]["status"] == "failed"
+    dispatcher.redrive({"job_ids": ["j1"], "approval": "시험", "dry_run": False, "allow_unknown_result": True})
+    rpc = world.db.rpc
+
+    def cancel_first(fn, args):
+        if fn == "lavcca_budget_prepare_run":
+            world.db.jobs["j1"]["status"] = "canceled"
+        return rpc(fn, args)
+
+    monkeypatch.setattr(world.db, "rpc", cancel_first)
+    world.poll()
+    assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "canceled"
+    assert not world.db.budget.rows("j1", "release")
