@@ -1342,6 +1342,20 @@ def test_undecided_notes_follow_the_engine_record_and_change_nothing_else(change
     assert drop(out) == drop(same)
 
 
+@pytest.mark.parametrize("scoring,want", [   # 엔진 신호 줄(speech_signal·visual_signal)과 같은 조건
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": "근거 부족"}}}, ["speech"]),
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": cr.UNREAD_REASON}}}, ["speech"]),
+    ({"items": {"A07": {"status": "UNCERTAIN", "status_reason": cr.UNREAD_REASON}}, "visual": {"uncertain": [{"item": None}]}}, ["screen"]),
+    ({"items": {"A07": {"status": "NOT_CHECKED"}}}, []),
+    ({"rejected_hits": [{"raw": {"label": "A07L01"}, "reason": "bad_segment"}]}, ["speech"]),
+    ({"rejected_hits": [{"raw": {"label": "A07L01", "frame": 3}, "reason": "bad_frame"}]}, ["screen"]),
+    ({"rejected_hits": [{"raw": {"label": "A07L01"}, "reason": "no_aux_signal"}]}, []),
+    ({"rejected_hits": [{"raw": None, "reason": "bad_location"}, "x"]}, ["speech"]),
+    ({"visual": {"held": 2}}, ["screen"]), ({}, [])])
+def test_undecided_notes_use_the_same_conditions_as_the_engine_report(scoring, want):
+    assert [n["kind"] for n in cr._undecided_notes(scoring, "ok")] == want
+
+
 def test_missing_transcript_is_an_undecided_speech_and_old_results_stay_as_they_were():
     assert [n["kind"] for n in _partial("transcript_gaps", None)["undecided_notes"]] == ["speech"]
     rep, jr = _engine()

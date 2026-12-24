@@ -158,6 +158,7 @@ OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "undecided_notes"}
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
 # 일부 미판정 안내(PM 77차 5절). 문장은 PM 76차 확정, 엔진 PDF·MD 의 UNREAD_SIGNAL_KO 와 글자까지 같다
+UNREAD_REASON = "판정 결과 일부를 읽지 못함"   # 엔진 risk_labels.UNREAD_KO
 UNDECIDED_MSG = {"speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
                  "screen": "일부 화면을 판정하지 못했습니다. 판정하지 못한 화면이 안전하다는 뜻은 아닙니다."}
 
@@ -907,11 +908,19 @@ def _low_notes(scoring, frames) -> list:
 
 def _undecided_notes(scoring, visual_status) -> list:
     """일부 미판정 안내 → [{kind, message}]. 등급·검사 상태는 바꾸지 않는다. 해당이 없으면 빈 목록(칸을 내지 않는다).
-    speech = 판정 못 한 축, 보류한 말·제목·설명, 전사 못 한 구간. screen = 보류한 화면, 화면 모델이 판정 불가로 적은 항목.
+    조건은 엔진 PDF·MD 의 신호 줄(risk_labels.speech_signal·visual_signal)과 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다.
     화면을 통째로 못 본 경우는 '일부'가 아니다 — 항목의 visual_incomplete 와 screen_coverage 가 알린다."""
+    vis, items = scoring.get("visual") or {}, scoring.get("items") or {}
     held = [h.get("location") == "frame" for h in scoring.get("hits") or [] if isinstance(h, dict) and h.get("status") == "hold"]
-    kinds = {"speech": bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or False in held),
-             "screen": visual_status == "ok" and bool(True in held or scoring["visual"].get("uncertain"))}
+    # 형식이 깨져 버린 답도 판정하지 못한 것이다(보조 신호가 없어 일부러 뺀 히트는 bad_ 가 아니다)
+    held += ["frame" in (r.get("raw") or ()) for r in scoring.get("rejected_hits") or []
+             if isinstance(r, dict) and str(r.get("reason")).startswith("bad_")]
+    # 어느 항목인지 모르는 화면 답 때문에만 보류된 항목은 screen 쪽이 알린다
+    screen_unread = any(isinstance(u, dict) and u.get("item") is None for u in vis.get("uncertain") or [])
+    unsure = any(isinstance(v, dict) and v.get("status") == "UNCERTAIN" and not (screen_unread and v.get("status_reason") == UNREAD_REASON)
+                 for v in items.values())
+    kinds = {"speech": bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
+             "screen": visual_status == "ok" and bool(True in held or vis.get("uncertain") or vis.get("held"))}
     return [{"kind": k, "message": UNDECIDED_MSG[k]} for k in UNDECIDED_MSG if kinds[k]]
 
 
