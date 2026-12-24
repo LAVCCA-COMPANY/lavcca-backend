@@ -617,3 +617,36 @@ def test_reconcile_trusts_the_ledger_when_the_launch_mark_is_gone(world):
     world.clock.advance(1200)
     out = dispatcher.reconcile()
     assert out["failed"] == ["j1"] and out["requeued"] == [] and world.ecs.started == 1
+
+
+@pytest.mark.parametrize("answer,ends", [("STOPPED", True), ("RUNNING", False), ("MISSING", False), ("OTHER_JOB", False), ("DENIED", False)])
+def test_lost_stop_event_is_replayed_only_when_ecs_says_stopped(world, monkeypatch, answer, ends):
+    """PM 82차 6절 연구: 종료 이벤트를 잃어도 AWS 가 STOPPED 라고 답하면 유예(4260초) 전에 이벤트와 같은 길로 끝낸다.
+    ListTasks 가 빈 답을 줘도 멈췄다는 답이 아니면 살아 있는 작업을 실패로 바꾸지 않는다."""
+    monkeypatch.setenv("CLAIM_GRACE_SEC", "4260")
+    task, real = "a" * 32, world.ecs.run_task
+    monkeypatch.setattr(world.ecs, "run_task", lambda **kw: real(**kw) and {"tasks": [{"taskArn": f"arn:aws:ecs:x:1:task/c/{task}"}]})
+    world.submit("j1")
+    world.poll()
+    assert world.db.jobs["j1"]["error"] == f"{dispatcher.LAUNCH_MARK} {task}"
+    t0 = world.clock.t
+    detail = {**world.ecs.stopped_event("arn:task/1", 137)["detail"], "taskArn": f"arn:aws:ecs:x:1:task/c/{task}", "startedBy": "job-j1",
+              "startedAt": t0, "stoppedAt": t0 + timedelta(seconds=300)}   # boto3 는 datetime 으로 준다. ListTasks 에는 이제 안 보인다
+
+    def describe_tasks(cluster, tasks):
+        assert tasks == [task]
+        if answer == "DENIED":
+            raise RuntimeError("AccessDenied")
+        return {"tasks": [] if answer == "MISSING" else [{**detail, **({"lastStatus": "RUNNING"} if answer == "RUNNING" else {}),
+                                                            **({"startedBy": "job-j2"} if answer == "OTHER_JOB" else {})}]}
+    world.ecs.describe_tasks = describe_tasks
+    seen = []
+    monkeypatch.setattr(dispatcher, "_settle", lambda j, a, d, code: seen.append((j, dispatcher.fargate_seconds(d), code)))
+    world.clock.advance(599)
+    dispatcher.reconcile()
+    assert world.db.jobs["j1"]["status"] == "running" and seen == []
+    world.clock.advance(10)
+    dispatcher.reconcile()
+    assert (world.db.jobs["j1"]["status"], seen) == (("failed", [("j1", 300, 137)]) if ends else ("running", []))
+    dispatcher.reconcile()
+    assert len(seen) == ends and world.ecs.started == 1

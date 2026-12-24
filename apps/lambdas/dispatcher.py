@@ -474,6 +474,10 @@ def dispatch(event, context=None):
                 _bind(job_id, attempt_id)   # 떴을 수 있다 — 해제 금지, 정산 또는 sweep 전액
                 raise
             _bind(job_id, attempt_id)
+            try:   # reconcile 이 이 태스크가 멈췄는지 직접 묻는 데 쓴다(_replay_lost_stops). 못 남겨도 실행은 그대로다
+                _jobs(job_id, "eq.running", {"error": f"{LAUNCH_MARK} {arn.rsplit('/', 1)[-1]}"}, attempt_id)
+            except Exception as e:
+                print(f"태스크 번호 기록 실패(계속): {job_id} {type(e).__name__}")
             print(f"시작: {job_id} → {arn}")
         except LaunchUnknown as e:
             print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
@@ -596,10 +600,29 @@ def live_tasks(job_id: str) -> list:
     return _client("ecs").list_tasks(cluster=_env("CLUSTER"), startedBy=f"job-{job_id}").get("taskArns", [])
 
 
+def _replay_lost_stops():
+    """종료 이벤트를 잃은 작업(PM 82차 6절 연구): AWS 가 그 태스크를 STOPPED 라고 직접 답할 때만 이벤트와 같은 길(task_stopped)로 끝낸다.
+    '안 보임'(MISSING·빈 답·조회 실패)은 멈췄다는 증거가 아니다 — 아래 CLAIM_GRACE_SEC 규칙이 그대로 맡는다."""
+    for job in supabase().select("jobs", {"status": "eq.running", "lane": f"eq.{lane()}", "started_at": f"lt.{_ago(600)}",
+                                          "select": "id,error", "order": "started_at.asc", "limit": "50"}):
+        m = re.fullmatch(re.escape(LAUNCH_MARK) + " ([0-9a-f]{32})", job.get("error") or "")
+        if not m:
+            continue
+        task = m[1]
+        try:
+            got = _client("ecs").describe_tasks(cluster=_env("CLUSTER"), tasks=[task]).get("tasks") or []
+            if got and got[0].get("lastStatus") == "STOPPED" and got[0].get("startedBy") == f"job-{job['id']}":
+                print(f"종료 이벤트 유실 복구: {job['id']}")
+                task_stopped({"detail": json.loads(json.dumps(got[0], default=lambda t: t.isoformat()))})   # boto3 는 시각을 datetime 으로 준다
+        except Exception as e:
+            print(f"태스크 조회 실패(기존 유예 규칙으로): {job['id']} {type(e).__name__}")
+
+
 def reconcile(event=None, context=None):
     """고착 작업 정리. 모든 갱신은 조건부(상태 + started_at)라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다."""
     grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "4200"))
     out = {"requeued": [], "failed": [], "stopped": []}
+    _replay_lost_stops()
     rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}", "lane": f"eq.{lane()}",
                                       "select": "id,input_key,include_copyright,risk_genre,error,started_at,attempt_id",
                                       "order": "started_at.asc", "limit": "50"})
