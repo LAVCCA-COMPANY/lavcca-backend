@@ -217,6 +217,9 @@ def test_result_missing_internal_report_is_500():
     api._clients = {"supa": FakeSupa(jobs={"j1": {"id": "j1", "user_id": "u-1", "status": "ok", "include_copyright": True,
                                                   "report_prefix": None}}),
                     "s3": FakeS3({"ai-output/j1/_internal/report.json": json.dumps(c["report"]).encode()})}
+    class Gone(Exception): response = {"Error": {"Code": "NoSuchKey"}}   # 실제 S3 의 없는 객체
+    def gone(**k): raise Gone()
+    api._clients["s3"].get_object = gone
     assert api.handler(_ev("GET", "/jobs/j1/result"))["statusCode"] == 500
 
 
@@ -395,3 +398,38 @@ def test_customer_cancel_route_exists_only_behind_an_off_by_default_switch():
     assert _re.search(r'CustomerCancelEnabled:\n    Type: String\n    Default: "false"\n    AllowedValues: \["true", "false"\]', tpl)
     assert 'CustomerCancelOn: !Equals [!Ref CustomerCancelEnabled, "true"]' in tpl
     assert len(_re.findall(r"CustomerCancelOn", tpl)) == 2   # 조건 정의 1 + 경로 1 — 다른 자원은 이 스위치에 걸리지 않는다
+
+
+@pytest.mark.parametrize("response", [None, {"Error": {"Code": "SlowDown"}}])
+def test_result_passing_s3_error_is_503_like_status(response):
+    """/result 도 잠깐 못 읽으면 503(상태 조회와 같음). 500 이면 웹이 다시 조회하지 않는다."""
+    _call("ok")
+    s3, real = api._clients["s3"], api._clients["s3"].get_object
+    class Slow(Exception): ...
+    Slow.response = response
+    def down(**k): raise Slow()
+    s3.get_object = down
+    r = api.handler(_ev("GET", "/jobs/j1/result"))
+    assert (r["statusCode"], json.loads(r["body"])["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+    class Gone(Exception): response = {"Error": {"Code": "NoSuchKey"}}
+    def gone(**k): raise Gone()
+    s3.get_object = gone   # 원본이 없는 것은 그대로 500
+    assert api.handler(_ev("GET", "/jobs/j1/result"))["statusCode"] == 500
+    s3.get_object = real
+    assert api.handler(_ev("GET", "/jobs/j1/result"))["statusCode"] == 200
+
+
+def test_every_api_switch_is_in_the_template_or_listed():
+    """api.py 가 읽는 환경값이 템플릿에 없으면 손으로 넣은 값이 다음 스택 갱신 때 조용히 사라진다."""
+    import pathlib, re
+    root = pathlib.Path(api.__file__).resolve().parents[2]
+    names = set(re.findall(r'(?:_env|getenv)\(\s*"([A-Z0-9_]+)"', pathlib.Path(api.__file__).read_text(encoding="utf-8")))
+    names |= set(re.findall(r'_env="([A-Z0-9_]+)"', pathlib.Path(api.__file__).read_text(encoding="utf-8")))
+    template = (root / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    # 아래 넷은 지금 모두 꺼짐·기본값이고 템플릿에 없다. 켜는 승인이 나면 같은 변경에서 템플릿 입력값을 추가하고 여기서 뺀다
+    # (콘솔에서 손으로만 넣으면 다음 스택 갱신 때 사라진다).
+    by_hand = {"PUBLIC_GENRE_ENABLED", "CUSTOMER_MAX_VIDEO_SEC", "CREATE_IDEMPOTENCY_ENABLED", "DAILY_FAULT_EXEMPT_MAX"}
+    by_runtime = {n for n in names if n.startswith("AWS_")}
+    missing = {n for n in names - by_hand - by_runtime if not re.search(rf"^\s+{n}:", template, re.M)}
+    assert not missing, missing
+    assert by_hand <= names and not {n for n in by_hand if re.search(rf"^\s+{n}:", template, re.M)}

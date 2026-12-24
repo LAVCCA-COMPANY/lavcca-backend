@@ -679,7 +679,15 @@ def job_result(user, job_id):
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):
         return _err(409, "RESULT_NOT_READY", NOT_READY_MSG)
-    report, jr = _load_internal(job)
+    _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 500(상태 조회와 같음)
+    try:
+        report, jr = _load_internal(job)
+    except Exception as e:
+        if _original_lost(e):
+            raise
+        # 상태 조회와 같게: 잠깐 못 읽은 것은 503(다시 조회), 원본이 없는 것만 500
+        print(f"결과 조회: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job_id} {type(e).__name__}")
+        return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
     try:
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:
