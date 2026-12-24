@@ -1372,10 +1372,12 @@ FULL, PART = {"scope": "full", "max_gap_sec": 4.2}, {"scope": "partial", "last_c
 MUSIC = {"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}
 
 
-def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, **engine):
+def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unasked=(), **engine):
     rep, jr = _engine(version="risk-labels/v2.4.2", **engine)
     rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
     rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
+    for c, v in rep["risk_scoring"]["items"].items():   # 필수 라벨을 다 물은 기록. unasked = 묻지 않은 것
+        v.setdefault("checked_labels", [x for x in cr.REQUIRED_LABELS if x[:3] == c and x not in unasked])
     if status != "ok":
         rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
     if rep.get("copyright"):
@@ -1444,3 +1446,25 @@ def test_fixed_sentences_of_pm_80():
                                  "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
     assert cr.MUSIC_OFF_MSG == "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
     assert cr.REQUESTED_DONE_MSG == "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+
+
+def test_unasked_required_label_is_told_in_the_summary_and_changes_nothing_else():   # A-3: A03L07 을 묻지 않았는데 검사 완료로 보였다
+    clean, got = _summary(music=OFF), _summary(music=OFF, unasked=("A03L07",))
+    assert clean["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
+    assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == ("partial", False) and "message" not in got["check_summary"]
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(got) == drop(clean) and "A03L07" not in json.dumps(got)
+
+
+def test_required_label_without_a_screen_to_check_is_unsupported_not_unasked():
+    got = _summary(cov={"scope": "no_screen"}, items={"A03": dict(_item(unchecked=("A03L07", "A03L08")), checked_labels=["A03L01", "A03L06"])})
+    assert (got["status"], got["check_summary"]["scope"]) == ("ok", "complete")
+
+
+def test_no_record_of_asked_labels_never_claims_completion():   # 기록이 없는 결과: 등급·상태는 그대로, 완료 문장만 쓰지 않는다
+    old = _summary(items={"A03": dict(_item(), checked_labels=None)}, music=OFF)
+    new = _summary(music=OFF)
+    assert (old["check_summary"]["scope"], old["check_summary"]["all_checked"]) == ("unknown", False) and "message" not in old["check_summary"]
+    assert new["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(old) == drop(new)
