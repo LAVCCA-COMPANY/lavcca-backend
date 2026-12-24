@@ -61,6 +61,10 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 - **"모두 검사를 마쳤습니다"는 `all_checked: true` 일 때만 쓴다.** 음악 검사가 꺼진 결과, 저작권을 요청하지 않은 결과, 범위를 모르는 옛 결과는 모두 `false` 다.
 - `risk_found` 는 A·B 항목에 주의 이상 등급이 있는지다. `false` 는 `scope` 와 함께 읽는다. 모르는 `scope` 값은 `unknown` 으로 본다.
+- `message`(선택, PM 80차): 요청된 검사는 마쳤지만 제공하지 않거나 요청하지 않은 검사가 있을 때만 있다. 받은 글자 그대로 쓴다. 없으면 완료 문장을 만들지 않는다.
+- `not_covered` 의 `music` 줄에는 음악 안내 문장 `message` 가 붙는다. 저작권 등급이 `SAFE` 이고 이 줄이 있으면 등급을 "화면 SAFE · 음악 미검사"로 적는다.
+
+**횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
