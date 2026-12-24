@@ -199,3 +199,47 @@ def test_stuck_upload_records_failure_and_real_cost_before_the_hard_stop(lab, mo
             assert lab.db.job["error"].startswith("S3 업로드 실패: UploadStalled")
     finally:
         stop.set()
+
+
+def test_upload_that_fails_after_some_files_is_not_published_but_keeps_the_real_cost(lab):
+    """일부만 올라간 뒤 실패: 올라간 파일은 그 시도 폴더에만 남고 공개되지 않는다. 비용은 남는다."""
+    real = lab.s3.upload_file
+
+    def upload_file(path, bucket, key, ExtraArgs=None):
+        if key.endswith("report.pdf"):
+            raise ConnectionError("끊김")
+        real(path, bucket, key, ExtraArgs)
+    lab.s3.upload_file = upload_file
+    assert lab.run(A, b"A") == 1
+    assert lab.db.job["status"] == "failed" and lab.db.job["report_prefix"] is None and lab.db.job["llm_cost_usd"] is not None
+    assert lab.s3.objects and all(k.startswith(f"ai-output/j1/attempts/{A}/") for k in lab.s3.objects)
+
+
+@pytest.mark.parametrize("db_down", [False, True])
+def test_stuck_upload_keeps_the_hard_stop_and_never_claims_success(lab, monkeypatch, db_down):
+    """멈춘 업로드 뒤 비용 기록까지 실패하면 상태를 바꾸지 못한 채 1 로 끝난다 → 종료 이벤트가 failed 로, 정산은 전액(지금 규칙).
+    강제 종료 시각은 그대로이고, 최종 기록은 정해진 횟수만 시도하며, 한 시도의 마지막 상태는 한 번만 쓰인다."""
+    import threading
+    stop, final, real = threading.Event(), [], lab.db.request
+
+    def request(method, url, **kw):
+        if method == "PATCH" and "finished_at" in (kw.get("json") or {}):
+            final.append(kw["json"])
+            if db_down:
+                return Resp(503)
+        return real(method, url, **kw)
+    monkeypatch.setattr(lab.db, "request", request)
+    monkeypatch.setattr(worker.time, "sleep", lambda s: None)
+    lab.s3.upload_file = lambda *a, **k: stop.wait(20)
+    monkeypatch.setattr(worker, "FINAL_WRITE_SEC", 3600 + worker.HARD_GRACE_SEC - 2)
+    try:
+        assert lab.run(A, b"A") == 1
+        assert lab.db.job["status"] == ("running" if db_down else "failed") and lab.db.job["report_prefix"] is None
+        assert len(final) == (worker.FINAL_WRITE_TRIES if db_down else 1) and all(f["llm_cost_usd"] is not None for f in final)
+        assert worker._last_deadline._hard.interval == worker._last_deadline.timeout_sec + worker.HARD_GRACE_SEC
+    finally:
+        stop.set()
+
+
+def test_the_time_kept_for_the_last_write_covers_every_retry():
+    assert worker.FINAL_WRITE_TRIES * 10 + sum(2 ** i for i in range(1, worker.FINAL_WRITE_TRIES)) < worker.FINAL_WRITE_SEC < worker.HARD_GRACE_SEC
