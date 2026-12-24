@@ -476,7 +476,7 @@ CUSTOMER_CANCELABLE = ("uploading", "queued", "running")   # M2(PM 4차): 고객
 
 def cancel_job(job, job_id, owner: dict, cancelable=CANCELABLE):
     """사용자 취소. 이전 상태를 조건으로 한 번만 바꾼다 — 워커 완료·dispatcher 잡기와 겹치면 먼저 쓴 쪽만 남는다.
-    queued·retry_later: 아직 실행 안 함 → 열린 예약 해제. running: 태스크 중지는 reconcile(StopTask 권한)이 다음 주기에,
+    queued: 이번 실행은 안 떴음 → 열린 예약 해제(앞 실행에 묶인 예약은 DB 가 거부). running: 태스크 중지는 reconcile(StopTask 권한)이 다음 주기에,
     정산은 task_stopped 가 실제 실행 시간·LLM 비용으로(발생 비용은 지우지 않는다). 이용권 환불은 하지 않는다(PM 결정 사항)."""
     if not job:
         return _err(404, "JOB_NOT_FOUND", "작업 없음")
@@ -488,7 +488,7 @@ def cancel_job(job, job_id, owner: dict, cancelable=CANCELABLE):
                               "finished_at": datetime.now(timezone.utc).isoformat()})
     if not done:
         return _err(409, "STATE_CHANGED", "그 사이 작업 상태가 바뀌었습니다. 다시 확인하세요.")
-    if was in ("queued", "retry_later"):
+    if was == "queued":   # retry_later 는 이미 한 번 돌았다 — 묶기·정산이 유실됐으면 이 예약이 그 비용이다(정산 이벤트 또는 sweep 이 닫는다)
         _release(job_id, "canceled")
     return _resp(200, {"job_id": job_id, "status": "canceled", "was": was})
 
@@ -679,7 +679,15 @@ def job_result(user, job_id):
         return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
     if st not in ("ok", "partial"):
         return _err(409, "RESULT_NOT_READY", NOT_READY_MSG)
-    report, jr = _load_internal(job)
+    _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 500(상태 조회와 같음)
+    try:
+        report, jr = _load_internal(job)
+    except Exception as e:
+        if _original_lost(e):
+            raise
+        # 상태 조회와 같게: 잠깐 못 읽은 것은 503(다시 조회), 원본이 없는 것만 500
+        print(f"결과 조회: 결과 원본을 읽지 못함(일시 장애일 수 있음) {job_id} {type(e).__name__}")
+        return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
     try:
         out = customer_result.build(job, report, jr)
     except customer_result.LegacyResult:

@@ -1,0 +1,141 @@
+"""infra/aws/tools/deploy_contract_check.py 시험(가짜 aws CLI — AWS 호출 없음)."""
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "infra/aws/tools"))
+
+import deploy_contract_check as dcc   # noqa: E402
+
+ACCOUNT, DIGEST, BODY = "123456789012", "sha256:" + "a" * 64, "Resources: {}  # 한글 주석\n"
+SECRET_ARN = f"arn:aws:secretsmanager:ap-northeast-2:{ACCOUNT}:secret:proxy-SECRETVALUE"
+STORED = re.sub(r"[^\x00-\x7f]", "?", BODY)   # CloudFormation 이 돌려주는 모양
+CONTRACT = {
+    "candidate": "beta", "approval": "PM 00차", "commits": {k: c * 40 for k, c in zip(("api", "worker", "engine", "proxy"), "abcd")},
+    "environment": {"region": "ap-northeast-2", "account_sha256": hashlib.sha256(ACCOUNT.encode()).hexdigest()},
+    "stacks": {"lavcca-worker-dev": {"template_sha256": hashlib.sha256(STORED.encode()).hexdigest(), "may_replace": ["WorkerTaskDefinition"], "unchecked": ["TaskCpu"],
+                                     "parameters": {"LlmSingleSend": "true", "PublicLlmProxy": "true", "ImageDigest": DIGEST, "PublicProxySecretArn": "<set>"}}},
+    "lambda_env": {"lavcca-worker-dev/ProxyFunction": {"LLM_MAX_OUTPUT_TOKENS": "16384", "RETRY_LATER_SINCE": None}},
+    "task_definitions": {"lavcca-worker": {"container": "worker", "image_digest": DIGEST,
+                                           "environment": {"LLM_MAX_CONCURRENCY": "2", "GEMINI_API_KEY": "public-proxy-dummy"}}},
+    "db": {"18": "function:lavcca_public_llm_gate", "20": "column:jobs.idempotency_key", "25": "function:lavcca_ledger_check"},
+}
+PARAMS = {"LlmSingleSend": "true", "PublicLlmProxy": "true", "ImageDigest": DIGEST, "PublicProxySecretArn": SECRET_ARN, "TaskCpu": "4096"}
+
+
+def world(**over):
+    """가짜 AWS 의 상태. over 로 한 곳만 바꿔 거부 사례를 만든다."""
+    w = {"account": ACCOUNT, "new": dict(PARAMS), "now": dict(PARAMS), "body": STORED, "status": "UPDATE_COMPLETE",
+         "changes": [{"Action": "Modify", "LogicalResourceId": "WorkerTaskDefinition", "ResourceType": "AWS::ECS::TaskDefinition", "Replacement": "True"}],
+         "lambda": {"LLM_MAX_OUTPUT_TOKENS": "16384", "OTHER_SECRET": "do-not-print"},
+         "image": f"repo@{DIGEST}", "worker": {"LLM_MAX_CONCURRENCY": "2", "GEMINI_API_KEY": "public-proxy-dummy"}}
+    w.update(over)
+    return w
+
+
+def run_with(w, argv, contract=CONTRACT, tmp=None):
+    calls, lines = [], []
+    kv = lambda d: [{"ParameterKey": k, "ParameterValue": v} for k, v in d.items()]
+
+    def run(cmd, **_):
+        calls.append(cmd[1:3])
+        out = {"get-caller-identity": {"Account": w["account"]},
+               "describe-change-set": {"ExecutionStatus": "AVAILABLE", "Parameters": kv(w["new"]), "Changes": [{"ResourceChange": c} for c in w["changes"]]},
+               "get-template": {"TemplateBody": w["body"]},
+               "describe-stacks": {"Stacks": [{"StackStatus": w["status"], "Parameters": kv(w["now"])}]},
+               "describe-stack-resource": {"StackResourceDetail": {"PhysicalResourceId": "fn"}},
+               "get-function-configuration": {"Environment": {"Variables": w["lambda"]}},
+               "describe-task-definition": {"taskDefinition": {"containerDefinitions": [
+                   {"name": "worker", "image": w["image"], "environment": [{"name": k, "value": v} for k, v in w["worker"].items()]}]}}}[cmd[2]]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+
+    path = tmp / "contract.json"
+    path.write_text(json.dumps(contract), encoding="utf-8")
+    code = dcc.main([str(path), *argv], run=run, out=lines.append)
+    return code, "\n".join(lines), calls
+
+
+CS = ["beta", "changeset", "lavcca-worker-dev", "cs1"]
+
+
+def test_matching_change_set_and_deployment_pass(tmp_path):
+    for argv in (CS, ["beta", "deployed"]):
+        code, text, calls = run_with(world(), argv, tmp=tmp_path)
+        assert code == 0 and "FAIL" not in text and "전부 일치" in text
+        assert all(c[1].startswith(("describe-", "get-", "list-")) for c in calls)   # 조회만 한다
+    (tmp_path / "lavcca-worker-dev.yaml").write_text(BODY, encoding="utf-8")       # 저장소의 원문(한글 포함)도 같은 해시
+    assert run_with(world(), ["beta", "template", str(tmp_path)], tmp=tmp_path)[0] == 0
+
+
+@pytest.mark.parametrize("contract, argv, account", [
+    ({**CONTRACT, "approval": ""}, CS, ACCOUNT),            # 승인 기록 없는 계약(예시 파일 그대로)
+    (CONTRACT, ["e2e", *CS[1:]], ACCOUNT),                  # 다른 후보의 계약
+    (CONTRACT, CS, "999999999999"),                         # 다른 AWS 계정
+    (CONTRACT, ["beta", "changeset", "lavcca-api-prod", "cs1"], ACCOUNT),   # 계약에 없는 스택
+    ({**CONTRACT, "stacks": {}}, ["beta", "deployed"], ACCOUNT),             # 비교할 것이 없는 계약
+    ({k: v for k, v in CONTRACT.items() if k != "task_definitions"}, ["beta", "deployed"], ACCOUNT),
+    ({**CONTRACT, "db": {}}, ["beta", "deployed"], ACCOUNT),
+    ({**CONTRACT, "commits": {**CONTRACT["commits"], "engine": "69c8a55"}}, CS, ACCOUNT),   # 줄인 커밋
+    ({**CONTRACT, "stacks": {"lavcca-worker-dev": {**CONTRACT["stacks"]["lavcca-worker-dev"], "parameters": {"ProxyCodeKey": "lambdas/" + "e" * 40 + ".zip"}}}}, CS, ACCOUNT),   # commits 에 없는 커밋의 코드
+])
+def test_wrong_contract_candidate_account_or_stack_stops_before_checking(tmp_path, contract, argv, account):
+    with pytest.raises(SystemExit) as e:
+        run_with(world(account=account), argv, contract=contract, tmp=tmp_path)
+    assert "중단" in str(e.value) and ACCOUNT not in str(e.value)
+
+
+@pytest.mark.parametrize("over, failed", [
+    ({"new": {**PARAMS, "LlmSingleSend": "false"}}, "LlmSingleSend"),                      # 값 누락(기본값 false 로 들어감)
+    ({"new": {k: v for k, v in PARAMS.items() if k != "PublicLlmProxy"}}, "PublicLlmProxy"),   # Proxy 없이
+    ({"new": {**PARAMS, "ImageDigest": ""}}, "ImageDigest"),                               # digest 없음
+    ({"new": {**PARAMS, "PublicProxySecretArn": ""}}, "PublicProxySecretArn"),
+    ({"new": {**PARAMS, "TaskCpu": "8192"}}, "지금 값 그대로"),
+    ({"new": {**PARAMS, "NewGuard": "false"}}, "계약에 없는 입력값 이름"),   # 템플릿이 새로 추가한 입력값을 계약이 모른다
+    ({"new": PARAMS, "now": {k: v for k, v in PARAMS.items() if k != "TaskCpu"}}, "지금 값 그대로"),
+    ({"body": STORED + "# changed\n"}, "템플릿"),
+    ({"changes": [{"Action": "Remove", "LogicalResourceId": "JobsQueue", "ResourceType": "AWS::SQS::Queue"}]}, "삭제·교체"),
+])
+def test_change_set_that_differs_from_the_contract_fails(tmp_path, over, failed):
+    code, text, _ = run_with(world(**over), CS, tmp=tmp_path)
+    assert code == 1 and [l for l in text.splitlines() if l.startswith("FAIL") and failed in l]
+    assert ACCOUNT not in text and "SECRETVALUE" not in text
+
+
+@pytest.mark.parametrize("over, failed", [
+    ({"worker": {"GEMINI_API_KEY": "public-proxy-dummy"}}, "LLM_MAX_CONCURRENCY"),
+    ({"image": "repo@sha256:" + "b" * 64}, "이미지 digest"),
+    ({"lambda": {"LLM_MAX_OUTPUT_TOKENS": "65536"}}, "LLM_MAX_OUTPUT_TOKENS"),
+    ({"lambda": {"LLM_MAX_OUTPUT_TOKENS": "16384", "RETRY_LATER_SINCE": "2026-12-01"}}, "RETRY_LATER_SINCE"),   # 없어야 하는 값
+    ({"now": {**PARAMS, "LlmSingleSend": "false"}}, "LlmSingleSend"),
+    ({"status": "UPDATE_ROLLBACK_COMPLETE"}, "상태"),
+    ({"now": {**PARAMS, "NewGuard": "false"}}, "계약에 없는 입력값 이름"),
+])
+def test_deployment_that_differs_from_the_contract_fails_without_printing_other_values(tmp_path, over, failed):
+    code, text, _ = run_with(world(**over), ["beta", "deployed"], tmp=tmp_path)
+    assert code == 1 and [l for l in text.splitlines() if l.startswith("FAIL") and failed in l]
+    assert "do-not-print" not in text and ACCOUNT not in text
+
+
+def test_refuses_any_command_that_is_not_a_read(tmp_path):
+    with pytest.raises(SystemExit, match="읽기 전용"):
+        dcc.Check(CONTRACT, run=lambda *a, **k: pytest.fail("called")).aws("cloudformation", "execute-change-set")
+
+
+def test_db_sql_lists_one_probe_per_migration_and_rejects_bad_names(tmp_path):
+    code, text, _ = run_with(world(), ["beta", "db-sql"], tmp=tmp_path)
+    assert code == 0 and text.count("as present") == 3 and "'0025' as migration" in text and "idempotency_key" in text
+    assert not re.search(r"\b(insert|update|delete|alter|drop|create)\b", text, re.I)
+    with pytest.raises(SystemExit, match="형식 오류"):
+        run_with(world(), ["beta", "db-sql"], contract={**CONTRACT, "db": {"18": "function:x'; drop table jobs; --"}}, tmp=tmp_path)
+
+
+def test_example_contract_is_valid_json_and_is_refused_as_it_is():
+    example = ROOT / "infra/aws/tools/deploy_contract.example.json"
+    with pytest.raises(SystemExit, match="승인 기록"):
+        dcc.main([str(example), "example", "deployed"], run=lambda *a, **k: pytest.fail("called"))

@@ -144,7 +144,8 @@ class SimSupa:
 
     def count(self, table, params):
         if table == "cost_ledger":   # 태스크를 띄운 횟수(bind 행)
-            return len(self.budget.rows(params["job_id"][3:], "bind"))
+            return len([b for b in self.budget.rows(params["job_id"][3:], "bind")
+                        if params.get("attempt_id") in (None, f"eq.{b['attempt_id']}")])
         return len(self._rows(params))
 
     def update(self, table, filters, fields):
@@ -481,3 +482,138 @@ def test_canceled_jobs_that_never_ran_do_not_hide_a_running_one(world, monkeypat
     real = w.db.select
     w.db.select = lambda t, p: real(t, p)[:int(p.get("limit", 10 ** 9))]
     assert dispatcher.reconcile()["stopped"] == ["live"]
+
+
+@pytest.mark.parametrize("when", ["예산 확인 전", "띄움 표시 전"])
+def test_cancel_just_before_launch_gives_the_reservation_back(world, monkeypatch, when):
+    """잡은 뒤 RunTask 를 부르기 전에 고객이 취소하면 뜨지 않은 것이 확실하다 → 예약 해제(전액 정산·월 보류 건수에 넣지 않는다)."""
+    world.submit("j1")
+    world.db.jobs["j1"].update(status="uploading", user_id="u1")   # 제출 = 예약까지
+    world.db.budget.call("lavcca_budget_submit", {"p_job_id": "j1", "p_principal": None, "p_user_id": "u1", "p_input_bytes": 1})
+    rpc = world.db.rpc
+
+    def cancel_during(fn, args):
+        hit = fn == "lavcca_budget_prepare_run"
+        if hit and when == "예산 확인 전":
+            world.db.jobs["j1"]["status"] = "canceled"
+        r = rpc(fn, args)
+        if hit and when != "예산 확인 전":
+            world.db.jobs["j1"]["status"] = "canceled"
+        return r
+
+    monkeypatch.setattr(world.db, "rpc", cancel_during)
+    world.poll()
+    assert world.ecs.started == 0 and world.db.jobs["j1"]["status"] == "canceled"
+    assert len(world.db.budget.rows("j1", "reserve")) == len(world.db.budget.rows("j1", "release")) == 1
+    assert not world.db.budget.rows("j1", "settle")
+
+
+def _first_run_lost(world, status="failed"):
+    """D79-REL-02 의 시작 상태: 태스크는 떴는데 예약 묶기와 종료 이벤트가 모두 유실됐다 → 예약이 묶이지 않은 채 열려 있고 실제 비용이 걸려 있다."""
+    world.submit("j1")
+    world.db.jobs["j1"].update(status="uploading", owner_principal="p1")
+    assert world.db.budget.call("lavcca_budget_submit", {"p_job_id": "j1", "p_principal": "p1", "p_user_id": None, "p_input_bytes": 1})["ok"]
+    world.db.budget.fail.add("lavcca_budget_bind")
+    world.poll()
+    world.db.budget.fail.clear()
+    world.ecs.stopped_event("arn:task/1", 137)   # 이벤트는 유실: task_stopped 를 부르지 않는다
+    if status == "failed":
+        world.clock.advance(1200)
+        dispatcher.reconcile()
+    else:
+        world.db.jobs["j1"].update(status=status, error="Gemini 일시 장애로 판정 누락: a", finished_at=world.clock.t.isoformat())
+        world.clock.advance(1200)
+    assert world.db.jobs["j1"]["status"] == status and world.ecs.started == 1
+    assert not [k for k in ("bind", "settle", "release") if world.db.budget.rows("j1", k)]
+
+
+REDRIVE = {"job_ids": ["j1"], "approval": "시험", "dry_run": False, "allow_unknown_result": True}
+
+
+def _requeue(world, monkeypatch, how):
+    if how == "관리자 재처리":
+        assert dispatcher.redrive(REDRIVE)["jobs"][0]["verdict"] == "requeued"
+    else:
+        monkeypatch.setenv("RETRY_LATER_SINCE", "2026-01-01T00:00:00Z")
+        assert dispatcher.reconcile()["retried"] == ["j1"]
+
+
+@pytest.mark.parametrize("how", ["관리자 재처리", "자동 재투입"])
+@pytest.mark.parametrize("end", ["대기 중 취소", "잡은 직후 취소", "배차 거부", "대기 한도", "대기 시간 초과", "시작 실패"])
+def test_rerun_that_never_launches_keeps_the_first_runs_reservation(world, monkeypatch, how, end):
+    """다시 돌리려던 실행이 뜨지 않고 끝나도, 앞 실행의 비용이 걸린 예약은 비용 없이 풀리지 않는다."""
+    _first_run_lost(world, "failed" if how == "관리자 재처리" else "retry_later")
+    if end == "시작 실패":
+        monkeypatch.setenv("RETRY_LATER_MAX", "2"), monkeypatch.setenv("REDRIVE_MAX_RUNS", "3")
+    _requeue(world, monkeypatch, how)
+    job, budget, rpc = world.db.jobs["j1"], world.db.budget, world.db.rpc
+    if end == "대기 중 취소":
+        import api
+        monkeypatch.setattr(api, "supabase", lambda: world.db)
+        assert api.cancel_job(dict(job), "j1", {})["statusCode"] == 200
+    elif end == "잡은 직후 취소":
+        monkeypatch.setattr(world.db, "rpc", lambda fn, a: (job.update(status="canceled") if fn.endswith("prepare_run") else None, rpc(fn, a))[1])
+        world.poll()
+    elif end == "배차 거부":
+        budget.halt = True
+        world.poll()
+    elif end == "대기 한도":
+        monkeypatch.setattr(dispatcher, "max_defers", lambda: 0)
+        monkeypatch.setattr(dispatcher, "running_count", lambda: 99)
+        world.poll()
+    elif end == "대기 시간 초과":
+        world.sqs.msgs.clear()
+        world.clock.advance(21601)
+        dispatcher.reconcile()
+    else:   # 새 실행은 새 예약을 받으므로 앞 예약은 그 전에 전액 정산으로 닫힌다. 뜨지 않은 새 예약만 풀린다
+        monkeypatch.setattr(dispatcher, "run_worker", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("거부")))
+        _drain(world, rounds=12)
+    assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] in ("canceled", "failed", "retry_later")
+    settled = {x["seq"] for x in budget.rows("j1", "settle")}
+    assert not [x for x in budget.rows("j1", "release") if x["seq"] == 1 and 1 not in settled]
+    assert [b["seq"] for b in budget.rows("j1", "bind")] == [1]
+    if end == "시작 실패":
+        assert settled == {1} and {x["seq"] for x in budget.rows("j1", "release")} == {1, 2}   # 미실행분은 전액 정산하지 않는다
+
+
+@pytest.mark.parametrize("how", ["관리자 재처리", "자동 재투입"])
+def test_rerun_waits_when_the_first_run_cannot_be_bound(world, monkeypatch, how):
+    _first_run_lost(world, "failed" if how == "관리자 재처리" else "retry_later")
+    world.db.budget.fail.add("lavcca_budget_bind")
+    monkeypatch.setenv("RETRY_LATER_SINCE", "2026-01-01T00:00:00Z")
+    if how == "관리자 재처리":
+        assert dispatcher.redrive(REDRIVE)["jobs"][0]["verdict"].startswith("skip: 앞 실행의 예약을 묶지 못함")
+    else:
+        assert dispatcher.reconcile()["retried"] == []
+    assert world.db.jobs["j1"]["status"] in ("failed", "retry_later") and world.sqs.msgs == []
+
+
+def test_late_stop_event_after_redrive_settles_the_first_run_only(world):
+    """앞 실행의 종료 이벤트가 재처리 뒤에 와도 앞 예약을 실제 비용으로 정산하고, 새 실행은 자기 예약을 쓴다."""
+    _first_run_lost(world)
+    assert dispatcher.redrive(REDRIVE)["jobs"][0]["runs"] == 1   # 유실됐던 실행도 횟수에 든다
+    assert dispatcher.task_stopped(world.ecs.stopped_event("arn:task/1", 137))["settle"]["code"] == "SETTLED"
+    world.poll()
+    b = world.db.budget
+    assert world.ecs.started == 2 and [x["seq"] for x in b.rows("j1", "reserve")] == [1, 2]
+    assert [x["seq"] for x in b.rows("j1", "settle")] == [1] and [x["seq"] for x in b.rows("j1", "bind")] == [1, 2]
+
+
+def test_canceling_a_finished_retry_later_job_keeps_its_reservation(world, monkeypatch):
+    """retry_later 는 이미 한 번 돈 작업이다. 묶기·종료 이벤트가 유실된 채 취소해도 예약을 비용 없이 풀지 않는다."""
+    import api
+    _first_run_lost(world, "retry_later")
+    monkeypatch.setattr(api, "supabase", lambda: world.db)
+    assert api.cancel_job(dict(world.db.jobs["j1"]), "j1", {})["statusCode"] == 200
+    assert not world.db.budget.rows("j1", "release")
+
+
+def test_reconcile_trusts_the_ledger_when_the_launch_mark_is_gone(world):
+    """띄움 문구가 없거나 바뀌어도 원장에 이 시도의 묶음이 있으면 뜬 것이다 → 자동으로 다시 돌리지 않는다."""
+    world.submit("j1")
+    world.poll()
+    world.db.jobs["j1"]["error"] = None
+    world.ecs.stopped_event("arn:task/1", 137)
+    world.clock.advance(1200)
+    out = dispatcher.reconcile()
+    assert out["failed"] == ["j1"] and out["requeued"] == [] and world.ecs.started == 1
