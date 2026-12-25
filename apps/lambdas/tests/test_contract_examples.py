@@ -27,17 +27,21 @@ def _case(name, n, status=None, requested=True, error=None, meta=None, items=Non
     return cr.build(job, c["report"], c["job_result"])
 
 
-def _noted(n, asked=True, hit=None):
+def _noted(n, asked=True, hit=None, missed=(), read=None, screen=False):
     """필수 라벨까지 다 물은 새 엔진의 결과(소리만 있는 파일, 음악 검사 꺼짐). hit = 첫 히트에 덮을 값, asked=False 면 화면 개인정보 라벨을 묻지 않은 기록."""
     c = copy.deepcopy(FIX["ok_copyright_care"])
     s = c["report"]["risk_scoring"]
     s["version"] = "risk-labels/v2.4.2"
-    c["report"]["meta"]["screen_coverage"] = {"scope": "no_screen"}
+    c["report"]["meta"]["screen_coverage"] = {"scope": "full", "max_gap_sec": 5} if screen else {"scope": "no_screen"}
+    c["report"]["rule_scan"] = {"hit": False, "unchecked": list(missed), "screen_read": read}   # missed = 키워드를 못 본 곳(엔진 기록 이름)
     c["report"]["copyright"]["music_enabled"] = False
     for code, v in s["items"].items():
         v["unchecked_labels"] = [x for x in v.get("unchecked_labels") or [] if x not in cr.REQUIRED_LABELS]   # 옛 자료는 화면 라벨을 '볼 매체 없음'으로 적었다
         v["checked_labels"] = [code + "L01"] + [x for x in cr.REQUIRED_LABELS if x[:3] == code and x != code + "L01" and (asked or x != "A03L07")]
-    s["scan_scope"] = {"speech": {"status": "checked", "reason": None}, "frames": {"status": "not_checked", "reason": "no_screen"}}
+    s["scan_scope"] = {"speech": {"status": "checked", "reason": None},
+                       "frames": {"status": "checked", "reason": None} if screen else {"status": "not_checked", "reason": "no_screen"}}
+    if screen:
+        s["visual"] = {"status": "ok"}
     if hit:
         h = next(h for h in s["hits"] if h.get("counted") and h.get("location") is None)
         h.update(hit)
@@ -71,6 +75,10 @@ def examples() -> dict:
         "partial_grades_kept": _case("no_copyright_clean", 9, "partial", requested=False, error="LLM_BUDGET_EXCEEDED: 교정",
                                      meta={"refine_failed_budget": 2, "llm_budget_exceeded": [{"stage": "refine"}]}),
         "partial_scope_unknown": _case("ok_copyright_care", 10, meta={"llm_result_unknown": [{"stage": "genre"}]}),
+        # PM 83차: keyword_check 의 네 상태. unknown 은 기록이 없는 옛 결과(위의 _case 예시 전부)에 있다
+        "ok_keyword_screen_unread": _noted(20, missed=["screen_text"], read={"checked": 0, "unread": 3}, screen=True),
+        "ok_keyword_partial": _noted(21, missed=["speech"]),
+        "ok_keyword_failed": _noted(22, missed=["rules"]),
         "ok_requested_checks_done": _noted(15),                                     # check_summary.message, 음악 줄 message
         "ok_count_unknown": _noted(16, hit={"flags": ["count_missing"], "manual_review": True}),   # check_notes
         "ok_time_unknown": _noted(17, hit={"start_sec": None, "end_sec": None}),      # check_notes + 시각 없는 low_notes

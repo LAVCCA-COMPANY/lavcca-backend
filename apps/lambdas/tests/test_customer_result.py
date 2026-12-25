@@ -1334,7 +1334,7 @@ def _screen(cov, status="ok", stage=None, key="llm_result_unknown", unchecked=("
 def test_screen_coverage_says_only_what_the_engine_recorded(cov, status, want):
     out = _screen(cov, status)
     assert out.get("screen_coverage") == (None if want is None else {"scope": want[0], "message": want[1]})
-    assert set(out) - {"screen_coverage", "check_summary"} == cr.PUBLIC_TOP_KEYS
+    assert set(out) - {"screen_coverage", "check_summary", "keyword_check"} == cr.PUBLIC_TOP_KEYS
     plain = _screen(None, status)
     assert {k: v for k, v in out.items() if k not in ("screen_coverage", "check_summary", "generated_at")} == {k: v for k, v in plain.items() if k not in ("check_summary", "generated_at")}   # 등급·상태는 그대로
 
@@ -1454,6 +1454,7 @@ def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unas
         if v["unchecked_labels"] == ["M03-label"]:   # 못 본 라벨이 없는 결과가 기본. 남기려면 items 로 준다
             v["unchecked_labels"] = []
     rep["risk_scoring"].setdefault("scan_scope", {"speech": {"status": "checked", "reason": None}, "frames": {"status": "checked" if status == "ok" else "failed", "reason": None}})
+    rep.setdefault("rule_scan", {"hit": False, "unchecked": []})   # 키워드를 다 본 기록이 기본
     if status != "ok":
         rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
     if rep.get("copyright"):
@@ -1657,3 +1658,40 @@ def test_the_top_sentence_and_the_items_never_disagree():   # PM 83차 3절
                                 assert got != {"full"}, (change, cov, music, scan, unasked, extra)
                             n += 1
     assert n == 8 * 5 * 4 * 3 * 2 * 3
+
+
+LIMIT, NONE_READ = {"suspected": 12, "checked": 8, "over_limit": 4, "limit_reason": "max_frames"}, {"checked": 0, "unread": 3}
+NO_SCREEN = {"scope": "no_screen"}
+
+
+@pytest.mark.parametrize("missed,read,cov,scope,top", [
+    ([], LIMIT, FULL, None, "complete"),                                  # 장면이 8개를 넘었다는 것만으로 못 봤다고 하지 않는다
+    (["screen_text"], NONE_READ, FULL, "screen_unread", "partial"),
+    (["screen_text", "speech"], NONE_READ, FULL, "partial", "partial"),   # 화면만의 문제가 아니다
+    (["screen_text"], None, FULL, "partial", "partial"),                  # 읽은 장면 수 기록이 없으면 하나도 못 읽었다고 하지 않는다
+    (["screen_text"], {"checked": False}, FULL, "partial", "partial"),
+    (["screen_text_limit"], LIMIT, FULL, "partial", "partial"), (["speech"], LIMIT, FULL, "partial", "partial"),
+    (["screen_text"], NONE_READ, NO_SCREEN, None, "complete"), (["speech", "screen_text"], NONE_READ, NO_SCREEN, "partial", "partial"),   # 화면 없는 파일
+    (["rules"], LIMIT, FULL, "failed", "partial"), (["rules", "screen_text"], NONE_READ, FULL, "failed", "partial"),
+    (None, LIMIT, FULL, "unknown", "unknown"), ("깨짐", LIMIT, FULL, "unknown", "unknown"), ([1], LIMIT, FULL, "unknown", "unknown")])   # 옛 결과·형식 틀림
+def test_keyword_check_tells_the_four_states_apart(missed, read, cov, scope, top, monkeypatch):   # PM 83차
+    real = cr.build
+    record = {"hit": False, "screen_read": read, **({} if missed is None else {"unchecked": missed})}
+    monkeypatch.setattr(cr, "build", lambda job, rep, jr: real(job, {**rep, "rule_scan": record}, jr))
+    got = _summary(cov=cov)
+    undecided = _summary(cov=cov, change=UNSURE)["check_summary"]["scope"] if cov is FULL else None
+    monkeypatch.setattr(cr, "build", real)
+    plain = _summary(cov=cov)
+    said = {"screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.", "failed": "키워드 검사를 완료하지 못했습니다.",
+            "partial": "일부 키워드를 확인하지 못했습니다.", "unknown": "키워드 검사 여부를 확인할 수 없습니다."}
+    assert got.get("keyword_check") == ({"scope": scope, "message": said[scope] + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다."} if scope else None)
+    assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == (top, top == "complete") and "keyword_check" not in plain
+    assert undecided in (None, "partial" if top == "partial" else "undecided")   # 모름이 더 분명한 상태를 덮지 않는다
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "keyword_check")}
+    assert drop(got) == drop(plain) and got["check_summary"]["item_scopes"] == plain["check_summary"]["item_scopes"]   # 등급·히트·항목 범위 그대로
+    assert "max_frames" not in json.dumps(got) and "screen_text" not in json.dumps(got)
+
+
+def test_a_result_without_any_keyword_record_is_unknown():   # 엔진 v2.4.2 처럼 칸이 없던 결과
+    rep, jr = _engine()
+    assert "rule_scan" not in rep and cr.build(_job("j1"), rep, jr)["keyword_check"]["scope"] == "unknown"
