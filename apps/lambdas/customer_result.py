@@ -738,6 +738,9 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     vis_status, vis_items, visual_unscoped = _visual(scoring, version)
+    cov = report["meta"].get("screen_coverage") if isinstance(report.get("meta"), dict) else None
+    if vis_status == "no_frames" and isinstance(cov, dict) and cov.get("scope") == "no_screen":
+        vis_items, visual_unscoped = set(), False   # 원래 화면이 없는 파일이다 — 화면을 못 본 실패가 아니다(PM 84차 2절). 기록이 없으면 실패로 둔다
     hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
 
     items = []
