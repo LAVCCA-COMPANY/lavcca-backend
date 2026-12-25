@@ -141,6 +141,14 @@ def test_example_contract_is_valid_json_and_is_refused_as_it_is():
         dcc.main([str(example), "example", "deployed"], run=lambda *a, **k: pytest.fail("called"))
 
 
+def test_example_contract_expects_hand_set_switches_to_be_absent():
+    # 템플릿에 없는 스위치는 콘솔에서 손으로만 켤 수 있다. null = "배포된 함수에 없어야 한다" → 켜져 있으면 deployed 방식이 FAIL
+    test_api = (ROOT / "apps/lambdas/tests/test_customer_api.py").read_text(encoding="utf-8")
+    by_hand = set(re.findall(r'"([A-Z_]+)"', re.search(r"by_hand = \{(.*?)\}", test_api).group(1)))
+    want = json.loads((ROOT / "infra/aws/tools/deploy_contract.example.json").read_text(encoding="utf-8"))["lambda_env"]["lavcca-api-dev/ApiFunction"]
+    assert len(by_hand) >= 4 and want == dict.fromkeys(by_hand)
+
+
 def _web(tmp_path, manifest, params, frontend="e" * 40):
     c = json.loads(json.dumps(CONTRACT)); c["commits"]["frontend"] = frontend
     files = {"c.json": c, "build.json": manifest, "p.json": [{"ParameterKey": k, "ParameterValue": v} for k, v in params.items()]}
