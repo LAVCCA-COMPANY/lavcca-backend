@@ -168,6 +168,7 @@ MUSIC_OFF_MSG = "음악 저작권 검사는 현재 제공되지 않습니다. �
 REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
 # 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
 REQUIRED_LABELS = ("A02L02", "A02L07", "A03L01", "A03L06", "A03L07", "A03L08", "B01L02", "B01L03", "B01L05", "B02L01", "B02L03", "B02L05", "B04L04")
+REQUIRED_SCREEN_LABELS = {"A03L07", "A03L08"}   # 그중 화면(M03)만 보는 것. 화면이 없는 파일에는 적용되지 않는다
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
 TOP_KEYS = {"schema", "job_id", "status", "generated_at", "engine", "video", "genre", "coverage", "axes",
@@ -946,6 +947,60 @@ def _required_missing(scoring) -> set | None:
     return out
 
 
+ITEM_SCOPE_MSG = {   # PM 82차 확정 문구, full·partial 은 PM 84차. 엔진 PDF·MD, 프론트와 글자까지 같아야 한다
+    "full": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다.",
+    "partial": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다.",
+    "required_missing": "일부 필수 검사 항목을 확인하지 못했습니다. 안전하다는 의미는 아닙니다.",
+    "undecided": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다.",
+    "none": "해당 항목은 검사하지 못했습니다.",
+    "unknown": "검사 범위를 확인할 수 있는 기록이 없습니다.",
+}
+
+
+def _only_unoffered(v, scan, no_screen) -> bool:
+    """남은 라벨이 서비스가 보지 않는 매체(소리·썸네일)나 받지 않은 제목·설명 때문만인가(PM 83차 3절). 엔진이 매체별로 남긴 scan_scope 로
+    말과 화면을 실제로 본 것이 확인될 때만 참이다 — 화면 판정을 껐거나 기록이 없으면 못 본 것이다. 화면이 없는 파일은 볼 화면이 없다.
+    남은 필수 라벨은 화면이 없는 파일의 화면 라벨만 인정한다 — 제목·설명 등을 받지 못해 못 본 필수 라벨은 일부 검사다(PM 84차 2절)."""
+    left = {c for c in v["unchecked_labels"] if c in REQUIRED_LABELS}
+    seen = lambda m: isinstance(scan, dict) and isinstance(scan.get(m), dict) and scan[m].get("status") == "checked"
+    return seen("speech") and (left <= REQUIRED_SCREEN_LABELS if no_screen else seen("frames") and not left)
+
+
+def _media_scope(scan, medium, axis) -> str:
+    """엔진이 매체별로 남긴 scan_scope 로 그 축이 말(speech)·화면(frames)을 다 봤는가 → full·partial·unknown(기록이 없거나 깨짐)."""
+    rec = scan.get(medium) if isinstance(scan, dict) else None
+    if not isinstance(rec, dict) or rec.get("status") not in ("checked", "partial", "failed", "not_checked"):
+        return "unknown"
+    failed = rec.get("failed_axes")   # 일부 축의 판정만 실패했으면 나머지 축은 말을 다 읽었다
+    others = rec["status"] == "partial" and isinstance(failed, list) and failed and set(map(str, failed)) <= set("ABC") and axis not in failed
+    return "full" if rec["status"] == "checked" or others else "partial"
+
+
+def _item_scope(item, v, unasked, scan, screen, music) -> str:
+    """항목을 어디까지 봤는가(PM 81·83차). level 이 SAFE 여도 full 일 때만 '검사했고 위험이 없었다'는 뜻이다. 등급·check_status 는 바꾸지 않는다.
+    full 제공하는 검사를 다 봄(제공하지 않는 매체의 라벨은 남을 수 있다) / partial 보지 못한 것이 있음 / required_missing 꼭 물어야 할 라벨을 묻지 않음 /
+    unknown 어디까지 봤는지 기록 없음 / undecided 봤지만 판정하지 못함 / none 보지 않음(요청 안 함·실패·미지원).
+    screen·music = 결과 전체의 화면·음악 검사 범위(full·partial·unknown, 화면 없는 파일은 no_screen)."""
+    status = item["check_status"]
+    if status in ("undetermined", "pending_review") or status in ("checked", "partially_checked") and v.get("hold_count"):
+        return "undecided"
+    if status not in ("checked", "partially_checked"):
+        return "none"
+    if item["code"] == "B03":   # 라벨이 아니라 저작권 탐지기로 본다
+        return music
+    if any(c[:3] == item["code"] for c in REQUIRED_LABELS):
+        if unasked is None:
+            return "unknown"
+        if item["code"] in unasked:
+            return "required_missing"
+    if not isinstance(v.get("checked_labels"), list) or not v["checked_labels"]:   # 공통 필수 라벨이 없는 항목도 본 기록이 있어야 한다
+        return "unknown"
+    if v.get("unchecked_labels") and not _only_unoffered(v, scan, screen == "no_screen"):
+        return "partial"
+    seen = {_media_scope(scan, "speech", item["axis"])} | (set() if screen == "no_screen" else {screen, _media_scope(scan, "frames", item["axis"])})
+    return next((s for s in ("partial", "unknown") if s in seen), "full")   # 못 본 라벨이 없다고 적혀 있어도 말·화면을 본 기록이 있어야 한다
+
+
 def _check_notes(scoring, frames) -> list:
     """점수에 든 히트의 횟수·시각을 모를 때의 안내 → [{item_code, kind, occurrences}]. 등급·히트는 바꾸지 않는다.
     조건은 엔진 PDF·MD(risk_labels.low_note_rows)와 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다. 저점수 히트도 든다."""
@@ -977,23 +1032,32 @@ def _check_summary(out, report, unexplained=False) -> dict:
     screen, rec = (out.get("screen_coverage") or {}).get("scope"), (report.get("meta") or {}).get("screen_coverage")
     copyright_, raw = out["copyright"], report.get("copyright") or {}
     music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
-    unasked = _required_missing(report["risk_scoring"])
-    if unexplained or unasked or screen in ("partial", "none") or (copyright_.get("music_checked") is False and not music_off) \
+    music_left = copyright_.get("music_checked") is False and not music_off
+    music_unknown = copyright_["status"] == "ok" and not music_off and "music_check" not in raw   # 음악 검사를 마쳤는지 적지 않던 엔진
+    no_screen = isinstance(rec, dict) and rec.get("scope") == "no_screen"
+    unasked, eng = _required_missing(report["risk_scoring"]), report["risk_scoring"]["items"]
+    scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),
+                                     "no_screen" if no_screen else "partial" if screen in ("partial", "none") else screen or "unknown",
+                                     "partial" if music_left else "unknown" if music_unknown else "full") for i in out["items"]}
+    left = set(scopes.values())
+    if unexplained or screen in ("partial", "none") or music_left or left & {"partial", "required_missing"} \
             or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
-    elif todo or out.get("undecided_notes"):
+    elif todo or out.get("undecided_notes") or "undecided" in left:
         scope = "undecided"
-    elif unasked is None or not (screen == "full" or isinstance(rec, dict) and rec.get("scope") == "no_screen") \
-            or (copyright_["status"] == "ok" and not music_off and "music_check" not in raw):   # 음악 검사를 마쳤는지 적지 않던 엔진
+    elif unasked is None or "unknown" in left or music_unknown or not (screen == "full" or no_screen):
         scope = "unknown"
     else:
         scope = "complete"
     gone = [("copyright", "not_requested")] if copyright_["status"] == "not_requested" else [("music", "not_provided")] if music_off else []
     if any(i["check_status"] == "unsupported" for i in out["items"]):
         gone.append(("items", "not_provided"))
+    if any(s == "full" and c != "B03" and eng[c].get("unchecked_labels") for c, s in scopes.items()):   # 항목은 다 봤지만 보지 않는 매체가 있다(PM 83차)
+        gone.append(("media", "not_provided"))
     return {"scope": scope, "all_checked": scope == "complete" and not gone,
             "not_covered": [{"check": c, "reason": r, **({"message": MUSIC_OFF_MSG} if c == "music" else {})} for c, r in gone],
             "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"]),
+            "item_scopes": [{"item_id": ITEM_ID[c], "scope": s, "message": ITEM_SCOPE_MSG[s]} for c, s in scopes.items()],
             **({"message": REQUESTED_DONE_MSG} if scope == "complete" and gone else {})}   # 요청된 검사를 실제로 마친 기록이 있을 때만(PM 80차)
 
 

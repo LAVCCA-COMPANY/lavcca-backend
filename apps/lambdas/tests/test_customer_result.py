@@ -1450,7 +1450,10 @@ def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unas
     rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
     rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
     for c, v in rep["risk_scoring"]["items"].items():   # 필수 라벨을 다 물은 기록. unasked = 묻지 않은 것
-        v.setdefault("checked_labels", [x for x in cr.REQUIRED_LABELS if x[:3] == c and x not in unasked])
+        v.setdefault("checked_labels", [c + "L99"] + [x for x in cr.REQUIRED_LABELS if x[:3] == c and x not in unasked])
+        if v["unchecked_labels"] == ["M03-label"]:   # 못 본 라벨이 없는 결과가 기본. 남기려면 items 로 준다
+            v["unchecked_labels"] = []
+    rep["risk_scoring"].setdefault("scan_scope", {"speech": {"status": "checked", "reason": None}, "frames": {"status": "checked" if status == "ok" else "failed", "reason": None}})
     if status != "ok":
         rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
     if rep.get("copyright"):
@@ -1541,3 +1544,116 @@ def test_no_record_of_asked_labels_never_claims_completion():   # 기록이 없�
     assert new["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
     assert drop(old) == drop(new)
+
+
+def test_item_scopes_tell_safe_from_not_checked_and_changes_nothing_else(monkeypatch):   # PM 81차 5절
+    scope = lambda o, c: next(i["scope"] for i in o["check_summary"]["item_scopes"] if i["item_id"] == cr.ITEM_ID[c])
+    given = dict(unasked=("A03L07",), items={
+        "A01": _item(unchecked=()), "A02": dict(_item(unchecked=()), checked_labels=["A02L02", "A02L07"]), "A04": _item("UNCERTAIN", "x", None),
+        "A08": _item("NOT_CHECKED", "no_checkable_media", None, unchecked=()), "B04": _item("NOT_CHECKED", "evaluation_failed", None, unchecked=())})
+    got = _summary(**given)
+    assert {c: scope(got, c) for c in ("A01", "A02", "A03", "A04", "A05", "A08", "B04")} == {
+        "A01": "full", "A02": "full", "A03": "required_missing", "A04": "undecided", "A05": "full", "A08": "none", "B04": "none"}
+    a03 = next(i for i in got["items"] if i["item_id"] == cr.ITEM_ID["A03"])
+    assert (a03["level"], a03["check_status"]) == ("SAFE", "checked")   # 원본 등급은 그대로, 뜻은 item_scopes 가 가른다
+    assert scope(_summary(items={"A03": dict(_item(), checked_labels=None)}), "A03") == "unknown"
+    assert scope(_summary(**NO_CR), "B03") == "none"
+    monkeypatch.setattr(cr, "_item_scope", lambda *a: "full")
+    strip = lambda o: {k: v for k, v in o.items() if k != "generated_at"} | {"check_summary": {k: v for k, v in o["check_summary"].items() if k != "item_scopes"}}
+    assert strip(got) == strip(_summary(**given))
+
+
+def test_item_scope_sentences_are_the_pm_ones_and_never_call_an_unchecked_item_safe():   # PM 82차
+    got = _summary(unasked=("A03L07",))["check_summary"]["item_scopes"]
+    assert len(got) == 15 and all(set(n) == {"item_id", "scope", "message"} and n["message"] == cr.ITEM_SCOPE_MSG[n["scope"]] for n in got)
+    assert cr.ITEM_SCOPE_MSG == {
+        "full": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다.",
+        "partial": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다.",
+        "required_missing": "일부 필수 검사 항목을 확인하지 못했습니다. 안전하다는 의미는 아닙니다.",
+        "undecided": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다.", "none": "해당 항목은 검사하지 못했습니다.",
+        "unknown": "검사 범위를 확인할 수 있는 기록이 없습니다."}
+
+
+SEEN = {"status": "checked", "reason": None}
+OFFERED = {"speech": SEEN, "frames": SEEN, "thumbnail": {"status": "not_checked", "reason": "engine_does_not_read"}}
+
+
+def _left(scan=OFFERED, code="A05", labels=("A05L07",), checked=("A05L01",), **given):   # 소리 라벨 하나를 못 본 항목
+    return _summary(items={code: dict(_item(unchecked=labels), checked_labels=list(checked))}, scoring={"scan_scope": scan} if scan else None, **given)
+
+
+@pytest.mark.parametrize("given,scope", [
+    ({}, "full"), ({"cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "full"),       # 제공하지 않는 매체만 남음 / 화면 없는 파일
+    ({"scan": {**OFFERED, "frames": {"status": "not_checked", "reason": None}}}, "partial"),  # 화면 판정을 껐다
+    ({"scan": {**OFFERED, "speech": {"status": "partial", "reason": "transcript_gaps"}}}, "partial"),
+    ({"scan": {"speech": "깨짐"}}, "partial"), ({"checked": ()}, "unknown"),                  # 기록이 없거나 깨짐, 본 라벨이 없음
+    ({"code": "A03", "labels": ("A03L07",), "checked": ("A03L01", "A03L06", "A03L08")}, "partial"),   # 필수 라벨이 남았다
+    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
+    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
+    ({"cov": PART}, "partial"), ({"cov": None}, "unknown"),                                   # 화면을 일부만 봄 / 어디까지 봤는지 기록 없음
+])
+def test_an_item_is_done_only_when_what_is_left_is_not_offered(given, scope):   # PM 83차 3절
+    out, code = _left(**given), cr.ITEM_ID[given.get("code", "A05")]
+    got, item = next(i for i in out["check_summary"]["item_scopes"] if i["item_id"] == code), next(i for i in out["items"] if i["item_id"] == code)
+    assert got["scope"] == scope and (item["level"], item["check_status"], item["check_reason"]) == ("SAFE", "partially_checked", "media_not_supported")
+    told = {"check": "media", "reason": "not_provided"} in out["check_summary"]["not_covered"]
+    assert told is (scope == "full")
+    if scope == "full":   # 보지 않는 매체가 있으므로 "모두 검사했다"고 하지 않는다
+        assert out["check_summary"]["all_checked"] is False and out["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
+
+
+GONE = object()
+
+
+@pytest.mark.parametrize("medium", ["speech", "frames"])
+@pytest.mark.parametrize("rec,scope", [
+    (GONE, "unknown"), (None, "unknown"), ("깨짐", "unknown"), ({}, "unknown"), ({"status": "새 값"}, "unknown"),
+    ({"status": "partial", "reason": "transcript_gaps"}, "partial"), ({"status": "partial"}, "partial"), ({"status": "partial", "failed_axes": []}, "partial"),
+    ({"status": "partial", "failed_axes": ["A"]}, "partial"), ({"status": "partial", "failed_axes": ["C"]}, "full"),   # C축만 실패 → A축은 다 읽었다
+    ({"status": "partial", "failed_axes": ["?"]}, "partial"), ({"status": "failed"}, "partial"), ({"status": "not_checked"}, "partial"), (SEEN, "full"),
+])
+def test_an_item_with_nothing_left_still_needs_the_record_of_what_was_seen(medium, rec, scope):   # QA 재현: 못 본 라벨이 없으면 기록을 읽지 않고 full 이었다
+    scan = {k: v for k, v in {**OFFERED, medium: rec}.items() if v is not GONE}
+    out, base = (_left(scan=s, labels=()) for s in (scan, OFFERED))
+    of = lambda o: next(i["scope"] for i in o["check_summary"]["item_scopes"] if i["item_id"] == cr.ITEM_ID["A05"])
+    assert (of(out), of(base)) == (scope, "full")
+    assert base["check_summary"]["scope"] == "complete"
+    if scope != "full":
+        assert out["check_summary"]["scope"] == scope and out["check_summary"]["all_checked"] is False and "message" not in out["check_summary"]
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(out) == drop(base)   # 등급·히트·상태는 그대로
+
+
+def test_no_scan_record_at_all_is_unknown_and_a_file_without_a_screen_needs_only_speech():
+    assert _summary(scoring={"scan_scope": None})["check_summary"]["scope"] == "unknown"
+    only = _left(scan={"speech": SEEN}, labels=(), cov={"scope": "no_screen"})["check_summary"]
+    assert only["scope"] == "complete" and {i["scope"] for i in only["item_scopes"]} <= {"full", "none"}
+
+
+def test_held_answers_are_not_shown_as_a_finished_item():
+    out = _summary(items={"B01": dict(_item(level="CARE", hold=1, unchecked=()))})
+    row = next(i for i in out["check_summary"]["item_scopes"] if i["item_id"] == cr.ITEM_ID["B01"])
+    assert row["scope"] == "undecided" and out["check_summary"]["scope"] == "undecided"
+    assert next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["B01"])["level"] == "CARE"
+
+
+def test_the_top_sentence_and_the_items_never_disagree():   # PM 83차 3절
+    items = [{}, {"A03": dict(_item(unchecked=("A03L07",)))}, {"A05": dict(_item(), checked_labels=None)}, {"B01": _item(level="CARE", hold=1, unchecked=())},
+             {"A04": _item("UNCERTAIN", "x", None)}, {"B04": _item("NOT_CHECKED", "evaluation_failed", None, unchecked=())},
+             {"A08": _item("NOT_CHECKED", "no_checkable_media", None, unchecked=())}, {"A05": _item(unchecked=("A05L07",))}]
+    n = 0
+    for change in items:
+        for cov in (FULL, PART, None, {"scope": "none"}, {"scope": "no_screen"}):
+            for music in (MUSIC, OFF, None, BROKEN):
+                for scan in (OFFERED, {}, {**OFFERED, "frames": {"status": "not_checked", "reason": None}}):
+                    for unasked in ((), ("A03L07",)):
+                        for extra in ({}, NO_CR, {"cr_ok": False}):
+                            top = _summary(items=copy.deepcopy(change), cov=cov, music=music, scoring={"scan_scope": scan}, unasked=unasked,
+                                           status="failed" if cov == {"scope": "none"} else "ok", **extra)["check_summary"]
+                            got = {i["scope"] for i in top["item_scopes"]}
+                            if top["scope"] == "complete":
+                                assert got <= {"full", "none"}, (change, cov, music, scan, unasked, extra)
+                            else:   # 다 봤다고 하지 않는 결과에는 까닭이 되는 항목이 보인다
+                                assert got != {"full"}, (change, cov, music, scan, unasked, extra)
+                            n += 1
+    assert n == 8 * 5 * 4 * 3 * 2 * 3
