@@ -1657,3 +1657,17 @@ def test_the_top_sentence_and_the_items_never_disagree():   # PM 83차 3절
                                 assert got != {"full"}, (change, cov, music, scan, unasked, extra)
                             n += 1
     assert n == 8 * 5 * 4 * 3 * 2 * 3
+
+
+@pytest.mark.parametrize("cov,seen", [({"scope": "no_screen"}, True), ({"scope": "none"}, False), ("깨짐", False),
+                                      (None, False)])   # None = v2.4.2(12/28 E2E 엔진): 범위 기록이 없어 결과가 그대로다
+def test_sound_only_file_is_not_a_failed_screen_check(cov, seen, monkeypatch):   # PM 84차 2절. 실제 엔진은 소리만 있는 파일도 no_frames 로 적는다
+    real, scan = cr.build, {"speech": {"status": "checked"}, "frames": {"status": "not_checked", "reason": "no_frames"}}
+    def build(job, rep, jr):
+        rs = rep["risk_scoring"]
+        rs["visual"], rs["scan_scope"] = {"status": "no_frames"}, {**rs.get("scan_scope", {}), **scan}
+        rs["items"]["A07"].update(unchecked_labels=["A07L07"], visual_unchecked={"reason": "no_frames", "labels": ["A07L07"]})
+        return real(job, rep, jr)
+    monkeypatch.setattr(cr, "build", build)
+    item = _summary(cov=cov)["items"][list(cr.ITEMS).index("A07")]
+    assert (item["level"], item["check_reason"]) == (("SAFE", "media_not_supported") if seen else (None, "visual_incomplete"))
