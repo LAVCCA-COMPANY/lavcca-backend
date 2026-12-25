@@ -67,7 +67,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 - 공통 필수 라벨 13개(PM 80차)를 물었는지는 엔진이 항목마다 남기는 `checked_labels`·`unchecked_labels` 로 확인한다(엔진에 새 칸을 요구하지 않는다). 묻지 않은 라벨이 있으면 `scope` 는 `partial`, 기록이 없으면 `unknown` 이다. 항목 등급과 결과 `status` 는 바꾸지 않는다(이미 나간 결과와의 호환). 라벨 코드는 고객에게 내지 않는다.
 
-**항목을 어디까지 봤는지 `check_summary.item_scopes`(선택, PM 82차 채택, 미배포):** `[{"item_id", "scope", "message"}]`, 항목 15개. `message` 는 그 항목의 고정 문장(PM 82차 확정) — 클라이언트는 그대로 보여 준다. `SAFE` 를 안전으로 보여도 되는지는 아래 표를 따른다. `items[]` 의 모양과 등급·`check_status` 는 바꾸지 않는다. 줄이 없거나 모르는 값이면 `unknown` 으로 읽는다.
+**항목을 어디까지 봤는지 `check_summary.item_scopes`(선택, PM 82차 채택, 미배포):** `[{"item_id", "scope", "message"}]`, 항목 15개. `message` 는 그 항목의 고정 문장(PM 82차, `full`·`partial` 은 84차 확정) — 클라이언트는 그대로 보여 준다. `SAFE` 를 안전으로 보여도 되는지는 아래 표를 따른다. `items[]` 의 모양과 등급·`check_status` 는 바꾸지 않는다. 줄이 없거나 모르는 값이면 `unknown` 으로 읽는다.
 
 | `scope` | 뜻 | `level: "SAFE"` 를 "안전"으로 보여도 되는가 |
 |---|---|---|
@@ -79,7 +79,9 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `unknown` | 물었는지, 어디까지 봤는지 기록이 없음(옛 결과) | **아니오** |
 
 - 항목의 `check_status: "partially_checked"`·`check_reason: "media_not_supported"` 는 그대로 온다. **항목이 끝났는지는 `item_scopes` 로 읽는다.** 남은 라벨이 제공하지 않는 매체 때문인지는 엔진의 매체별 기록(`scan_scope`)으로 말과 화면을 실제로 본 것이 확인될 때만 인정한다.
-- 그런 항목이 있으면 `not_covered` 에 `{"check": "media", "reason": "not_provided"}` 가 붙고 `all_checked` 는 `false` 다. 안내 문장은 `check_summary.message` 를 쓴다.
+- 남은 라벨이 없는 항목도 `scan_scope` 의 말·화면 기록을 확인한다(화면 없는 파일은 말만): 기록이 없거나 깨졌으면 `unknown`, 일부·실패·미검사면 `partial`. 다른 축의 판정만 실패한 기록(`failed_axes`)은 그 축에만 적용한다. 맨 위 `scope` 도 같이 바뀐다.
+- 화면이 없는 소리 파일(`screen_coverage.scope: "no_screen"`)은 화면만 보는 필수 라벨이 남아도 `full` 이 될 수 있다. 화면 분석 실패·꺼짐·기록 없음은 해당하지 않는다. 제목·설명을 받지 못해 적용 가능한 필수 라벨을 못 봤으면 `partial` 이다(PM 84차).
+- 그런 항목이 있으면 `not_covered` 에 `{"check": "media", "reason": "not_provided"}` 가 붙고 `all_checked` 는 `false` 다. 안내 문장은 `check_summary.message` 를 쓴다. `scope: "full"` 인데 `check_status` 가 `partially_checked` 인 항목의 상태 표시는 "검사 완료 (지원하지 않는 검사 제외)"(PM 84차)다.
 - 맨 위 `scope` 가 `complete` 면 모든 항목은 `full` 이거나 `none`(요청하지 않음·제공하지 않음)이다.
 
 **횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.

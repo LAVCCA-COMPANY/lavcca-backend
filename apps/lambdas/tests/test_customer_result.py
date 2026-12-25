@@ -1567,7 +1567,8 @@ def test_item_scope_sentences_are_the_pm_ones_and_never_call_an_unchecked_item_s
     got = _summary(unasked=("A03L07",))["check_summary"]["item_scopes"]
     assert len(got) == 15 and all(set(n) == {"item_id", "scope", "message"} and n["message"] == cr.ITEM_SCOPE_MSG[n["scope"]] for n in got)
     assert cr.ITEM_SCOPE_MSG == {
-        "full": "현재 제공되는 필수 검사 항목을 모두 확인했습니다.", "partial": "일부 검사 항목을 확인하지 못했습니다.",
+        "full": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다.",
+        "partial": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다.",
         "required_missing": "일부 필수 검사 항목을 확인하지 못했습니다. 안전하다는 의미는 아닙니다.",
         "undecided": "검사 결과를 바탕으로 위험 여부를 판단하지 못했습니다.", "none": "해당 항목은 검사하지 못했습니다.",
         "unknown": "검사 범위를 확인할 수 있는 기록이 없습니다."}
@@ -1587,6 +1588,8 @@ def _left(scan=OFFERED, code="A05", labels=("A05L07",), checked=("A05L01",), **g
     ({"scan": {**OFFERED, "speech": {"status": "partial", "reason": "transcript_gaps"}}}, "partial"),
     ({"scan": {"speech": "깨짐"}}, "partial"), ({"checked": ()}, "unknown"),                  # 기록이 없거나 깨짐, 본 라벨이 없음
     ({"code": "A03", "labels": ("A03L07",), "checked": ("A03L01", "A03L06", "A03L08")}, "partial"),   # 필수 라벨이 남았다
+    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
+    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
     ({"cov": PART}, "partial"), ({"cov": None}, "unknown"),                                   # 화면을 일부만 봄 / 어디까지 봤는지 기록 없음
 ])
 def test_an_item_is_done_only_when_what_is_left_is_not_offered(given, scope):   # PM 83차 3절
@@ -1597,6 +1600,34 @@ def test_an_item_is_done_only_when_what_is_left_is_not_offered(given, scope):   
     assert told is (scope == "full")
     if scope == "full":   # 보지 않는 매체가 있으므로 "모두 검사했다"고 하지 않는다
         assert out["check_summary"]["all_checked"] is False and out["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
+
+
+GONE = object()
+
+
+@pytest.mark.parametrize("medium", ["speech", "frames"])
+@pytest.mark.parametrize("rec,scope", [
+    (GONE, "unknown"), (None, "unknown"), ("깨짐", "unknown"), ({}, "unknown"), ({"status": "새 값"}, "unknown"),
+    ({"status": "partial", "reason": "transcript_gaps"}, "partial"), ({"status": "partial"}, "partial"), ({"status": "partial", "failed_axes": []}, "partial"),
+    ({"status": "partial", "failed_axes": ["A"]}, "partial"), ({"status": "partial", "failed_axes": ["C"]}, "full"),   # C축만 실패 → A축은 다 읽었다
+    ({"status": "partial", "failed_axes": ["?"]}, "partial"), ({"status": "failed"}, "partial"), ({"status": "not_checked"}, "partial"), (SEEN, "full"),
+])
+def test_an_item_with_nothing_left_still_needs_the_record_of_what_was_seen(medium, rec, scope):   # QA 재현: 못 본 라벨이 없으면 기록을 읽지 않고 full 이었다
+    scan = {k: v for k, v in {**OFFERED, medium: rec}.items() if v is not GONE}
+    out, base = (_left(scan=s, labels=()) for s in (scan, OFFERED))
+    of = lambda o: next(i["scope"] for i in o["check_summary"]["item_scopes"] if i["item_id"] == cr.ITEM_ID["A05"])
+    assert (of(out), of(base)) == (scope, "full")
+    assert base["check_summary"]["scope"] == "complete"
+    if scope != "full":
+        assert out["check_summary"]["scope"] == scope and out["check_summary"]["all_checked"] is False and "message" not in out["check_summary"]
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(out) == drop(base)   # 등급·히트·상태는 그대로
+
+
+def test_no_scan_record_at_all_is_unknown_and_a_file_without_a_screen_needs_only_speech():
+    assert _summary(scoring={"scan_scope": None})["check_summary"]["scope"] == "unknown"
+    only = _left(scan={"speech": SEEN}, labels=(), cov={"scope": "no_screen"})["check_summary"]
+    assert only["scope"] == "complete" and {i["scope"] for i in only["item_scopes"]} <= {"full", "none"}
 
 
 def test_held_answers_are_not_shown_as_a_finished_item():
