@@ -1657,3 +1657,29 @@ def test_the_top_sentence_and_the_items_never_disagree():   # PM 83차 3절
                                 assert got != {"full"}, (change, cov, music, scan, unasked, extra)
                             n += 1
     assert n == 8 * 5 * 4 * 3 * 2 * 3
+
+
+LIMIT = {"suspected": 12, "checked": 8, "over_limit": 4, "limit_reason": "max_frames"}
+NO_SCREEN = {"scope": "no_screen"}
+
+
+@pytest.mark.parametrize("missed,read,cov,scope,told", [
+    (None, LIMIT, FULL, None, False), ([], LIMIT, FULL, None, False),   # 장면이 8개를 넘었다는 것만으로 못 봤다고 하지 않는다
+    (["screen_text_limit"], LIMIT, FULL, "partial", True), (["screen_text"], {"checked": 2, "unread": 1}, FULL, "partial", True),
+    (["speech", "screen_text_limit"], LIMIT, FULL, "partial", True), (["speech"], LIMIT, FULL, "partial", False),   # 말만 못 들었다
+    (["screen_text"], {"checked": 0, "unread": 3}, FULL, "partial", False), (["screen_text"], None, FULL, "partial", False),   # 한 장도 못 읽음·기록 없음
+    (["screen_text"], {"checked": 0}, NO_SCREEN, None, False), (["speech", "screen_text"], {"checked": 0}, NO_SCREEN, "partial", False),   # 화면 없는 파일
+    (["rules"], LIMIT, FULL, "none", False), (["rules", "screen_text"], LIMIT, FULL, "none", False), ("깨짐", LIMIT, FULL, "partial", False)])
+def test_keyword_check_says_when_screen_text_was_read_only_in_part(missed, read, cov, scope, told, monkeypatch):   # PM 84차 3절
+    real = cr.build
+    record = {"hit": False, "screen_read": read, **({} if missed is None else {"unchecked": missed})}
+    monkeypatch.setattr(cr, "build", lambda job, rep, jr: real(job, {**rep, "rule_scan": record}, jr))
+    got = _summary(cov=cov)
+    monkeypatch.setattr(cr, "build", real)
+    plain = _summary(cov=cov)
+    said = {"message": "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."} if told else {}
+    assert got.get("keyword_check") == ({"scope": scope, **said} if scope else None)
+    assert got["check_summary"]["scope"] == ("partial" if scope else "complete") and "keyword_check" not in plain
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "keyword_check")}
+    assert drop(got) == drop(plain) and got["check_summary"]["item_scopes"] == plain["check_summary"]["item_scopes"]
+    assert "max_frames" not in json.dumps(got) and "screen_text" not in json.dumps(got)
