@@ -74,6 +74,7 @@ for _stream in (sys.stdout, sys.stderr):
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
+FINAL_WRITE_SEC = 60       # 강제 종료 전에 최종 상태를 쓸 시간(3번 × 10초 + 대기 6초보다 길다)
 FINAL_WRITE_TRIES = 3
 # 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·429·502·503·504 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
@@ -247,6 +248,33 @@ def upload_outputs(out_dir: Path, uri: str, outputs: dict, s3=None, only: set | 
     if errors:
         raise errors[0]
     return len(pairs)
+
+
+class UploadStalled(Exception):
+    pass
+
+
+def upload_or_give_up(deadline, *a, **k) -> int:
+    """업로드가 끝까지 멈추면 강제 종료(_hard_exit) 직전에 기다리기만 그만둔다 — 전에는 실패 기록도 실제 비용도 없이 죽어 예약 전액이 정산됐다.
+    다시 올리지 않고 종료 시각도 늘리지 않는다. 남은 업로드 스레드는 프로세스와 함께 끝난다(__main__ 의 os._exit)."""
+    if not deadline.ends:
+        return upload_outputs(*a, **k)
+    box = {}
+
+    def work():
+        try:
+            box["n"] = upload_outputs(*a, **k)
+        except BaseException as e:   # noqa: BLE001 — 부른 쪽으로 그대로 올린다
+            box["e"] = e
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(max(0, deadline.ends + HARD_GRACE_SEC - FINAL_WRITE_SEC - time.time()))
+    if t.is_alive():
+        deadline.interrupted = True
+        raise UploadStalled("제한 시간 안에 끝나지 않음")
+    if "e" in box:
+        raise box["e"]
+    return box["n"]
 
 
 # ── Supabase 상태 기록 (선택) ─────────────────────────────────────────
@@ -681,6 +709,11 @@ class Deadline:
             self._hard.cancel()
 
 
+def engine_stop(fn, deadline: Deadline | None) -> dict:
+    """작업 종료 시각(epoch 초, 여유를 빼지 않은 값)을 받는 엔진에만 넘긴다 — 엔진이 자기 시계로 다시 재면 내려받기에 쓴 만큼 늦게 끝난다."""
+    return {"stop_at": deadline.ends} if deadline and deadline.ends and "stop_at" in inspect.signature(fn).parameters else {}
+
+
 def copyright_runner(v193, job_id: str, deadline: Deadline | None):
     """저작권 검사는 제한 시간 전에 리포트를 쓰고 올릴 시간(HARD_GRACE_SEC)을 남기고 끝낸다 — 전에는 검사가 늦으면 제한 시간에 걸려
     이미 끝난 위험 분석까지 버렸다(PM 70차 3절). stop_at 을 받지 않는 엔진은 전처럼 끝까지 기다린다."""
@@ -835,7 +868,8 @@ def run_job(args) -> dict:
             raise
 
         engine_started = True
-        system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
+        system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out),
+                           **engine_stop(mvp.CrisisConsultantSystem, _last_deadline))
 
         runner = copyright_runner(v193, args.job_id, _last_deadline) if do_copyright else None
         report, json_path = steps.run(
@@ -857,9 +891,17 @@ def run_job(args) -> dict:
         # MD·PDF 도 저작권 제한 시간 초과를 말할 수 있게 까닭을 넘긴다(이 인자가 없는 옛 엔진에는 넘기지 않는다)
         why = ({"copyright_fail_reason": result["copyright_fail_reason"]} if result.get("copyright_fail_reason")
                and "copyright_fail_reason" in inspect.signature(v193.finalize_reports).parameters else {})
-        md_path, pdf_path = steps.run(
-            "finalize", v193.finalize_reports, report, json_path, copyright_results,
-            include_copyright=do_copyright, report_dir=str(out), **why)
+        saved = []   # 엔진이 JSON·MD 를 다 쓴 뒤 MD 경로를 알린다(on_saved 를 받는 엔진만). 그 뒤의 중지·시간 초과는 PDF 만 포기한다
+        tell = {"on_saved": saved.append} if "on_saved" in inspect.signature(v193.finalize_reports).parameters else {}
+        try:
+            md_path, pdf_path = steps.run(
+                "finalize", v193.finalize_reports, report, json_path, copyright_results,
+                include_copyright=do_copyright, report_dir=str(out), **why, **tell, **engine_stop(v193.finalize_reports, _last_deadline))
+        except WorkerInterrupted as e:
+            if not saved:
+                raise
+            print(f"⚠️ {e.reason} — JSON·MD 는 이미 끝나 PDF 만 포기하고 결과를 올림")
+            md_path, pdf_path = saved[0], None
 
         # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
         result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))
@@ -1079,7 +1121,7 @@ def _main(args, deadline: Deadline) -> int:
     _write()
     if args.output_s3:
         try:
-            n = upload_outputs(args.output_dir, args.output_s3, result["outputs"])
+            n = upload_or_give_up(deadline, args.output_dir, args.output_s3, result["outputs"])
             result["outputs"]["s3_prefix"] = args.output_s3
             print(f"☁️  S3 업로드 {n}개 → {args.output_s3}")
         except Exception as e:
@@ -1088,7 +1130,8 @@ def _main(args, deadline: Deadline) -> int:
             result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"[:500]
             _write()
             try:
-                upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
+                if not isinstance(e, UploadStalled):   # 멈춘 저장소에 또 보내면 최종 상태를 쓸 시간까지 쓴다
+                    upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
             except Exception as e2:
                 print(f"⚠️ job_result.json 재업로드 실패: {type(e2).__name__}")
 
