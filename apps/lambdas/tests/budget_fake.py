@@ -105,9 +105,13 @@ class FakeBudget:
         if r:
             if self.hold:
                 return {"ok": False, "code": "BUDGET_HOLD"}
+            if j.get("launch_attempt_id") not in (None, p_attempt_id):   # 0027: 앞 시도가 띄움 요청을 보냈다 → 물려받지 않는다
+                bound = bound or j["launch_attempt_id"]
             if bound in (None, p_attempt_id):
                 return {"ok": True, "code": "RESERVED", "seq": r["seq"], "reused": True}
             self._close(p_job_id, r["seq"], r["amount"], "unsettled_fullcharge")
+        if "launch_attempt_id" in j:
+            j["launch_attempt_id"] = None
         return self._reserve(j)
 
     def bind(self, p_job_id, p_attempt_id):
@@ -149,6 +153,8 @@ class FakeBudget:
         j = self._jobs().get(p_job_id)
         if j and j["status"] in ("queued", "running"):
             return {"ok": False, "code": "JOB_ACTIVE"}
+        if j and j.get("launch_attempt_id") and not any(b["attempt_id"] == j["launch_attempt_id"] for b in self.rows(p_job_id, "bind")):
+            return {"ok": False, "code": "MAY_HAVE_LAUNCHED"}   # 0027
         self._close(p_job_id, r["seq"], None, "release")
         return {"ok": True, "code": "RELEASED", "seq": r["seq"]}
 

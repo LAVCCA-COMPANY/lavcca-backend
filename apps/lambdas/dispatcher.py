@@ -434,6 +434,7 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            undo = {}
             # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
             # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
             if claimed[0].get("user_id") and customer_limit:
@@ -463,7 +464,11 @@ def dispatch(event, context=None):
                     _release(job_id, f"dispatch_denied:{code}")
                 print(f"예산 거부(RunTask 없음): {job_id} {code}")
                 continue
-            if not _jobs(job_id, "eq.running", {"error": LAUNCH_MARK}, attempt_id):   # 쓰지 못하면(예외) 띄우지 않는다
+            # 0027 뒤(칸이 있을 때만): 띄움 요청을 보낸 시도를 문구와 한 번에 남긴다. 문구·묶음이 사라져도 DB 가 비용 없이 풀지 않는다
+            mark = {"error": LAUNCH_MARK}
+            if "launch_attempt_id" in claimed[0]:   # 확실히 거부되면 이 시도가 쓴 기록만 지운다. 그 앞에서 난 오류는 앞 시도의 기록을 건드리지 않는다
+                mark["launch_attempt_id"], undo = attempt_id, {"launch_attempt_id": None}
+            if not _jobs(job_id, "eq.running", mark, attempt_id):   # 쓰지 못하면(예외) 띄우지 않는다
                 print(f"건너뜀(그 사이 다른 처리가 작업을 바꿈): {job_id}")
                 _release(job_id, "changed_before_launch")
                 continue
@@ -485,10 +490,10 @@ def dispatch(event, context=None):
             last = not swapped and int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
                 # 태스크는 확실히 안 떴다(거부·실패 응답·예산 RPC 오류) — failed 로 바꾼 뒤에만 예약 해제
-                if _jobs(job_id, "eq.running", _failed(f"워커 시작 실패: {type(e).__name__}"[:500]), attempt_id):
+                if _jobs(job_id, "eq.running", {**_failed(f"워커 시작 실패: {type(e).__name__}"[:500]), **undo}, attempt_id):
                     _release(job_id, f"dispatch_failed:{type(e).__name__}")
             else:
-                _jobs(job_id, "eq.running", {"status": "queued"}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
+                _jobs(job_id, "eq.running", {"status": "queued", **undo}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
             print(f"RunTask 실패({'마지막, failed' if last else '재시도'}): {job_id} {type(e).__name__}: {e}")
             if not swapped:   # 바꿔 잡은 작업은 자기 메시지가 다시 시도한다
                 failures.append({"itemIdentifier": rec["messageId"]})
@@ -627,7 +632,7 @@ def reconcile(event=None, context=None):
     out = {"requeued": [], "failed": [], "stopped": []}
     _replay_lost_stops()
     rows = supabase().select("jobs", {"status": "eq.running", "started_at": f"lt.{_ago(grace)}", "lane": f"eq.{lane()}",
-                                      "select": "id,input_key,include_copyright,risk_genre,error,started_at,attempt_id",
+                                      "select": "*",   # launch_attempt_id 는 0027 뒤에만 있다 — 이름으로 고르면 그 전 DB 가 400 을 낸다
                                       "order": "started_at.asc", "limit": "50"})
     for job in rows:
         jid = job["id"]
@@ -643,8 +648,9 @@ def reconcile(event=None, context=None):
                 out["stopped"].append(jid)
             continue
         # PM 61차 3절: 떴을 수 있으면 다시 돌리지 않는다. 문구가 없거나 바뀌어도 원장에 이 시도의 묶음이 있으면 뜬 것이다
-        launched = (job.get("error") or "").startswith(LAUNCH_MARK) or bool(job.get("attempt_id") and supabase().count(
-            "cost_ledger", {"job_id": f"eq.{jid}", "attempt_id": f"eq.{job['attempt_id']}", "kind": "eq.bind"}))
+        launched = (job.get("error") or "").startswith(LAUNCH_MARK) or bool(job.get("attempt_id") and (
+            job.get("launch_attempt_id") == job["attempt_id"] or supabase().count(
+                "cost_ledger", {"job_id": f"eq.{jid}", "attempt_id": f"eq.{job['attempt_id']}", "kind": "eq.bind"})))
         if overdue or launched or (job.get("error") or "").startswith(REQUEUE_MARK):
             why = ("실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단(태스크 없음): 태스크를 띄운 뒤라 과금 여부 모름 — 자동 재실행 안 함" if launched
                    else "디스패치 중단 2회(태스크 없음)")

@@ -721,3 +721,94 @@ def test_task_number_write_failure_keeps_the_old_rule(world, monkeypatch):
     assert world.db.jobs["j1"]["status"] == "running" and world.ecs.asked == 0
     world.clock.advance(3600)
     assert dispatcher.reconcile()["failed"] == ["j1"] and world.ecs.started == 1
+
+
+# ── 0027: 띄움 요청을 보낸 시도(jobs.launch_attempt_id) ─────────────────
+def _new_db(world):
+    """0027 을 적용한 DB: 모든 행에 칸이 있고 옛 행은 null."""
+    world.submit("j1")
+    world.db.jobs["j1"]["launch_attempt_id"] = None
+    return world.db.jobs["j1"]
+
+
+def test_launch_is_written_before_the_task_starts_and_kept(world, monkeypatch):
+    j, real, seen = _new_db(world), world.ecs.run_task, []
+    monkeypatch.setattr(world.ecs, "run_task", lambda **kw: seen.append((j["error"], j["launch_attempt_id"])) or real(**kw))
+    world.poll()
+    assert seen == [(dispatcher.LAUNCH_MARK, j["attempt_id"])] and j["launch_attempt_id"] == j["attempt_id"]
+
+
+def test_a_database_without_the_column_is_never_asked_to_write_it(world):
+    world.submit("j1")
+    world.poll()
+    assert "launch_attempt_id" not in world.db.jobs["j1"] and world.ecs.started == 1
+
+
+@pytest.mark.parametrize("new_db", [True, False])
+def test_refused_launch_clears_the_record_and_gives_the_reservation_back(world, monkeypatch, new_db):
+    """확실한 거부는 0027 앞뒤가 같다: 다시 시도하고, 끝내 실패하면 예약을 비용 없이 푼다(전액 정산이 늘지 않는다)."""
+    j = _new_db(world) if new_db else (world.submit("j1"), world.db.jobs["j1"])[1]
+    monkeypatch.setattr(world.ecs, "run_task", lambda **kw: {"tasks": [], "failures": [{"reason": "RESOURCE:MEMORY"}]})
+    for _ in range(MAX_RECEIVES):
+        world.poll()
+        assert j.get("launch_attempt_id") is None
+        world.clock.advance(VT + 1)
+    assert j["status"] == "failed" and not world.db.budget.is_open("j1") and not world.db.budget.rows("j1", "settle")
+
+
+def _all_proof_lost(world, monkeypatch, new_db=True):
+    """떴는데 묶기가 실패하고 문구도 지워졌고 태스크도 안 보인다."""
+    j = _new_db(world) if new_db else (world.submit("j1"), world.db.jobs["j1"])[1]
+    monkeypatch.setattr(dispatcher, "_bind", lambda *a: None)
+    world.poll()
+    j["error"] = None
+    world.ecs.stopped_event("arn:task/1", 137)
+    world.clock.advance(1200)
+    return j
+
+
+def test_a_launch_whose_other_proof_is_gone_is_not_rerun(world, monkeypatch):
+    j = _all_proof_lost(world, monkeypatch)
+    out = dispatcher.reconcile()
+    assert (out["failed"], out["requeued"], world.ecs.started) == (["j1"], [], 1)
+    assert dispatcher.supabase().rpc("lavcca_budget_release", {"p_job_id": "j1", "p_reason": "x"})["code"] == "MAY_HAVE_LAUNCHED"
+    assert world.db.budget.is_open("j1") and j["launch_attempt_id"] == j["attempt_id"]
+
+
+def test_without_the_column_the_same_loss_is_rerun(world, monkeypatch):   # 0027 이 고치는 결함(지금 DB)
+    _all_proof_lost(world, monkeypatch, new_db=False)
+    assert dispatcher.reconcile()["requeued"] == ["j1"]
+
+
+def test_an_older_attempts_record_does_not_stop_the_current_one(world, monkeypatch):
+    """새 시도가 잡았지만 아직 띄우지 않았다. 남은 기록은 앞 시도의 것이다 → 다시 돌리되 앞 예약은 전액으로 닫고 새로 받는다."""
+    j = _all_proof_lost(world, monkeypatch)
+    j["attempt_id"] = "0b7f2a3e-2222-4c1a-9d2e-00000000000b"
+    assert dispatcher.reconcile()["requeued"] == ["j1"]
+    world.poll()
+    b = world.db.budget
+    assert [r["basis"] for r in b.rows("j1", "settle")] == ["unsettled_fullcharge"] and len(b.rows("j1", "reserve")) == 2
+    assert world.ecs.started == 2 and j["launch_attempt_id"] == j["attempt_id"]
+
+
+def test_a_late_stop_event_still_settles_the_recorded_launch_once(world, monkeypatch):
+    monkeypatch.setattr(dispatcher, "_bind", lambda *a: None)
+    _new_db(world)
+    world.poll()
+    late = world.ecs.stopped_event("arn:task/1", 137)
+    for _ in range(2):
+        dispatcher.task_stopped(late)
+    assert [r["basis"] for r in world.db.budget.rows("j1", "settle")] == ["settle_measured"]
+
+
+def test_an_error_before_launch_keeps_the_older_attempts_record(world, monkeypatch):
+    """새 시도가 예산 확인에서 오류로 끝났다. 앞 시도의 기록은 그 예약의 유일한 증거라 지우지 않는다."""
+    j = _all_proof_lost(world, monkeypatch)
+    first = j["launch_attempt_id"]
+    j.update(status="queued", error=None)
+    dispatcher.supabase().budget.fail.add("lavcca_budget_prepare_run")
+    world.sqs.send_message("q", jobmsg.build("j1", j["input_key"], True))
+    for _ in range(MAX_RECEIVES):
+        world.poll()
+        world.clock.advance(VT + 1)
+    assert j["status"] == "failed" and j["launch_attempt_id"] == first and world.db.budget.is_open("j1") and world.ecs.started == 1
