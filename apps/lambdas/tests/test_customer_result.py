@@ -1306,6 +1306,31 @@ def test_complete_result_never_skips_the_daily_limit():
     assert cr.system_partial(job, cr.build(job, rep, jr), dict(jr, copyright_fail_reason="timeout"), rep) is False
 
 
+# ── PM 83차: 유효한 A·B 판정이 하나도 없는 부분 분석 ─────────────────────────────
+UNREAD = {"speech": {"status": "failed"}, "frames": {"status": "not_checked"}}
+
+
+@pytest.mark.parametrize("items,scan,copyright_,want", [
+    ({}, None, False, True),                                             # A·B 전부 판정 불가(참고 축 C 는 SAFE) → 면제 후보
+    ({"C01": {"level": "DANGER"}}, None, False, True),                   # 참고 정보만 있음
+    ({"A01": _item(level="SAFE")}, None, False, False),                  # 옛 엔진: 본 기록을 적지 않았다 → 전처럼 차감
+    ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, None, False, False),   # 실제로 본 SAFE
+    ({"A01": {**_item(level="SAFE"), "checked_labels": []}}, None, False, True),            # 본 라벨이 없는 SAFE = 단순 미검사
+    ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, UNREAD, False, True),  # 말도 화면도 못 봤다
+    ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, {**UNREAD, "speech": {"status": "partial"}}, False, False),
+    ({"B01": _item("UNCERTAIN", None, "CARE")}, UNREAD, False, False),   # 일부만 봤어도 찾은 위험은 유효하다
+    ({}, None, True, False)])                                            # 저작권 등급이 나왔다 → 전처럼 차감
+def test_partial_without_any_valid_judgment_can_skip_the_daily_limit(items, scan, copyright_, want):
+    base = {c: _item("UNCERTAIN", None, "UNKNOWN") for c in cr.ITEMS if c[0] != "C" and c != "B03"}
+    items = {**base, **{c: {**_item(), **v} for c, v in items.items()}}
+    rep, jr = _engine(items=items, requested=copyright_)
+    rep["risk_scoring"].update({"scan_scope": scan} if scan else {})
+    job = dict(_job("j1", status="partial", requested=copyright_), error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것")
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and cr.no_valid_judgment(out, rep) is want
+    assert cr.no_valid_judgment({**out, "status": "ok"}, rep) is False   # 끝난 분석은 언제나 센다
+
+
 # ── PM 71차 2절: 화면을 어디까지 봤는지, EV-4: 화면 판정 단계 ─────────────────────────────
 def _screen(cov, status="ok", stage=None, key="llm_result_unknown", unchecked=("A07",), items=None):
     rep, jr = _engine(version="risk-labels/v2.4.2", items=items)

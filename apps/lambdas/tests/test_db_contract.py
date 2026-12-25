@@ -76,6 +76,13 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
         files[f"ai-output/{jid}/_internal/job_result.json"] = _json.dumps(
             {**late["job_result"], "copyright_requested": True, "copyright_ok": False, "copyright_fail_reason": why}).encode()
         rows.append(dict(rows[0], id=jid, status="partial", include_copyright=True))
+    held = _json.loads(_json.dumps(case))   # PM 83차: 유효한 A·B 판정이 하나도 없는 부분 분석 → 한도 도달이 원인이어도 면제 후보
+    for c, v in held["report"]["risk_scoring"]["items"].items():
+        if c[0] != "C" and c != "B03":
+            v.update(status="UNCERTAIN", status_reason=None, level="UNKNOWN")
+    files["ai-output/held/_internal/report.json"] = _json.dumps(held["report"]).encode()
+    files["ai-output/held/_internal/job_result.json"] = _json.dumps(held["job_result"]).encode()
+    rows.append(dict(rows[0], id="held", status="partial", error="LLM_BUDGET_EXCEEDED: x(단계 risk)"))
     rows += [dict(rows[0], id=j) for j in ("gone", "denied", "slow", "badcfg", "corrupt")]
     s3 = FakeS3(files)
     real_get = s3.get_object
@@ -92,7 +99,7 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
     s3.get_object = get_object
     api._clients = {"supa": sb, "s3": s3}
     r = api.handler(_ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}))
-    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken", "late", "gone", "corrupt"]]   # 한도에 걸린 뒤에만 찾는다
+    assert r["statusCode"] == 201 and [c[1]["p_unconvertible"] for c in calls] == [[], ["newer", "broken", "late", "held", "gone", "corrupt"]]   # 한도에 걸린 뒤에만 찾는다
     assert seen[0]["user_id"] == "eq.u-1" and seen[0]["status"] == "in.(ok,partial)" and seen[0]["limit"] == "10"
     assert sb.updates == []
     calls.clear(); seen.clear(); rows.clear()   # 변환 불가 작업이 없으면 다시 부르지 않고 429

@@ -690,6 +690,20 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
             and (not err or err.startswith("NATAM 일부 미검사")) and TIER2_HELD not in err)
 
 
+def no_valid_judgment(out: dict, report: dict) -> bool:
+    """build 가 낸 부분 분석(out)에 유효한 A·B 위험 판정이 하나도 없나 — 안내·참고 정보만 있는 결과는 일일 한도 면제 후보다(PM 83차).
+    유효 = CARE 이상 등급, 또는 실제로 본 SAFE. 저작권(B03) 등급이 나왔으면 전처럼 차감한다. 본 기록이 없던 옛 엔진의 SAFE 도 전처럼 유효로 센다."""
+    if out["status"] != "partial":
+        return False
+    eng, scan = report["risk_scoring"]["items"], report["risk_scoring"].get("scan_scope")
+    seen = [m.get("status") in ("checked", "partial") for k in ("speech", "frames") if isinstance(scan, dict) and isinstance(m := scan.get(k), dict)]
+    unseen = len(seen) == 2 and not any(seen)   # 말도 화면도 보지 못했다고 적혀 있다
+    code = {v: k for k, v in ITEM_ID.items()}
+    return not any(i["axis"] in AXIS_NAME and i["level"] is not None and (
+        i["level"] in RISKY or code[i["item_id"]] == "B03" or not unseen and eng[code[i["item_id"]]].get("checked_labels") != [])
+        for i in out["items"])
+
+
 def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
     """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
     하나라도 없거나 어긋나면 False(기존 동작 그대로). 저작권 결과는 따로 본다: 유효하면 B03 만 저작권 등급으로 채워져 있어야 한다."""
