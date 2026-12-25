@@ -681,6 +681,11 @@ class Deadline:
             self._hard.cancel()
 
 
+def engine_stop(fn, deadline: Deadline | None) -> dict:
+    """작업 종료 시각(epoch 초, 여유를 빼지 않은 값)을 받는 엔진에만 넘긴다 — 엔진이 자기 시계로 다시 재면 내려받기에 쓴 만큼 늦게 끝난다."""
+    return {"stop_at": deadline.ends} if deadline and deadline.ends and "stop_at" in inspect.signature(fn).parameters else {}
+
+
 def copyright_runner(v193, job_id: str, deadline: Deadline | None):
     """저작권 검사는 제한 시간 전에 리포트를 쓰고 올릴 시간(HARD_GRACE_SEC)을 남기고 끝낸다 — 전에는 검사가 늦으면 제한 시간에 걸려
     이미 끝난 위험 분석까지 버렸다(PM 70차 3절). stop_at 을 받지 않는 엔진은 전처럼 끝까지 기다린다."""
@@ -835,7 +840,8 @@ def run_job(args) -> dict:
             raise
 
         engine_started = True
-        system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
+        system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out),
+                           **engine_stop(mvp.CrisisConsultantSystem, _last_deadline))
 
         runner = copyright_runner(v193, args.job_id, _last_deadline) if do_copyright else None
         report, json_path = steps.run(
@@ -859,7 +865,7 @@ def run_job(args) -> dict:
                and "copyright_fail_reason" in inspect.signature(v193.finalize_reports).parameters else {})
         md_path, pdf_path = steps.run(
             "finalize", v193.finalize_reports, report, json_path, copyright_results,
-            include_copyright=do_copyright, report_dir=str(out), **why)
+            include_copyright=do_copyright, report_dir=str(out), **why, **engine_stop(v193.finalize_reports, _last_deadline))
 
         # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
         result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))

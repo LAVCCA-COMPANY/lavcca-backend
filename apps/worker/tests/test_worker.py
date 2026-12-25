@@ -1233,3 +1233,25 @@ def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answe
             return answer
     code, res = _copyright_run(tmp_path, monkeypatch, Old)
     assert (code, res["status"], res["copyright_fail_reason"]) == (0, status, None)   # 까닭을 모르면 추정하지 않는다
+
+
+@pytest.mark.parametrize("timeout, takes", [("1000", True), ("1000", False), ("0", True)])
+def test_engine_gets_the_job_end_time_only_when_it_takes_one(tmp_path, monkeypatch, timeout, takes):   # PM 80차 6절
+    import time
+    _fake_engine(monkeypatch, _report)
+    fake, seen = sys.modules["mvp_ver_1_9_3"], []
+    system, finalize = fake.mvp.CrisisConsultantSystem, fake.finalize_reports
+    if takes:
+        class Timed(system):
+            def __init__(self, report_dir, stop_at=None):
+                super().__init__(report_dir)
+                seen.append(stop_at)
+
+        def timed(report, json_path, copyright_results, include_copyright, report_dir, stop_at=None):
+            seen.append(stop_at)
+            return finalize(report, json_path, copyright_results, include_copyright, report_dir)
+        fake.mvp.CrisisConsultantSystem, fake.finalize_reports = Timed, timed
+    code, _ = _run(tmp_path, monkeypatch, "--timeout-sec", timeout)
+    assert code == 0 and len(seen) == (2 if takes else 0)
+    if takes:
+        assert seen == [None, None] if timeout == "0" else seen[0] == seen[1] and 970 < seen[0] - time.time() <= 1000   # 여유를 빼지 않은 값
