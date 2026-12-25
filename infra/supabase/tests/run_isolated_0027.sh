@@ -60,6 +60,10 @@ new e9 "$(U 18)"; prep e9 "$(U 18)" >/dev/null; check "옛 행(null)은 실행 �
 new r1 "$(U 21)"; prep r1 "$(U 21)" >/dev/null; launch r1 "'$(U 21)'"; again r1 "$(U 22)"
 for i in 1 2 3 4; do prep r1 "$(U 22)" >/dev/null & rel r1 >/dev/null & svc "select public.lavcca_budget_sweep()" >/dev/null & done; wait
 check "동시 준비 4·해제 4·정리 4 → 전액 1번, 예약 2개(열림 1)" same "$(kinds r1 | grep -o unsettled_fullcharge | wc -l)|$(sql postgres -c "select count(*) from public.cost_ledger where job_id='r1' and kind='reserve'")|$(sql postgres -c "select count(*) from public.lavcca_budget_open('r1')")" "1|2|1"
+# 앞 시험이 만든 전액 정산이 3건을 넘었다 → 운영과 같은 "월 3건 접수 보류"가 걸린다. 확인한 뒤 보류를 풀고 이어 간다
+svc "select public.lavcca_budget_sweep()" >/dev/null; svc "select public.lavcca_create_internal_job('h1', 'minkyu', 'uploads/h1/a.mp4', 'a.mp4', false)" >/dev/null
+check "이번 달 전액 정산 3건 이상이면 새 접수가 보류된다(0027 이 바꾸지 않은 정책)" same "$(svc "select public.lavcca_budget_submit('h1', 'minkyu', null, 1)->>'code'")" BUDGET_HOLD
+sql supabase_admin -c "alter table public.estimate_params disable trigger user" -c "update public.estimate_params set params = params || '{\"fullcharge_hold_count\": 1000000}' where active" -c "delete from public.control_flags where key like 'hold:%'" >/dev/null
 new r2 "$(U 23)"; prep r2 "$(U 23)" >/dev/null; launch r2 "'$(U 23)'"; end r2
 for i in 1 2 3 4; do settle r2 "$(U 23)" >/dev/null & rel r2 >/dev/null & done; wait
 check "동시 정산 4·해제 4 → 정산 1번, 비용 없이 풀리지 않음" same "$(n r2)|$(sql postgres -c "select count(*) from public.lavcca_budget_open('r2')")" "1|0"
