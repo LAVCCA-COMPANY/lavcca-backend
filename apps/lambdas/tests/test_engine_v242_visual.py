@@ -146,12 +146,25 @@ def test_inconsistent_visual_records_are_refused(mutate):
         _build(c)
 
 
-# ── E-1 지원 버전 = v2.3.9·v2.4.2 두 개만(연속 범위 아님) ─────────────────
-@pytest.mark.parametrize("version", ["risk-labels/v2.4.0", "risk-labels/v2.4.1", "risk-labels/v2.4.3", "risk-labels/v2.5.0"])
+# ── E-1 지원 버전 = 목록에 적은 판만(연속 범위 아님). v2.4.10 은 #170 의 별도 후보 ─────────────────
+@pytest.mark.parametrize("version", ["risk-labels/v2.4.0", "risk-labels/v2.4.1", "risk-labels/v2.4.3", "risk-labels/v2.5.0",
+                                     "risk-labels/v2.4.9", "risk-labels/v2.4.10", "risk-labels/v2.4.12", "risk-labels/v2.4.011", "risk-labels/v2.4.11-rc1"])
 @pytest.mark.parametrize("name", ["c02_visual_hits_with_subtitle", "c03_visual_ok_no_hit", "c01_ok_copyright_care"])
 def test_e1_other_versions_are_refused(name, version):
     with pytest.raises(cr.ConversionError):
         _build(CASES[name], version)
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_v2411_converts_exactly_like_v242(name):   # PM 82차: 결과 형식이 같은 판 — 판 이름 말고는 한 글자도 다르지 않다
+    def result(version):
+        try:
+            out = _build(CASES[name], version)
+        except (cr.ConversionError, cr.LegacyResult) as e:
+            return type(e).__name__
+        assert out["engine"].pop("risk_model") == version
+        return {k: v for k, v in out.items() if k != "generated_at"}
+    assert result("risk-labels/v2.4.11") == result("risk-labels/v2.4.2")
 
 
 @PENDING
