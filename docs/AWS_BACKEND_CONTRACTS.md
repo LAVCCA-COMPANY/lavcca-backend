@@ -84,6 +84,8 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - 그런 항목이 있으면 `not_covered` 에 `{"check": "media", "reason": "not_provided"}` 가 붙고 `all_checked` 는 `false` 다. 안내 문장은 `check_summary.message` 를 쓴다. `scope: "full"` 인데 `check_status` 가 `partially_checked` 인 항목의 상태 표시는 "검사 완료 (지원하지 않는 검사 제외)"(PM 84차)다.
 - 맨 위 `scope` 가 `complete` 면 모든 항목은 `full` 이거나 `none`(요청하지 않음·제공하지 않음)이다.
 
+**키워드 확인 범위 `keyword_check`(선택, PM 84차, 미배포):** `{"scope": "partial"|"none"[, "message"]}`. 말이나 화면 글자에 실제로 보지 못한 곳이 있으면 `partial`(PDF·MD의 "일부 분석"), 확인하지 못했으면 `none`("미판정"). 이때 `check_summary.scope` 는 `partial` 이다. `message` 는 화면 글자를 일부만 읽었을 때만 있고 받은 글자 그대로 쓴다. 장면 수로 짐작하지 않고 엔진 기록(`rule_scan.unchecked`)만 본다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 다 확인했거나 기록이 없는 옛 결과에는 칸이 없다 — 칸이 없다고 "모두 확인함"이라고 쓰지 않는다. 등급·히트·항목 범위는 바꾸지 않는다.
+
 **횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).

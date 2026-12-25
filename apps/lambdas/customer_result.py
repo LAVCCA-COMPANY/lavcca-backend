@@ -153,7 +153,8 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary"}
+SCREEN_TEXT_MSG = "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."   # PM 84차 확정
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary", "keyword_check"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
@@ -855,6 +856,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["check_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
+    if keyword := _keyword_check(report):
+        out["keyword_check"] = keyword
     out["check_summary"] = _check_summary(out, report, unexplained)
     _check_shape(out)
     return out
@@ -910,6 +913,29 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
     if scope == "none" and visual_status in VISUAL_FAILED:
         return {"scope": scope, "message": SCREEN_NONE_MSG}
     return None
+
+
+def _keyword_check(report) -> dict | None:
+    """키워드 확인(말·화면 글자)을 다 하지 못했을 때만 {"scope": "partial"|"none"[, "message"]}(PM 84차 3절). 등급·히트는 바꾸지 않는다.
+    조건은 엔진 PDF·MD 의 키워드 줄(risk_labels.keyword_signal)과 같다: 규칙이 없으면 '미판정' = none, 말이나 화면 글자를 실제로 못 본 곳이 있으면
+    '일부 분석' = partial. 장면 수로 짐작하지 않고 엔진이 적은 rule_scan.unchecked 만 본다. 기록이 없는 옛 결과는 칸을 내지 않는다.
+    message 는 화면 글자를 일부만 읽었을 때만. 화면이 없는 파일은 읽을 화면 글자가 없다(엔진은 못 읽음으로 적는다)."""
+    rule, cov = report.get("rule_scan"), (report.get("meta") or {}).get("screen_coverage")
+    missed = rule.get("unchecked") if isinstance(rule, dict) else None
+    if missed is None:
+        return None
+    if not isinstance(missed, list):   # 형식이 틀리면 다 봤다고 하지 않는다
+        return {"scope": "partial"}
+    text = {"screen_text", "screen_text_limit"}
+    if isinstance(cov, dict) and cov.get("scope") == "no_screen":
+        missed = [m for m in missed if m not in text]
+    if not missed:
+        return None
+    if "rules" in missed:
+        return {"scope": "none"}
+    read = rule.get("screen_read")
+    some = isinstance(read, dict) and type(read.get("checked")) is int and read["checked"] > 0   # 한 장도 못 읽었으면 "일부 장면에서만 확인"이 아니다
+    return {"scope": "partial", **({"message": SCREEN_TEXT_MSG} if some and text & {m for m in missed if isinstance(m, str)} else {})}
 
 
 def _low_notes(scoring, frames) -> list:
@@ -1040,7 +1066,7 @@ def _check_summary(out, report, unexplained=False) -> dict:
                                      "no_screen" if no_screen else "partial" if screen in ("partial", "none") else screen or "unknown",
                                      "partial" if music_left else "unknown" if music_unknown else "full") for i in out["items"]}
     left = set(scopes.values())
-    if unexplained or screen in ("partial", "none") or music_left or left & {"partial", "required_missing"} \
+    if unexplained or screen in ("partial", "none") or music_left or "keyword_check" in out or left & {"partial", "required_missing"} \
             or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes") or "undecided" in left:
