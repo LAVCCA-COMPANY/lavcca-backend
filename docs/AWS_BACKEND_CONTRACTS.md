@@ -84,7 +84,16 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - 그런 항목이 있으면 `not_covered` 에 `{"check": "media", "reason": "not_provided"}` 가 붙고 `all_checked` 는 `false` 다. 안내 문장은 `check_summary.message` 를 쓴다. `scope: "full"` 인데 `check_status` 가 `partially_checked` 인 항목의 상태 표시는 "검사 완료 (지원하지 않는 검사 제외)"(PM 84차)다.
 - 맨 위 `scope` 가 `complete` 면 모든 항목은 `full` 이거나 `none`(요청하지 않음·제공하지 않음)이다.
 
-**키워드 확인 범위 `keyword_check`(선택, PM 84차, 미배포):** `{"scope": "partial"|"none"[, "message"]}`. 말이나 화면 글자에 실제로 보지 못한 곳이 있으면 `partial`(PDF·MD의 "일부 분석"), 확인하지 못했으면 `none`("미판정"). 이때 `check_summary.scope` 는 `partial` 이다. `message` 는 화면 글자를 일부만 읽었을 때만 있고 받은 글자 그대로 쓴다. 장면 수로 짐작하지 않고 엔진 기록(`rule_scan.unchecked`)만 본다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 다 확인했거나 기록이 없는 옛 결과에는 칸이 없다 — 칸이 없다고 "모두 확인함"이라고 쓰지 않는다. 등급·히트·항목 범위는 바꾸지 않는다.
+**키워드 확인 범위 `keyword_check`(선택, PM 83차 문구, 미배포):** `{"scope", "message"}`. 다 확인한 기록이 있을 때만 칸이 없다. `message` 는 받은 글자 그대로 한 번 쓴다(보조 문구가 이미 들어 있다).
+
+| `scope` | 뜻(엔진 기록 `rule_scan`) | `check_summary.scope` |
+|---|---|---|
+| `failed` | 키워드 규칙이 없어 검사하지 못함(`rules`) | `partial` |
+| `screen_unread` | 화면 글자를 한 장면도 읽지 못함(읽은 장면 수가 0으로 적혀 있을 때만) | `partial` |
+| `partial` | 말이나 화면 글자의 일부를 못 봄. 화면 글자를 못 읽었는데 읽은 장면 수 기록이 없는 경우 포함 | `partial` |
+| `unknown` | 기록이 없는 옛 결과(v2.4.2 포함)이거나 형식이 틀림 | 다른 미완료가 없으면 `unknown`(`complete` 가 되지 않는다) |
+
+장면 수로 짐작하지 않는다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 등급·히트·`item_scopes` 는 바꾸지 않는다. **배포 순서: 이 칸과 네 값을 아는 웹 → API.** 칸이 아예 없는 응답은 새 서버의 "다 확인함"과 이 칸을 모르는 옛 서버를 가를 수 없으므로, 칸이 없다고 "모두 확인함"이라고 쓰지 않는다.
 
 **횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 
