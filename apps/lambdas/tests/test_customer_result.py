@@ -1616,6 +1616,11 @@ def test_all_speech_lost_with_a_screen_risk_is_a_partial_result_and_is_charged(e
     assert "SAFE" not in {i["level"] for i in out["items"]} and out["axes"]["B"]["level"] is None and out["check_summary"]["scope"] == "partial"
     assert out["undecided_notes"] == [{"kind": "speech_failed", "message": cr.UNDECIDED_MSG["speech_failed"]}]   # '일부 발화' 문장과 겹치지 않는다
     assert not cr.system_partial(job, out, jr, rep) and not cr.no_valid_judgment(job, out, rep)
+    # 화면이 아닌 곳(제목)에서 나온 위험만 있으면 이 규칙이 아니라 예전 한도 규칙(응답 유실 면제)
+    for h in rep["risk_scoring"]["hits"]:
+        h.update(location="title", start_sec=None, end_sec=None)
+    title = cr.build(job, rep, jr)
+    assert _item_of(title, "A03")["level"] == "DANGER" and cr.system_partial(job, title, jr, rep) is bool(meta)
     # 말을 일부라도 판정했으면 예전 문장과 예전 한도 규칙(응답 유실 면제)
     rep["risk_scoring"].update(failed_axes=["B"], scan_scope={"speech": {"status": "partial", "failed_axes": ["B"]}, "frames": {"status": "checked"}})
     some = cr.build(job, rep, jr)

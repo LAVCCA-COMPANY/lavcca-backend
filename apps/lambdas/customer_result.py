@@ -693,7 +693,8 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
         return False
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
     # PM 89차 1절: 말 판정이 모두 실패했어도 화면에서 확인한 위험을 준 결과는 차감한다(응답 유실이어도)
-    if _speech_failed(report.get("risk_scoring") or {}) and any(h["axis"] in AXIS_NAME and h["item_id"] != ITEM_ID["B03"] for h in out["hits"]):
+    if _speech_failed(report.get("risk_scoring") or {}) and any(h["axis"] in AXIS_NAME and h["item_id"] != ITEM_ID["B03"]
+                                                                  and any(o["location"] == "frame" for o in h["occurrences"]) for h in out["hits"]):
         return False
     cov = out["coverage"]
     missing = [i["item_id"] for i in cov["incomplete_items"]]
