@@ -454,3 +454,30 @@ def test_every_api_switch_is_in_the_template_or_listed():
     missing = {n for n in names - by_hand - by_runtime if not re.search(rf"^\s+{n}:", template, re.M)}
     assert not missing, missing
     assert by_hand <= names and not {n for n in by_hand if re.search(rf"^\s+{n}:", template, re.M)}
+
+
+# ── PM 99차 C08: 같은 작업이 화면마다 다른 상태로 보이지 않는다 ─────────────────────────
+def _held_only(r, j):
+    """옛 엔진이 ok 로 끝낸 결과인데, 하나뿐인 위험의 근거와 인용이 모두 비었다 → 고객 결과는 partial."""
+    r["risk_scoring"]["hits"] = [dict(h, score_note="", evidence="", flags=["evidence_missing"]) for h in r["risk_scoring"]["hits"]]
+
+
+@pytest.mark.parametrize("status,case,mutate", [("ok", "ok_copyright_care", None), ("ok", "ok_copyright_care", _held_only),
+                                                ("partial", "partial_b_failed", None), ("partial", "c_only_uncertain", None)])
+def test_job_result_and_files_say_the_same_status(status, case, mutate):
+    seen = {route: _call(status, case, route=route, mutate=mutate)[1]["status"] for route in ("", "/result", "/files")}
+    assert len(set(seen.values())) == 1, seen
+    assert seen[""] == ("partial" if mutate else status)
+
+
+@pytest.mark.parametrize("mutate,want", [(_lost, "failed"), (_lost_copyright_ok, "checked")])
+def test_failed_job_tells_whether_the_copyright_check_finished(monkeypatch, mutate, want):
+    """새 워커는 전 항목 미판정을 failed 로 끝낸다 — 과거 partial 과 같은 선택 칸을 싣는다. 등급은 여전히 주지 않는다."""
+    monkeypatch.setenv("OUTPUT_BUCKET", "lake")
+    real = api._job_by_owner
+    monkeypatch.setattr(api, "_job_by_owner", lambda *a, **k: dict(real(*a, **k), report_prefix="s3://lake/ai-output/j1/"))
+    code, res = _call("failed", route="/result", error="LLM_RESULT_UNKNOWN: x", mutate=mutate)
+    assert (code, res["status"], res["copyright"]["check_status"], res["copyright"]["status"], res["copyright"]["level"]) == (200, "failed", want, "failed", None)
+    monkeypatch.setattr(api, "_load_internal", lambda job: (_ for _ in ()).throw(TimeoutError("x")))
+    code, res = _call("failed", route="/result", error="LLM_RESULT_UNKNOWN: x", mutate=mutate)
+    assert code == 200 and "check_status" not in res["copyright"]                # 읽지 못하면 단정하지 않는다

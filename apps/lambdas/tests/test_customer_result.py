@@ -2158,3 +2158,34 @@ def test_only_one_missing_side_still_keeps_the_hit(change):
     rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[h])
     out = cr.build(_job("j1"), rep, jr)
     assert [x["hit_level"] for x in out["hits"]] == ["ALERT"] and out["axes"]["A"]["level"] == "ALERT"
+
+
+# ── PM 99차 C01~C06: 화면 위험의 보류(15번 계약) ──
+def _screen_hit(**over):
+    return {**_hit("A03L07", "A03", 60.0, "ALERT", 5.0, 6.0, loc="frame"), "evidence_media": "frames", **over}
+
+
+@pytest.mark.parametrize("over,flag", [({"score_note": ""}, "score_note_missing"), ({"evidence": ""}, "evidence_missing")], ids=["근거만 빔", "인용만 빔"])
+def test_a_screen_risk_missing_only_one_side_keeps_its_grade(over, flag):
+    rep, jr = _engine(items={"A03": _item(level="ALERT")}, hits=[_screen_hit(**over, flags=[flag])], version="risk-labels/v2.4.2")
+    rep["risk_scoring"]["visual"] = {"status": "ok"}
+    out = cr.build(_job("j1"), rep, jr)
+    a03, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A03"]]
+    assert (a03["level"], a03["needs_review"], a03["hit_count"], out["axes"]["A"]["level"]) == ("ALERT", True, 1, "ALERT")
+
+
+@pytest.mark.parametrize("others", ["없음", "같은 항목의 확인된 위험", "다른 항목의 확인된 위험"])
+def test_a_screen_risk_with_neither_side_is_undecided_not_safe(others):
+    held = _screen_hit(score_note="", evidence="", flags=["evidence_missing"])
+    good = {"없음": [], "같은 항목의 확인된 위험": [_hit("A03L01", "A03", 60.0, "ALERT", 1.0, 2.0)], "다른 항목의 확인된 위험": [_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)]}[others]
+    rep, jr = _engine(items={"A03": _item(level="ALERT"), **({"A01": _item(level="ALERT")} if others.startswith("다른") else {})}, hits=[held, *good], version="risk-labels/v2.4.2")
+    rep["risk_scoring"]["visual"] = {"status": "ok"}
+    before = json.dumps(rep, ensure_ascii=False, sort_keys=True)
+    out = cr.build(_job("j1"), rep, jr)
+    a03, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A03"]]
+    assert json.dumps(rep, ensure_ascii=False, sort_keys=True) == before and a03["needs_review"] is True
+    assert a03["level"] == ("ALERT" if others.startswith("같은") else None) and len(out["hits"]) == len(good)
+    assert out["axes"]["A"]["level"] == ("ALERT" if good else None)          # 남은 위험은 그대로, 없으면 SAFE 가 아니라 등급 없음
+    assert out["check_summary"]["all_checked"] is False and out["check_summary"]["risk_found"] is bool(good)
+    if not good:
+        assert (out["status"], a03["check_status"], out["check_summary"]["scope"]) == ("partial", "pending_review", "undecided")
