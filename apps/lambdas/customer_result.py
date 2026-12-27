@@ -358,9 +358,12 @@ def _copyright(job, report, job_result) -> dict:
     cr = report.get("copyright")
     raw = str(((cr.get("summary") or {}) if isinstance(cr, dict) else {}).get("overall_risk_level") or "").upper()
     level = CR_LEVEL.get(raw)
+    b03 = ((report.get("risk_scoring") or {}).get("items") or {}).get("B03")
+    # 이미지 검색을 끝내지 못했고 찾은 것도 없으면 엔진은 요약에 SAFE 를 남긴 채 B03 만 실패로 적는다(PM 65차 6절) → 검사 실패로 읽는다
+    unfinished = level == "SAFE" and isinstance(b03, dict) and b03.get("status") == "NOT_CHECKED" and b03.get("status_reason") == "copyright_failed"
     if not requested:
         status = "not_requested"
-    elif job_result.get("copyright_ok") is True and level in LEVELS:
+    elif job_result.get("copyright_ok") is True and level in LEVELS and not unfinished:
         status = "ok"
     else:
         status = "failed"
