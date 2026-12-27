@@ -1979,7 +1979,7 @@ def test_sound_only_copyright_is_safe_only_when_the_music_check_finished(raw, mu
     b03 = _by(out, "B03")
     assert (out["copyright"]["level"], b03["level"]) == (level, level)
     assert (out["copyright"]["status"], b03["check_status"]) == (("ok", "checked") if level else ("failed", "failed"))
-    assert cr.copyright_checked(job, rep, jr) is bool(level) and not cr.system_partial(job, out, jr, rep)   # 면제로 바뀌지 않는다
+    assert cr.copyright_checked(job, rep, {**jr, "job_id": job["id"]}) is bool(level) and not cr.system_partial(job, out, jr, rep)   # 면제로 바뀌지 않는다
     if level is None:
         assert cr.system_partial({**job, "error": "LLM_RESULT_UNKNOWN"}, out, jr, rep)   # 승인된 응답 유실 면제는 그대로
     if level is None:

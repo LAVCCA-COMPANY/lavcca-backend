@@ -1022,10 +1022,14 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
 
 
 def copyright_checked(job: dict, report: dict, job_result: dict) -> bool | None:
-    """저장된 원본 기준으로 저작권 검사가 유효하게 끝났나. 요청하지 않았거나 기록을 읽을 수 없으면 None(단정하지 않는다)."""
+    """저장된 원본 기준으로 저작권 검사가 유효하게 끝났나. 요청하지 않았거나 기록을 읽을 수 없으면 None(단정하지 않는다).
+    다른 작업의 원본, 지원하지 않는 판, 끝났는지 적은 칸(copyright_ok)이 없는 원본도 None 이다(PM 100차 C13·C14)."""
     try:
+        _check_version(report)
+        if job_result["job_id"] != job["id"] or type(job_result["copyright_ok"]) is not bool:
+            return None
         cr = _copyright(job, report, job_result)
-    except (KeyError, TypeError, AttributeError, ConversionError):
+    except (KeyError, TypeError, AttributeError, ConversionError, LegacyResult):
         return None
     return None if cr["status"] == "not_requested" else cr["status"] == "ok"
 
