@@ -1319,6 +1319,7 @@ UNREAD = {"speech": {"status": "failed"}, "frames": {"status": "not_checked"}}
     ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, UNREAD, False, True),  # 말도 화면도 못 봤다
     ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, {**UNREAD, "speech": {"status": "partial"}}, False, False),
     ({"B01": _item("UNCERTAIN", None, "CARE")}, UNREAD, False, False),   # 일부만 봤어도 찾은 위험은 유효하다
+    ({c: _item("NOT_CHECKED", "no_checkable_media", None) for c in cr.ITEMS if c[0] != "C" and c != "B03"}, None, False, False),   # 볼 매체가 없던 파일
     ({}, None, True, False)])                                            # 저작권 등급이 나왔다 → 전처럼 차감
 def test_partial_without_any_valid_judgment_can_skip_the_daily_limit(items, scan, copyright_, want):
     base = {c: _item("UNCERTAIN", None, "UNKNOWN") for c in cr.ITEMS if c[0] != "C" and c != "B03"}

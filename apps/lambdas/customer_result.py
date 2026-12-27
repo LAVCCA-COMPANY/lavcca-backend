@@ -691,9 +691,11 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
 
 
 def no_valid_judgment(out: dict, report: dict) -> bool:
-    """build 가 낸 부분 분석(out)에 유효한 A·B 위험 판정이 하나도 없나 — 안내·참고 정보만 있는 결과는 일일 한도 면제 후보다(PM 83차).
+    """build 가 낸 부분 분석(out)에 유효한 A·B 위험 판정이 하나도 없나 — 안내·참고 정보만 있는 결과는 일일 한도 면제 후보다(PM 83·86차).
+    볼 매체가 있었는데 판정을 못 한 항목이 있어야 한다: 전부 검사 대상이 아니었으면(미지원·미요청) 시스템 원인이 아니라 전처럼 차감한다.
     유효 = CARE 이상 등급, 또는 실제로 본 SAFE. 저작권(B03) 등급이 나왔으면 전처럼 차감한다. 본 기록이 없던 옛 엔진의 SAFE 도 전처럼 유효로 센다."""
-    if out["status"] != "partial":
+    if out["status"] != "partial" or not any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["check_status"] in INCOMPLETE
+                                             for i in out["items"]):
         return False
     eng, scan = report["risk_scoring"]["items"], report["risk_scoring"].get("scan_scope")
     seen = [m.get("status") in ("checked", "partial") for k in ("speech", "frames") if isinstance(scan, dict) and isinstance(m := scan.get(k), dict)]
