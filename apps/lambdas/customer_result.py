@@ -153,7 +153,15 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary"}
+# PM 83차 확정 문구. 서버가 기록으로 가른 상태에만 붙인다(프론트는 추측하지 않는다). 뒤에 공통 보조 문구가 붙는다
+KEYWORD_MSG = {k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in {
+    "screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.",
+    "failed": "키워드 검사를 완료하지 못했습니다.",
+    "partial": "일부 키워드를 확인하지 못했습니다.",
+    "unknown": "키워드 검사 여부를 확인할 수 없습니다."}.items()}
+# 화면 글자를 일부만 읽었을 때(PM 84차). 엔진 PDF·MD 의 문장과 글자까지 같아야 한다 — 보조 문구가 이미 들어 있어 덧붙이지 않는다
+KEYWORD_MSG["screen_partial"] = "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary", "keyword_check"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
@@ -690,6 +698,39 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
             and (not err or err.startswith("NATAM 일부 미검사")) and TIER2_HELD not in err)
 
 
+def _system_undecided(code: str, v: dict, scoring: dict, cut: bool) -> bool:
+    """이 항목을 판정하지 못한 까닭이 시스템 실패라고 엔진이 적어 두었나(PM 86차). 모델이 판정 불가로 답함, 화면을 뽑지 못함(no_frames), 기록 없음은 False.
+    장르 실패와 모델의 판정 불가가 한 항목에 겹치면 True 다: 장르 실패만으로도 그 항목은 유효하지 않다."""
+    genre, axes = scoring.get("genre_status"), scoring.get("failed_axes")
+    missing = genre.get("unchecked_labels") if isinstance(genre, dict) and genre.get("status") == "failed" else None
+    return (v.get("status_reason") == "evaluation_failed" or v.get("status") != "UNCERTAIN" and (v.get("visual_unchecked") or {}).get("reason") == "evaluation_failed"
+            or isinstance(axes, list) and code[0] in axes or isinstance(missing, dict) and code in missing
+            or cut and v.get("status") == "CHECKED")   # 엔진은 나머지를 다 봤고, 전사 응답이 잘린 구간 때문에 등급을 거뒀다
+
+
+def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
+    """build 가 낸 부분 분석(out)이 시스템 원인으로 유효한 A·B 위험 판정을 하나도 주지 못했나 — 일일 한도 면제 후보(PM 83·86차).
+    판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 입력 문제(전사 응답 잘림이 아닌 빈 구간)·모델의 판정 불가·
+    실행 중 한도 도달(PM 결정 전)·원인 기록 없음이 섞이면 전처럼 차감한다. 공급자 응답 유실은 system_partial 이 다룬다.
+    유효 = CARE 이상 등급, 또는 실제로 본 SAFE. 저작권(B03) 등급이 나왔으면 전처럼 차감한다. 본 기록이 없던 옛 엔진의 SAFE 도 전처럼 유효로 센다."""
+    if out["status"] != "partial":
+        return False
+    scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
+    meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
+    eng, scan = scoring["items"], scoring.get("scan_scope")
+    seen = [m.get("status") in ("checked", "partial") for k in ("speech", "frames") if isinstance(scan, dict) and isinstance(m := scan.get(k), dict)]
+    unseen = len(seen) == 2 and not any(seen)   # 말도 화면도 보지 못했다고 적혀 있다
+    mine = [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
+    if any(i["level"] is not None and (i["level"] in RISKY or c == "B03" or not unseen and eng[c].get("checked_labels") != []) for c, i in mine):
+        return False
+    undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
+    gaps = scoring.get("transcript_gaps") or []   # build 가 목록임을 확인했다
+    if str(job.get("error") or "").startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded") \
+            or not all(isinstance(g, dict) and g.get("reason") == "transcript_truncated" for g in gaps):
+        return False
+    return bool(undecided) and all(_system_undecided(c, eng[c], scoring, bool(gaps)) for c in undecided)
+
+
 def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
     """과거 partial 작업의 필수 분석이 전부 미판정이었나. 리포트 상태·항목 15개·워커 기록이 모두 그렇게 말할 때만 True —
     하나라도 없거나 어긋나면 False(기존 동작 그대로). 저작권 결과는 따로 본다: 유효하면 B03 만 저작권 등급으로 채워져 있어야 한다."""
@@ -858,6 +899,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["check_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status):
         out["undecided_notes"] = undecided
+    if keyword := _keyword_check(report):
+        out["keyword_check"] = keyword
     out["check_summary"] = _check_summary(out, report, unexplained)
     _check_shape(out)
     return out
@@ -913,6 +956,33 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
     if scope == "none" and visual_status in VISUAL_FAILED:
         return {"scope": scope, "message": SCREEN_NONE_MSG}
     return None
+
+
+def _keyword_check(report) -> dict | None:
+    """키워드 확인(말·화면 글자)을 다 했다고 말할 수 없을 때만 {"scope", "message"}(PM 83차). 등급·히트는 바꾸지 않는다.
+    장면 수로 짐작하지 않고 엔진이 적은 rule_scan.unchecked 만 본다. failed = 키워드 규칙이 없어 검사하지 못함, screen_unread = 화면 글자를
+    한 장면도 읽지 못함, screen_partial = 화면 글자를 일부 장면에서만 읽음(조건은 엔진 keyword_signal 과 같다. 말도 일부 못 들은 것은
+    undecided_notes 가 따로 알린다), partial = 그 밖에 말이나 화면 글자의 일부를 못 봄, unknown = 기록이 없는 옛 결과이거나 형식이 틀림.
+    화면이 없는 파일은 읽을 화면 글자가 없다(엔진은 못 읽음으로 적는다)."""
+    rule, cov = report.get("rule_scan"), (report.get("meta") or {}).get("screen_coverage")
+    missed = rule.get("unchecked") if isinstance(rule, dict) else None
+    if not isinstance(missed, list) or not all(isinstance(m, str) for m in missed):
+        scope = "unknown"
+    else:
+        if isinstance(cov, dict) and cov.get("scope") == "no_screen":
+            missed = [m for m in missed if m not in ("screen_text", "screen_text_limit")]
+        read = rule.get("screen_read")
+        if not missed:
+            return None
+        n = read.get("checked") if isinstance(read, dict) and type(read.get("checked")) is int else None   # 읽은 장면 수. 기록이 없으면 단정하지 않는다
+        text = set(missed) & {"screen_text", "screen_text_limit"}
+        if "rules" in missed:
+            scope = "failed"
+        elif text and n is not None and n > 0:
+            scope = "screen_partial"
+        else:   # 말도 일부 못 들었으면 화면만의 문제가 아니다
+            scope = "screen_unread" if n == 0 and text == set(missed) else "partial"
+    return {"scope": scope, "message": KEYWORD_MSG[scope]}
 
 
 def _low_notes(scoring, frames) -> list:
@@ -1042,13 +1112,13 @@ def _check_summary(out, report, unexplained=False) -> dict:
     scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),
                                      "no_screen" if no_screen else "partial" if screen in ("partial", "none") else screen or "unknown",
                                      "partial" if music_left else "unknown" if music_unknown else "full") for i in out["items"]}
-    left = set(scopes.values())
-    if unexplained or screen in ("partial", "none") or music_left or left & {"partial", "required_missing"} \
+    left, keyword = set(scopes.values()), (out.get("keyword_check") or {}).get("scope")
+    if unexplained or screen in ("partial", "none") or music_left or keyword not in (None, "unknown") or left & {"partial", "required_missing"} \
             or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
         scope = "partial"
     elif todo or out.get("undecided_notes") or "undecided" in left:
         scope = "undecided"
-    elif unasked is None or "unknown" in left or music_unknown or not (screen == "full" or no_screen):
+    elif unasked is None or keyword == "unknown" or "unknown" in left or music_unknown or not (screen == "full" or no_screen):
         scope = "unknown"
     else:
         scope = "complete"
