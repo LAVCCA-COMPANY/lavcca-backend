@@ -206,6 +206,27 @@ def test_result_limit_and_transcript_gaps_are_partial_not_500(case):
     assert _call("partial", case, error=None)[1]["display_status"] == "done_partial"
 
 
+@pytest.mark.parametrize("name", ["report", "job_result"])
+@pytest.mark.parametrize("bad", [None, b"", b"{", b"[]", b'"x"'])
+@pytest.mark.parametrize("st", ["ok", "partial"])
+def test_lost_or_broken_original_is_never_shown_as_done(name, bad, st):   # PM 90차 C12: 목록·상세·결과가 서로 다른 말을 하지 않는다
+    _call(st)
+    key = f"ai-output/j1/_internal/{name}.json"
+    class Gone(Exception): response = {"Error": {"Code": "NoSuchKey"}}
+    real = api._clients["s3"].get_object
+    def get(**k):
+        if k["Key"] != key:
+            return real(**k)
+        if bad is None:
+            raise Gone()
+        return {"Body": __import__("io").BytesIO(bad)}
+    api._clients["s3"].get_object = get
+    detail, result = (api.handler(_ev("GET", "/jobs/j1" + r)) for r in ("", "/result"))
+    assert (detail["statusCode"], json.loads(detail["body"])["display_status"], result["statusCode"]) == (200, "failed", 500)
+    listed = json.loads(api.handler(_ev("GET", "/jobs"))["body"])["jobs"]
+    assert [j["display_status"] for j in listed if j["job_id"] == "j1"][0] in ("finished", "failed")   # 목록은 완료라고 단정하지 않는다
+
+
 def test_result_out_of_contract_is_500_not_safe(capsys):
     code, body = _call("ok", route="/result", mutate=lambda r, j: r["risk_scoring"]["items"].pop("C02"))
     assert code == 500 and body["code"] == "INTERNAL"

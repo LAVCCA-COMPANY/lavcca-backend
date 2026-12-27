@@ -1582,9 +1582,56 @@ def test_check_notes_say_count_or_time_is_unknown_and_change_nothing_else():   #
     assert "check_notes" not in made(start=None, loc="title")   # 제목·설명에는 원래 시각이 없다
 
 
+def _item_of(out, code):
+    return next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID[code])
+
+
+@pytest.mark.parametrize("flag", ["evidence_missing", "reason_missing", "score_note_missing"])
+def test_a_confirmed_risk_with_a_missing_ground_keeps_its_grade_and_says_so(flag):   # PM 89차 1·2절
+    def made(level="DANGER", counted=True, flags=(flag,)):
+        h = dict(_hit("A03L07", "A03", 80.0 if level != "SAFE" else 5.0, level, 3.0, 4.0, "frame"), counted=counted, flags=list(flags), manual_review=True)
+        return _summary(items={"A03": _item(level=level)}, hits=[h])
+    got = made()
+    assert [(n["kind"], n["message"]) for n in got["check_notes"]] == [("evidence_missing", cr.CHECK_NOTE_MSG["evidence_missing"])]
+    assert _item_of(got, "A03")["level"] == "DANGER" and got["hits"][0]["needs_review"] is True
+    assert "check_notes" not in made(level="SAFE") and "check_notes" not in made(counted=False) and "check_notes" not in made(flags=())
+
+
+def _speech_lost(hits, items):
+    rep, jr = _engine(requested=False, version="risk-labels/v2.4.2", hits=hits,
+                      items={**{c: _item("NOT_CHECKED", "evaluation_failed", None, unchecked=()) for c in cr.ITEMS if c != "B03"}, **items})
+    rep["risk_scoring"].update(evaluation_status="partial", failed_axes=["A", "B", "C"], visual={"status": "ok", "uncertain": []},
+                               scan_scope={"speech": {"status": "failed", "reason": "evaluation_failed"}, "frames": {"status": "checked"}})
+    return rep, jr
+
+
+@pytest.mark.parametrize("error,meta", [("NATAM 일부 미검사: A·B·C축 판정 실패", {}), ("LLM_RESULT_UNKNOWN: LLM 결과 불명확", {"llm_result_unknown": [{"stage": "risk"}]})])
+def test_all_speech_lost_with_a_screen_risk_is_a_partial_result_and_is_charged(error, meta):   # PM 89차 1·2절
+    risk = _hit("A03L07", "A03", 80.0, "DANGER", 3.0, 4.0, "frame")
+    rep, jr = _speech_lost([risk], {"A03": _item("UNCERTAIN", "evaluation_failed", "DANGER")})
+    rep["meta"].update(meta)
+    job = dict(_job("j1", "partial", requested=False), error=error)
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and _item_of(out, "A03")["level"] == out["axes"]["A"]["level"] == "DANGER" and len(out["hits"]) == 1
+    assert "SAFE" not in {i["level"] for i in out["items"]} and out["axes"]["B"]["level"] is None and out["check_summary"]["scope"] == "partial"
+    assert out["undecided_notes"] == [{"kind": "speech_failed", "message": cr.UNDECIDED_MSG["speech_failed"]}]   # '일부 발화' 문장과 겹치지 않는다
+    assert not cr.system_partial(job, out, jr, rep) and not cr.no_valid_judgment(job, out, rep)
+    # 말을 일부라도 판정했으면 예전 문장과 예전 한도 규칙(응답 유실 면제)
+    rep["risk_scoring"].update(failed_axes=["B"], scan_scope={"speech": {"status": "partial", "failed_axes": ["B"]}, "frames": {"status": "checked"}})
+    some = cr.build(job, rep, jr)
+    assert [n["kind"] for n in some["undecided_notes"]] == ["speech"] and cr.system_partial(job, some, jr, rep) is bool(meta)
+
+
+@pytest.mark.parametrize("scan", [None, "깨짐", {"speech": None}, {"speech": "failed"}, {"speech": {"status": "checked"}}])
+def test_all_speech_lost_needs_the_engine_record(scan):
+    assert cr._speech_failed({"scan_scope": scan}) is False and cr._speech_failed({}) is False
+
+
 def test_fixed_sentences_of_pm_80():
     assert cr.CHECK_NOTE_MSG == {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
-                                 "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
+                                 "time_unknown": "정확한 발생 시각을 확인하지 못했습니다.",
+                                 "evidence_missing": "확인된 위험이 있으나 일부 판정 근거를 확인하지 못했습니다. 추가 검토가 필요합니다."}   # PM 89차 2절
+    assert cr.UNDECIDED_MSG["speech_failed"] == "영상 속 말을 판정하지 못했습니다. 확인하지 못한 말이 안전하다는 뜻은 아닙니다."
     assert cr.MUSIC_OFF_MSG == "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
     assert cr.REQUESTED_DONE_MSG == "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
 
@@ -1685,8 +1732,10 @@ def test_an_item_with_nothing_left_still_needs_the_record_of_what_was_seen(mediu
     assert base["check_summary"]["scope"] == "complete"
     if scope != "full":
         assert out["check_summary"]["scope"] == scope and out["check_summary"]["all_checked"] is False and "message" not in out["check_summary"]
-    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "undecided_notes")}
     assert drop(out) == drop(base)   # 등급·히트·상태는 그대로
+    lost = medium == "speech" and rec == {"status": "failed"}   # 말 판정이 모두 실패했다는 기록만 안내를 붙인다(PM 89차 2절)
+    assert [n["kind"] for n in out.get("undecided_notes", [])] == ["speech_failed"] * lost and "undecided_notes" not in base
 
 
 def test_no_scan_record_at_all_is_unknown_and_a_file_without_a_screen_needs_only_speech():

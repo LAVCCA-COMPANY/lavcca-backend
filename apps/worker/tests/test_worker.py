@@ -885,6 +885,23 @@ def test_meta_result_unknown_with_transient_gap_is_partial_not_retry(tmp_path, m
     assert res["quality"]["llm_result_unknown"] == ["risk"]
 
 
+@pytest.mark.parametrize("unknown", [None, UNK])
+@pytest.mark.parametrize("level,want", [("DANGER", "partial"), (None, "failed")])
+def test_screen_risk_survives_when_all_speech_judging_failed(tmp_path, monkeypatch, unknown, level, want):   # PM 89차 1절
+    """세 축의 말 판정이 모두 실패해도 화면에서 확정한 등급이 있으면 일부 결과로 올린다. 없으면 전체 실패."""
+    def analyze(out):
+        rep, p = _partial_report(out, bool(unknown), ["A", "B", "C"])
+        rep["meta"]["llm_result_unknown"] = unknown or []
+        lost = {"status": "NOT_CHECKED", "status_reason": "evaluation_failed", "level": None}
+        rep["risk_scoring"] = {"items": {"A01": lost, "B01": lost, "C01": lost,
+                                         "A03": {"status": "UNCERTAIN", "status_reason": "evaluation_failed", "level": level} if level else lost}}
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0 if want == "partial" else 1, want) and "SAFE 로 읽지 말 것" in res["error"]
+    assert "retry_after_sec" not in res and (want == "failed" or res["outputs"]["json"] and res["outputs"]["md"])
+
+
 def test_meta_result_unknown_with_all_required_failed_is_failed(tmp_path, monkeypatch):
     def analyze(out):
         rep, p = _report(out, natam="failed", natam_transient=True)

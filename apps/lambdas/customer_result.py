@@ -167,11 +167,14 @@ LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
 # 일부 미판정 안내(PM 77차 5절). 문장은 PM 76차 확정, 엔진 PDF·MD 의 UNREAD_SIGNAL_KO 와 글자까지 같다
 UNREAD_REASON = "판정 결과 일부를 읽지 못함"   # 엔진 risk_labels.UNREAD_KO
-UNDECIDED_MSG = {"speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
+UNDECIDED_MSG = {"speech_failed": "영상 속 말을 판정하지 못했습니다. 확인하지 못한 말이 안전하다는 뜻은 아닙니다.",   # 말 판정이 모두 실패한 결과에만(PM 89차 2절)
+                 "speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
                  "screen": "일부 화면을 판정하지 못했습니다. 판정하지 못한 화면이 안전하다는 뜻은 아닙니다."}
 # 히트에 덧붙는 안내(PM 80차 확정 문장). 엔진 PDF·MD 의 COUNT_NOTE_KO·TIME_NOTE_KO 와 글자까지 같다
 CHECK_NOTE_MSG = {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
-                  "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
+                  "time_unknown": "정확한 발생 시각을 확인하지 못했습니다.",
+                  "evidence_missing": "확인된 위험이 있으나 일부 판정 근거를 확인하지 못했습니다. 추가 검토가 필요합니다."}   # PM 89차 2절
+MISSING_FLAGS = {"evidence_missing", "reason_missing", "score_note_missing"}   # 엔진 risk_labels.MISSING_FLAGS 와 같다
 MUSIC_OFF_MSG = "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
 REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
 # 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
@@ -689,6 +692,9 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     if out["status"] != "partial":
         return False
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
+    # PM 89차 1절: 말 판정이 모두 실패했어도 화면에서 확인한 위험을 준 결과는 차감한다(응답 유실이어도)
+    if _speech_failed(report.get("risk_scoring") or {}) and any(h["axis"] in AXIS_NAME and h["item_id"] != ITEM_ID["B03"] for h in out["hits"]):
+        return False
     cov = out["coverage"]
     missing = [i["item_id"] for i in cov["incomplete_items"]]
     if ITEM_ID["B03"] in missing and why not in SYSTEM_COPYRIGHT_REASONS:
@@ -1088,7 +1094,8 @@ def _check_notes(scoring, frames) -> list:
             continue
         flags = h["flags"] if isinstance(h.get("flags"), list) else []
         kinds = {"count_unknown": "count_missing" in flags or "count_invalid" in flags,
-                 "time_unknown": spot["location"] is None and spot["start_sec"] is None}
+                 "time_unknown": spot["location"] is None and spot["start_sec"] is None,
+                 "evidence_missing": h.get("level") in RISKY and any(f in flags for f in MISSING_FLAGS)}
         for kind in (k for k in CHECK_NOTE_MSG if kinds[k]):
             row = out.setdefault((h["item"], kind), {"item_code": h["item"], "kind": kind, "occurrences": []})
             if spot not in row["occurrences"]:
@@ -1136,6 +1143,13 @@ def _check_summary(out, report, unexplained=False) -> dict:
             **({"message": REQUESTED_DONE_MSG} if scope == "complete" and gone else {})}   # 요청된 검사를 실제로 마친 기록이 있을 때만(PM 80차)
 
 
+def _speech_failed(scoring) -> bool:
+    """말 판정이 모두 실패했나. 엔진의 매체별 기록(scan_scope)만 믿는다 — 기록이 없는 옛 결과는 False."""
+    scan = scoring.get("scan_scope")
+    speech = scan.get("speech") if isinstance(scan, dict) else None
+    return isinstance(speech, dict) and speech.get("status") == "failed"
+
+
 def _undecided_notes(scoring, visual_status) -> list:
     """일부 미판정 안내 → [{kind, message}]. 등급·검사 상태는 바꾸지 않는다. 해당이 없으면 빈 목록(칸을 내지 않는다).
     조건은 엔진 PDF·MD 의 신호 줄(risk_labels.speech_signal·visual_signal)과 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다.
@@ -1149,7 +1163,9 @@ def _undecided_notes(scoring, visual_status) -> list:
     screen_unread = any(isinstance(u, dict) and u.get("item") is None for u in vis.get("uncertain") or [])
     unsure = any(isinstance(v, dict) and v.get("status") == "UNCERTAIN" and not (screen_unread and v.get("status_reason") == UNREAD_REASON)
                  for v in items.values())
-    kinds = {"speech": bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
+    lost = _speech_failed(scoring)
+    kinds = {"speech_failed": lost,   # 전부 못 한 것을 '일부'라고 하지 않는다
+             "speech": not lost and bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
              "screen": visual_status == "ok" and bool(True in held or vis.get("uncertain") or vis.get("held"))}
     return [{"kind": k, "message": UNDECIDED_MSG[k]} for k in UNDECIDED_MSG if kinds[k]]
 
