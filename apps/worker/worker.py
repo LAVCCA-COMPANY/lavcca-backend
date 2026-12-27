@@ -482,7 +482,10 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     unverified = [a for a in adjudicated if tier2_held_entry(a)]
     budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
-    permanent_n = len(unverified) - transient_n - budget_n
+    # 한 번에 물을 수 있는 수를 넘어 Tier2 에 묻지도 못한 문장은 adjudicated 에 없고 risk_scoring.tier2_hold.count 에만 있다(PM 95차 C45)
+    n = ((report.get("risk_scoring") or {}).get("tier2_hold") or {}).get("count")
+    unasked = max(0, n - len(unverified)) if type(n) is int else 0
+    permanent_n = len(unverified) - transient_n - budget_n + unasked
     _, bad_budget = split_optional(meta, "llm_budget_exceeded")
     _, bad_unknown = split_optional(meta, "llm_result_unknown")
     retry, fail = [], []

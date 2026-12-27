@@ -604,6 +604,18 @@ def tier2_held_entry(a) -> bool:
         a.get("adjudication") == "label_rejected" and a.get("severity") not in ("WARNING", "CAUTION", "NONE")))
 
 
+def _tier2_unsure(report) -> tuple:
+    """판정이 끝나지 않은 Tier2 문장이 있나 → (있음, 영향받은 항목 코드 집합). 집합이 None 이면 어느 항목인지 모른다 —
+    Tier2 라벨(L01~L12)과 위험 항목을 잇는 표가 없어, 엔진이 risk_scoring.tier2_hold.items 로 적어 준 것만 믿는다(PM 95차 C45)."""
+    two, rec = report.get("two_tier"), report["risk_scoring"].get("tier2_hold")
+    rows = two.get("adjudicated") if isinstance(two, dict) else None
+    rec = rec if isinstance(rec, dict) else {}
+    held = any(tier2_held_entry(a) for a in rows) if isinstance(rows, list) else False
+    codes = rec.get("items")
+    known = isinstance(codes, list) and codes and all(isinstance(c, str) and c in ITEMS for c in codes)
+    return held or bool(rec.get("count")), set(codes) if known else None
+
+
 # 고객 결과와 위험 등급에 쓰지 않는 호출(N-016, PM 59차): 사건 개요와 사실 주장 추출. 엔진이 단계와 용도를 함께 적은 이 짝만 믿는다 —
 # 단계 이름만으로는 다른 호출(논란 유형 분류 등)과 구분되지 않는다. OPTIONAL_PURPOSES(similar_index 의 사례 검색)와 달리 상태는 partial 로 남긴다
 SIDE_CALLS = {("other", "incident_summary"), ("stage1", "claims")}
@@ -858,10 +870,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
     side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and scoring["evaluation_status"] == "ok"
     # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
-    two_tier = report.get("two_tier")
-    adjudicated = two_tier.get("adjudicated") if isinstance(two_tier, dict) else None
-    held_only = (err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and isinstance(adjudicated, list)
-                 and any(tier2_held_entry(a) for a in adjudicated))
+    tier2_unsure = _tier2_unsure(report)[0]
+    held_only = err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and tier2_unsure
     hidden = (not side_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not side_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
     status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
@@ -913,7 +923,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["low_notes"] = notes
     if notes := _check_notes(scoring, version == "risk-labels/v2.4.2"):
         out["check_notes"] = notes
-    if undecided := _undecided_notes(scoring, vis_status):
+    if undecided := _undecided_notes(scoring, vis_status, tier2_unsure):
         out["undecided_notes"] = undecided
     if keyword := _keyword_check(report):
         out["keyword_check"] = keyword
@@ -1129,6 +1139,10 @@ def _check_summary(out, report, unexplained=False) -> dict:
     scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),
                                      "no_screen" if no_screen else "partial" if screen in ("partial", "none") else screen or "unknown",
                                      "partial" if music_left else "unknown" if music_unknown else "full") for i in out["items"]}
+    offered = dict(scopes)
+    held, touched = _tier2_unsure(report)
+    if held:   # "모두 확인했습니다"만 거둔다. 등급·축은 그대로다. 어느 항목인지 모르면 일부를 못 봤다고 단정하지 않고 범위를 모른다고 한다(PM 95차 C45)
+        scopes.update({c: "unknown" if touched is None else "partial" for c, s in scopes.items() if s == "full" and c != "B03" and (touched is None or c in touched)})
     left, keyword = set(scopes.values()), (out.get("keyword_check") or {}).get("scope")
     if unexplained or screen in ("partial", "none") or music_left or keyword not in (None, "unknown") or left & {"partial", "required_missing"} \
             or any(i["code"] == "B03" or i["check_reason"] not in undecided for i in todo) or (out["status"] == "partial" and not todo):
@@ -1142,7 +1156,7 @@ def _check_summary(out, report, unexplained=False) -> dict:
     gone = [("copyright", "not_requested")] if copyright_["status"] == "not_requested" else [("music", "not_provided")] if music_off else []
     if any(i["check_status"] == "unsupported" for i in out["items"]):
         gone.append(("items", "not_provided"))
-    if any(s == "full" and c != "B03" and eng[c].get("unchecked_labels") for c, s in scopes.items()):   # 항목은 다 봤지만 보지 않는 매체가 있다(PM 83차)
+    if any(s == "full" and c != "B03" and eng[c].get("unchecked_labels") for c, s in offered.items()):   # 항목은 다 봤지만 보지 않는 매체가 있다(PM 83차)
         gone.append(("media", "not_provided"))
     return {"scope": scope, "all_checked": scope == "complete" and not gone,
             "not_covered": [{"check": c, "reason": r, **({"message": MUSIC_OFF_MSG} if c == "music" else {})} for c, r in gone],
@@ -1158,9 +1172,10 @@ def _speech_failed(scoring) -> bool:
     return isinstance(speech, dict) and speech.get("status") == "failed"
 
 
-def _undecided_notes(scoring, visual_status) -> list:
+def _undecided_notes(scoring, visual_status, tier2_held=False) -> list:
     """일부 미판정 안내 → [{kind, message}]. 등급·검사 상태는 바꾸지 않는다. 해당이 없으면 빈 목록(칸을 내지 않는다).
     조건은 엔진 PDF·MD 의 신호 줄(risk_labels.speech_signal·visual_signal)과 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다.
+    tier2_held = 판정이 끝나지 않은 Tier2 문장이 있다(PM 95차 — 등급은 그대로 두고 알린다).
     화면을 통째로 못 본 경우는 '일부'가 아니다 — 항목의 visual_incomplete 와 screen_coverage 가 알린다."""
     vis, items = scoring.get("visual") or {}, scoring.get("items") or {}
     held = [h.get("location") == "frame" for h in scoring.get("hits") or [] if isinstance(h, dict) and h.get("status") == "hold"]
@@ -1173,7 +1188,7 @@ def _undecided_notes(scoring, visual_status) -> list:
                  for v in items.values())
     lost = _speech_failed(scoring)
     kinds = {"speech_failed": lost,   # 전부 못 한 것을 '일부'라고 하지 않는다
-             "speech": not lost and bool(scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
+             "speech": not lost and bool(tier2_held or scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
              "screen": visual_status == "ok" and bool(True in held or vis.get("uncertain") or vis.get("held"))}
     return [{"kind": k, "message": UNDECIDED_MSG[k]} for k in UNDECIDED_MSG if kinds[k]]
 

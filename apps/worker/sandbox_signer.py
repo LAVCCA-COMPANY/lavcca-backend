@@ -11,8 +11,9 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
     엔진의 재시도는 20초 남짓이라, 작업이 둘 이상이면 화면은 미검사, 필수 판정은 실패가 됐다.
   · 같은 분석 요청(본문이 같고 seed·모델만 다른 것 포함)은 공급자에 한 번만 보낸다. 두 번째는 409 DUPLICATE(보내지 않음, 과금 없음).
     Proxy 가 보내기 전에 거절한 것(예산·중단·자리 부족)만 다시 물을 수 있다(PM 88차).
-  · 과금을 모르는 답(공급자 5xx·분당 429·응답 유실)이 한 번 나오면 그 뒤로는 아직 보내지 않은 유료 요청(LLM·임베딩·Vision)을 모두 403 BILLING_UNCLEAR 로
-    막는다(PM 91차 C27). 저작권 검사는 다른 프로세스라 여기가 작업의 모든 유료 요청이 지나는 한 곳이다. 이미 보낸 요청과 상태 기록은 그대로 끝낸다.
+  · 과금을 모르는 답(공급자 5xx·분당 429·응답 유실) 뒤에는 아직 보내지 않은 유료 요청을 403 BILLING_UNCLEAR 로 막는다(PM 95차 C44):
+    LLM·임베딩에서 나면 작업의 모든 유료 요청(scope job), Vision 에서 나면 Vision 만(scope copyright) — 필수 판정은 DB 가 예산을 확인하고 계속 허용한다.
+    이미 보낸 요청과 상태 기록은 그대로 끝낸다. 워커가 다시 떠서 이 기억이 사라져도 DB 관문(0030)이 같은 범위로 거절한다.
   · 엔진이 붙인 x-lavcca-request-id(논리 호출, 재시도 내내 같음)·x-lavcca-request-attempt(1~16)는 그대로 넘긴다(Proxy 는 로그만, R-4e 1단계).
   · Proxy 에 못 닿거나 응답을 못 받으면 502 + ErrorInfo(domain=lavcca-proxy, reason=SIGNER_UPSTREAM) = "과금 모름"
     (요청이 이미 Proxy·Gemini 에 닿았을 수 있다). 엔진은 이 표시로 대체 모델 전환을 하지 않는다.
@@ -53,7 +54,8 @@ PASS_RESP = ("content-type", "content-range", "x-lavcca-billing")
 UPSTREAM_502 = (b'{"error":{"code":502,"status":"UNAVAILABLE","message":"lavcca-proxy: SIGNER_UPSTREAM","details":'
                 b'[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"lavcca-proxy","reason":"SIGNER_UPSTREAM"}]}}')
 
-STOPPED_403 = UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":403,"status":"PERMISSION_DENIED"').replace(b"SIGNER_UPSTREAM", b"BILLING_UNCLEAR")
+STOPPED_403 = {scope: UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":403,"status":"PERMISSION_DENIED"').replace(b"SIGNER_UPSTREAM", b"BILLING_UNCLEAR")
+               .replace(b'"BILLING_UNCLEAR"}', b'"BILLING_UNCLEAR","metadata":{"scope":"%s"}}' % scope.encode()) for scope in ("job", "copyright")}
 DUPLICATE_409 = UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":409,"status":"ABORTED"').replace(b"SIGNER_UPSTREAM", b"DUPLICATE")
 
 
@@ -112,7 +114,7 @@ def refused_before_send(code: int, data: bytes) -> bool:
         reasons = {d.get("reason") for d in json.loads(data)["error"]["details"] if d.get("domain") == "lavcca-proxy"} if code >= 400 else set()
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
-    return bool(reasons) and not reasons & {"UPSTREAM_ERROR", "SIGNER_UPSTREAM", "DUPLICATE"}
+    return bool(reasons) and not reasons & {"UPSTREAM_ERROR", "VISION_HTTP_ERROR", "SIGNER_UPSTREAM", "DUPLICATE"}
 
 
 def caller_gone(conn) -> bool:
@@ -205,9 +207,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             sys.stderr.write("signer dropped: caller gone\n")
                             self.close_connection = unsent = True
                             return
-                        if paid and c.get("unclear"):   # 줄에서 기다리던 요청도 여기서 끝난다
+                        stopped = c.setdefault("unclear", set())   # "job" = 모든 유료 요청, "copyright" = Vision 만
+                        if paid and ("job" in stopped or vision and stopped):   # 줄에서 기다리던 요청도 여기서 끝난다
                             unsent = True
-                            code, h, data = 403, {"content-type": "application/json"}, STOPPED_403
+                            code, h, data = 403, {"content-type": "application/json"}, STOPPED_403["job" if "job" in stopped else "copyright"]
                             break
                         if not LINE.my_turn(me):
                             time.sleep(0.1)
@@ -217,7 +220,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if not proxy_full(code, data):
                             unsent = refused_before_send(code, data)
                             if paid and code >= 400 and not unsent and h.get("x-lavcca-billing") != "none":
-                                c["unclear"] = True
+                                stopped.add("copyright" if vision else "job")
                             break
                         LINE.refused(me)
                 finally:
@@ -225,7 +228,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
             kind = "SIGNER_UPSTREAM" if paid else "db"
-            c["unclear"] = c.get("unclear") or paid
+            if paid:
+                c.setdefault("unclear", set()).add("copyright" if vision else "job")
             sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\n")
             code, h, data = 502, {"content-type": "application/json"}, UPSTREAM_502
         finally:

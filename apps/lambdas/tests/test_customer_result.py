@@ -1106,6 +1106,50 @@ def test_tier2_hold_keeps_grades_and_is_partial():
     assert "Tier2" not in json.dumps(out, ensure_ascii=False) and "unverified" not in json.dumps(out)
 
 
+SPEECH_NOTE = [{"kind": "speech", "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."}]
+
+
+@pytest.mark.parametrize("record,adjudicated,want", [
+    (None, UNVERIFIED, None),                                                            # 옛 엔진: 어느 항목인지 모른다
+    ({"count": 1, "items": None, "segments": [3]}, UNVERIFIED, None),
+    ({"count": 1, "items": ["A05"], "segments": [3]}, UNVERIFIED, {"A05"}),
+    ({"count": 1, "items": ["A05", "없는 항목"], "segments": [3]}, UNVERIFIED, None),        # 믿을 수 없는 목록
+    ({"count": 1, "items": [], "segments": []}, UNVERIFIED, None), ("깨짐", UNVERIFIED, None),
+    ({"count": 2, "items": None, "segments": [301, 302], "ranges": [{"start": 900.0, "end": 904.0}]}, [], None)])   # 한도를 넘어 묻지 못한 문장
+def test_tier2_hold_tells_the_customer_and_drops_the_all_checked_sentence(record, adjudicated, want):   # PM 95차 C45
+    kw = dict(version="risk-labels/v2.4.2", items={c: {**_item(), "checked_labels": [c + "L09"]} for c in cr.ITEMS if c != "B03"})
+    def go(held):
+        rep, jr = _engine(**kw)
+        rep["risk_scoring"]["scan_scope"] = {"speech": {"status": "checked"}, "frames": {"status": "checked"}}
+        rep["meta"]["screen_coverage"] = {"scope": "full", "max_gap_sec": 2.0}
+        rep["risk_scoring"]["visual"] = {"status": "ok"}
+        if held:
+            rep["two_tier"] = {"adjudicated": adjudicated}
+            if record is not None:
+                rep["risk_scoring"]["tier2_hold"] = record
+        return cr.build(dict(_job("e" * 32, status="partial" if held else "ok"), error=TIER2_ERR if held else None), rep, dict(jr, status="partial" if held else "ok"))
+    base, out = go(False), go(True)
+    assert (out["axes"], out["items"], out["hits"]) == (base["axes"], base["items"], base["hits"])      # 등급과 축은 그대로
+    assert "undecided_notes" not in base and out["undecided_notes"] == SPEECH_NOTE
+    before, after = ({s["item_id"]: s["scope"] for s in o["check_summary"]["item_scopes"]} for o in (base, out))
+    full = {i for i, s in before.items() if s == "full" and i != cr.ITEM_ID["B03"]}
+    touched = full if want is None else {cr.ITEM_ID[c] for c in want}
+    assert touched and touched <= full
+    assert {i for i in after if after[i] != before[i]} == touched and {after[i] for i in touched} == {"unknown" if want is None else "partial"}
+    assert out["check_summary"]["scope"] == "partial" and not out["check_summary"]["all_checked"]
+
+
+@pytest.mark.parametrize("cause", ["cut", "damaged", "failed", "not_sent", None])
+def test_every_kind_of_transcript_gap_keeps_the_risk_and_never_reads_safe(cause):   # PM 95차 C46
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[_hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)])
+    rep["risk_scoring"]["transcript_gaps"] = [{"start": 5.0, "end": 9.0, "reason": "transcript_truncated", **({"cause": cause} if cause else {})}]
+    rep["risk_scoring"]["axes"] = {a: {"transcript_gaps": True} for a in "ABC"}
+    out = cr.build(dict(_job("e" * 32, status="partial"), error="NATAM 일부 미검사: 전사 못 한 구간"), rep, dict(jr, status="partial"))
+    assert out["status"] == "partial" and next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A05"])["level"] == "CARE" and len(out["hits"]) == 1
+    assert "SAFE" not in {i["level"] for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"]} and out["undecided_notes"] == SPEECH_NOTE
+    assert "full" not in {s["scope"] for s in out["check_summary"]["item_scopes"] if s["item_id"] != cr.ITEM_ID["B03"]}
+
+
 UNKNOWN_ERR = "LLM_RESULT_UNKNOWN: LLM 결과 불명확으로 일부 미판정(단계 tier2) — 자동 재실행 안 함, SAFE 로 읽지 말 것. Tier2 판정 보류 1건"
 
 

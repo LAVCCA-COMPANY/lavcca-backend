@@ -108,11 +108,16 @@ def refused_reason(got):
 @pytest.mark.parametrize("path", [GEN, EMBED, VISION])
 @pytest.mark.parametrize("bad", [GOOGLE[429], GOOGLE[500], GOOGLE[503], refusal("UPSTREAM_ERROR", 504), (502, {}, b"Internal Server Error"), TimeoutError("t")], ids=str)
 def test_unclear_billing_stops_every_new_paid_request_of_the_job(signer, path, bad):
-    """PM 91차 C27: 어느 경로에서 나든 LLM·임베딩·Vision 을 모두 멈춘다. 상태 기록은 계속 나간다."""
+    """PM 95차 C44: LLM·임베딩에서 나면 유료 요청을 모두, Vision 에서 나면 Vision 만 멈춘다. 상태 기록은 계속 나간다."""
     signer(bad, path=path)
     for i, other in enumerate((GEN, EMBED, VISION)):
-        assert refused_reason(signer(OK, {"contents": [i]}, other)) == (403, "BILLING_UNCLEAR")
-    assert len(signer.sent) == 1
+        got = signer(OK, {"contents": [i]}, other)
+        if path == VISION and other != VISION:
+            assert got[0] == 200
+        else:
+            assert refused_reason(got) == (403, "BILLING_UNCLEAR")
+            assert json.loads(got[1])["error"]["details"][0]["metadata"] == {"scope": "copyright" if path == VISION else "job"}
+    assert len(signer.sent) == (3 if path == VISION else 1)
     assert signer(OK, path="/rest/v1/job_steps")[0] == 200
 
 
@@ -120,6 +125,21 @@ def test_unclear_billing_stops_every_new_paid_request_of_the_job(signer, path, b
 def test_clear_answers_do_not_stop_the_job(signer, answer):
     signer(answer)
     assert signer(OK, {"contents": ["다음"]})[0] == 200
+
+
+@pytest.mark.parametrize("http", [400, 429, 500])
+def test_vision_provider_error_through_the_proxy_stops_only_vision(signer, http):
+    """실제 Proxy 가 Vision 의 HTTP 오류에 붙이는 표시. 공급자에 닿은 요청이라 '보내기 전 거절'이 아니다."""
+    signer(refusal("VISION_HTTP_ERROR", http), path=VISION)
+    assert refused_reason(signer(OK, {"contents": ["다음 그림"]}, VISION)) == (403, "BILLING_UNCLEAR") and signer(OK)[0] == 200
+
+
+def test_llm_loss_after_vision_loss_widens_the_stop(signer):
+    signer(GOOGLE[503], path=VISION)
+    signer(GOOGLE[503])
+    for path in (EMBED, VISION):
+        got = signer(OK, {"contents": ["다음"]}, path)
+        assert refused_reason(got) == (403, "BILLING_UNCLEAR") and b'"scope":"job"' in got[1]
 
 
 def test_state_write_failure_does_not_stop_paid_requests(signer):

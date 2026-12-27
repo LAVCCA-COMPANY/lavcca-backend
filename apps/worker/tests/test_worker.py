@@ -249,6 +249,13 @@ def test_transient_error():
     assert not worker.transient_error(errors.ClientError(400, body))[0]   # 잘못된 요청·키 → failed
 
 
+@pytest.mark.parametrize("rows,count,want", [([], 2, ["Tier2 판정 보류 2건"]), ([{"adjudication": "unverified"}], 3, ["Tier2 판정 보류 3건"]),
+                                             ([{"adjudication": "unverified"}], 1, ["Tier2 판정 보류 1건"]), ([], 0, []), ([], None, [])])
+def test_sentences_never_put_to_tier2_count_as_held(rows, count, want):   # PM 95차 C45: 한도를 넘어 묻지 못한 문장은 tier2_hold 에만 있다
+    report = {"meta": {"natam_evaluation_status": "ok"}, "two_tier": {"adjudicated": rows}, "risk_scoring": {"tier2_hold": {"count": count}}}
+    assert worker.quality_issues(report)[2] == want
+
+
 def test_quality_issues():
     report = {"meta": {"natam_evaluation_status": "ok"},
               "two_tier": {"adjudicated": [{"adjudication": "unverified"}, {"is_controversy": True}]}}

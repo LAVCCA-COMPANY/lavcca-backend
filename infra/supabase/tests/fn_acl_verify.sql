@@ -37,6 +37,7 @@ with allow(sig, grantee) as (values
   ('lavcca_llm_record(text, text, numeric, integer, integer, jsonb)', 'lavcca_llm_proxy'),
   ('lavcca_llm_spent(text, smallint)', ''),
   ('lavcca_llm_split(text, smallint)', ''),   -- 0028
+  ('lavcca_llm_unclear(text, text)', ''),   -- 0030
   ('lavcca_llm_stage(text)', ''),
   ('lavcca_model_status_log()', ''),
   ('lavcca_public_add_steps(text, text, jsonb)', 'lavcca_llm_proxy_public'),

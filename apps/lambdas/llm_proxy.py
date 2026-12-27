@@ -70,7 +70,7 @@ VISION_KINDS = {("LOGO_DETECTION",): "logo", ("TEXT_DETECTION", "WEB_DETECTION")
 EMBED_MAX_BYTES = 32 * 1024         # 질의 글 상한(모델 입력 한도 8,192토큰 근처). 사례집 빌드는 이 경로를 쓰지 않는다
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
 BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
-BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED")
+BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED", "BILLING_UNCLEAR")   # DB 가 준 scope 를 오류에 싣는 거절(0030: 앞 시도의 과금 불명)
 STAGES = ("transcribe", "refine", "ocr", "stage1", "tier2", "genre", "risk", "visual", "other")   # 0026 llm_calls_stage_check 와 같다(0026 전 DB 는 visual 을 other 로 적는다)
 VIDEO_SEC_MAX = 3600                # 0015 sandbox_job_video.video_sec 범위와 같다
 JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}   # + video_sec(단독, 0015)
@@ -699,7 +699,7 @@ def vision(ctx: dict, body: bytes, headers: dict) -> dict:
     code = g.get("code") if isinstance(g, dict) else None
     _log(job=ctx["job"], call=call_id, vision=kind, gate=code, **({"sent": g.get("sent")} if code == "GRANTED" else {}))
     if code != "GRANTED":
-        return _err(GATE_HTTP.get(code, 403), str(code))
+        return _err(GATE_HTTP.get(code, 403), str(code), _budget_info(code, g) if code in BUDGET_CODES else None)
     http = urllib.request.Request(_env("VISION_BASE", "https://vision.googleapis.com") + VISION_PATH, data=json.dumps(req).encode(), method="POST",
                                   headers={"content-type": "application/json", "x-goog-api-key": key})
     st, done = None, False
