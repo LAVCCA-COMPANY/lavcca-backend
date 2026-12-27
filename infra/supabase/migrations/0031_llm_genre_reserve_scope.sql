@@ -50,7 +50,8 @@ begin
     hold_opt := hold;   -- 진행 중 호출이 끝나도 남은 호출 수는 그대로(관측 실비는 커질 수만 있다)
   end if;
   -- 장르 판정은 위험 판정의 라벨을 정하는 필수 앞 단계다. 앞으로 부를 작업(장르를 고르지 않음·auto)에서만 그 몫까지 남긴다
-  -- 전사는 빼도 장르 몫이 남는다: 전사 1건의 예약(최악값)이 실비보다 장르 몫 이상 크고, 응답을 잃은 전사는 작업의 유료 요청을 모두 멈춘다
+  -- 전사는 빼도 보통 장르 몫이 남는다: 저장된 14건에서 전사 1건의 예약(최악값 약 0.25)이 실비(약 0.015)보다 훨씬 크다
+  -- shortcut: 전사 실비 합이 (상한 - 위험 몫)에 가까우면 장르가 거절돼 미판정으로 끝난다. 그런 작업이 실제로 나오면 전사에도 몫을 남긴다
   select coalesce(j.risk_genre, 'auto') = 'auto' into genre_due from public.jobs j where j.id = p_job_id;
   if hold + hold_opt > 0 and p_stage not in ('genre', 'transcribe') and genre_due and genre_n = 0 and risk_n = 0 then
     hold := hold + genre_usd; hold_opt := hold_opt + genre_usd;

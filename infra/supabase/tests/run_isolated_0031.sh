@@ -33,6 +33,9 @@ gate v31_full "$(at 4)" 11 0.514 transcribe >/dev/null
 check "전사가 상한까지 예약한 동안 장르는 기다리고(BUSY)" same "$(can v31_full 4 0.04 genre)" "LLM_BUDGET_BUSY/risk_reserved/0.370000"
 px "select public.lavcca_llm_record('$(cid 11)', 'done', 0.02, 1, 1, '{}')" >/dev/null 2>&1 || q "update public.llm_calls set status = 'done', cost_usd = 0.02 where job_id = 'v31_full'" >/dev/null
 check "  전사가 실비로 정산되면 장르와 위험 몫이 모두 들어간다" same "$(gate v31_full "$(at 4)" 12 0.04 genre) $(can v31_full 4 0.37 risk | cut -d/ -f1)" "GRANTED/genre OK"
+new v31_near 7
+NEAR="$(gate v31_near "$(at 7)" 31 0.52 transcribe)"; q "update public.llm_calls set status = 'done', cost_usd = 0.52, finished_at = now() where job_id = 'v31_near'" >/dev/null
+check "알려진 한계: 전사 실비가 예약에 가까우면 장르는 거절되고(미판정), 위험 몫은 그대로 남는다" same "$NEAR $(can v31_near 7 0.018 genre | cut -d/ -f1,2) $(can v31_near 7 0.37 risk | cut -d/ -f1)" "GRANTED/transcribe LLM_BUDGET_EXCEEDED/risk_reserved OK"
 new v31_cap 5; genre v31_cap "'G01'"
 check "상한은 그대로다: 고른 장르라도 위험 몫을 침범하면 거절" same "$(gate v31_cap "$(at 5)" 21 0.525 tier2) $(gate v31_cap "$(at 5)" 22 0.524 tier2)" "LLM_BUDGET_EXCEEDED/tier2 GRANTED/tier2"
 check "다시 적용해도 같다" sql postgres < "$UP"
