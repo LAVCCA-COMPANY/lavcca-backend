@@ -1233,3 +1233,53 @@ def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answe
             return answer
     code, res = _copyright_run(tmp_path, monkeypatch, Old)
     assert (code, res["status"], res["copyright_fail_reason"]) == (0, status, None)   # 까닭을 모르면 추정하지 않는다
+
+
+@pytest.mark.parametrize("timeout, takes", [("1000", True), ("1000", False), ("0", True)])
+def test_engine_gets_the_job_end_time_only_when_it_takes_one(tmp_path, monkeypatch, timeout, takes):   # PM 80차 6절
+    import time
+    _fake_engine(monkeypatch, _report)
+    fake, seen = sys.modules["mvp_ver_1_9_3"], []
+    system, finalize = fake.mvp.CrisisConsultantSystem, fake.finalize_reports
+    if takes:
+        class Timed(system):
+            def __init__(self, report_dir, stop_at=None):
+                super().__init__(report_dir)
+                seen.append(stop_at)
+
+        def timed(report, json_path, copyright_results, include_copyright, report_dir, stop_at=None):
+            seen.append(stop_at)
+            return finalize(report, json_path, copyright_results, include_copyright, report_dir)
+        fake.mvp.CrisisConsultantSystem, fake.finalize_reports = Timed, timed
+    code, _ = _run(tmp_path, monkeypatch, "--timeout-sec", timeout)
+    assert code == 0 and len(seen) == (2 if takes else 0)
+    if takes:
+        assert seen == [None, None] if timeout == "0" else seen[0] == seen[1] and 970 < seen[0] - time.time() <= 1000   # 여유를 빼지 않은 값
+
+
+@pytest.mark.parametrize("when, takes, want", [("pdf", True, "ok"), ("pdf", False, "failed"), ("md", True, "failed")])
+def test_stop_after_json_and_md_keeps_the_result(tmp_path, monkeypatch, when, takes, want):   # PM 81차 6절
+    """JSON·MD 를 다 쓴 뒤의 중지 신호는 PDF 만 버린다. 그 전이거나 알려 주지 않는 엔진이면 전처럼 failed."""
+    import signal
+    _fake_engine(monkeypatch, _report)
+    fake = sys.modules["mvp_ver_1_9_3"]
+
+    def finalize(report, json_path, copyright_results, include_copyright, report_dir, on_saved=None):
+        md = Path(report_dir) / "FINAL.md"
+        md.write_text("# 쓰는 중")
+        if when == "md":
+            signal.raise_signal(signal.SIGTERM)
+        if on_saved:
+            on_saved(str(md))
+        signal.raise_signal(signal.SIGTERM)
+        raise AssertionError("중지 신호 뒤에도 계속 돌았음")
+
+    def old(report, json_path, copyright_results, include_copyright, report_dir):
+        return finalize(report, json_path, copyright_results, include_copyright, report_dir)
+    monkeypatch.setattr(fake, "finalize_reports", finalize if takes else old)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (res["status"], code) == (want, 0 if want == "ok" else 1) and bool(res["outputs"].get("md")) is (want == "ok")
+    assert res["outputs"].get("pdf") is None and res["llm_cost"]["est_usd"] == 0.01
+    if want == "ok":
+        assert res["pdf_ok"] is False and not res.get("error")
+
