@@ -1282,6 +1282,7 @@ def test_music_checked_is_absent_without_a_copyright_result(requested):
 # ── PM 70차 6절: 새 엔진의 음악 검사 상태 ─────────────────────────────
 @pytest.mark.parametrize("check,told", [
     ({"status": "not_found", "incomplete": False}, True), ({"status": "found", "incomplete": False}, True),
+    ({"status": "not_applicable", "incomplete": False}, True), ({"status": "not_applicable", "incomplete": True}, False),   # 소리 없는 영상
     ({"status": "found", "incomplete": True}, False), ({"status": "found"}, False), ({"status": "provider_error", "incomplete": True}, False),
     ({"status": "response_error", "incomplete": True}, False), ({"status": "incomplete", "incomplete": True}, False),
     ({"status": "disabled", "incomplete": False}, False), ({}, False), (None, False), ("found", False)])
@@ -1907,6 +1908,7 @@ DONE = {"status": "not_found", "incomplete": False}
     ({"music_enabled": False}, "MUSIC_ABSENT_MSG"), ({"music_enabled": True, "music_check": {"status": "disabled", "incomplete": False}}, "MUSIC_ABSENT_MSG"),
     *[({"music_enabled": True, "music_check": {"status": s, "incomplete": True}}, "MUSIC_FAILED_MSG") for s in ("provider_error", "response_error", "incomplete", "found", "failed")],
     ({"music_enabled": True, "music_check": {"status": "not_configured", "incomplete": True}}, "MUSIC_ABSENT_MSG"),   # 엔진 int90: 키가 없어 수행하지 않음
+    ({"music_enabled": True, "music_check": {"status": "not_applicable", "incomplete": False}}, "MUSIC_FAILED_MSG"),   # 화면도 소리도 없으면 본 것이 없다
     ({"music_enabled": True}, "MUSIC_FAILED_MSG"), ({}, "MUSIC_FAILED_MSG"), ({"music_check": "깨짐"}, "MUSIC_FAILED_MSG"),   # 했는지 모른다
     ({"music_enabled": True, "music_check": DONE}, None)])
 def test_sound_only_copyright_says_why_it_could_not_be_checked(music, want):   # PM 89차 4절 확정 문장

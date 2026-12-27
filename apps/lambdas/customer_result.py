@@ -387,10 +387,11 @@ def _copyright(job, report, job_result) -> dict:
         out["message"] = MUSIC_ABSENT_MSG if off else MUSIC_FAILED_MSG   # 기록이 없으면 했는지 모른다 → 끝내지 못한 것으로 알린다
     # B18 분리(PM 62차): 음악 검사를 끈 채 나온 결과를 음악까지 안전하다고 읽지 않게 한다. false 만 싣는다 —
     # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
-    # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다
+    # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다.
+    # not_applicable(eng92) = 소리가 없어 검사할 음악이 없음 → 못 한 검사가 아니다. 화면도 없는 파일은 위 unheard 가 따로 막는다
     mc = cr.get("music_check", {"status": "found", "incomplete": False}) if status == "ok" else None
     if status == "ok" and (cr.get("music_enabled") is False or not isinstance(mc, dict)
-                           or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False):
+                           or mc.get("status") not in ("found", "not_found", "not_applicable") or mc.get("incomplete") is not False):
         out["music_checked"] = False
     return out
 
