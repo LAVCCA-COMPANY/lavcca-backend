@@ -332,6 +332,14 @@ def test_gate_denials_never_call_gemini(w, code, http):
     assert [f for f, _ in w.sb.rpcs] == ["lavcca_llm_gate"]             # 기록도 없음(행이 없다)
 
 
+@pytest.mark.parametrize("where", ["auth", "gate"])
+def test_refusal_after_an_unclear_bill_tells_the_engine_its_reach(w, where):   # PM 95차 C44·C50: 0030 의 거절
+    setattr(w.sb, where, {"ok": False, "code": "BILLING_UNCLEAR", "scope": "job"})
+    r = llm_proxy.handler(ev())
+    info = json.loads(r["body"])["error"]["details"][0]
+    assert r["statusCode"] == 403 and not w.gem.generated() and (info["reason"], info["metadata"]["scope"]) == ("BILLING_UNCLEAR", "job")
+
+
 def test_gate_db_error_is_503_and_no_call(w):
     w.sb.fail.add("lavcca_llm_gate")
     r = llm_proxy.handler(ev())
