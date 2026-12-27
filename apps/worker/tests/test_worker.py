@@ -355,6 +355,17 @@ def test_run_ok(tmp_path, monkeypatch):
     assert res["status_write_errors"] is None                     # 기록 꺼짐
 
 
+@pytest.mark.parametrize("value", [None, "", "aws", "AWS", "on"])
+def test_paid_aws_transcribe_stays_off_whatever_the_deployment_says(tmp_path, monkeypatch, value):
+    """설정이 빠졌거나 틀려도, 엔진이 읽기 전에 워커가 끈다(PM 89차)."""
+    seen = []
+    monkeypatch.setenv("TRANSCRIBE_FALLBACK", value or "")
+    if value is None:
+        monkeypatch.delenv("TRANSCRIBE_FALLBACK")
+    _fake_engine(monkeypatch, lambda out: seen.append(os.environ.get("TRANSCRIBE_FALLBACK")) or _report(out))
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "ok" and seen == ["off"]
+
+
 def test_run_records_status_write_errors(tmp_path, monkeypatch, capsys):
     _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
     sess = FakeSession(content_range="*/0")                   # jobs 행이 없는 수동 실행 흉내

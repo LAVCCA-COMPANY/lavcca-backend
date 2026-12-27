@@ -826,6 +826,8 @@ def run_job(args) -> dict:
     try:
         for k in CASEDB_ENV:   # 물려받은 값이 이번 결과로 읽히지 않게
             os.environ.pop(k, None)
+        # 유료 AWS 전사는 원장 밖이다 → 배포 설정이 빠졌거나 틀려도 켜지지 않게 여기서 끈다(PM 89차). 엔진은 "aws" 일 때만 쓴다
+        os.environ["TRANSCRIBE_FALLBACK"] = "off"
         # 엔진이 import 시점에 읽으므로 그 전에: Transcribe 임시 오디오를 transcribe-tmp/{job_id}/ 아래로
         scope_transcribe_prefix(args.job_id)
         # 무거운 import(whisper·torch·faiss·cv2)는 인자 검사 뒤에

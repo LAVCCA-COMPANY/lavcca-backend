@@ -73,7 +73,7 @@ Parameters:
     Type: String
     Default: "false"
     AllowedValues: ["true", "false"]
-    Description: true = each LLM request is sent once (no resend, no fallback model, no paid AWS Transcribe fallback), at most 2 at a time. Fewer retries, so a brief outage fails the job.
+    Description: true = each LLM request is sent once (no resend, no fallback model), at most 2 at a time. Fewer retries, so a brief outage fails the job.
   PublicLlmProxy:
     Type: String
     Default: "false"
@@ -150,7 +150,7 @@ Rules:
         AssertDescription: LlmPricesPer1M is required when PublicLlmProxy=true
       - Assert: !Not [!Equals [!Ref ImageDigest, ""]]
         AssertDescription: PublicLlmProxy=true needs a promoted ImageDigest that contains sandbox_signer.py
-      - Assert: !Equals [!Ref LlmSingleSend, "true"]   # 빠뜨리면 재전송·대체 모델·원장 밖 유료 AWS Transcribe 가 켜진 채 배포된다
+      - Assert: !Equals [!Ref LlmSingleSend, "true"]   # 빠뜨리면 재전송·대체 모델이 켜진 채 배포된다
         AssertDescription: PublicLlmProxy=true needs LlmSingleSend=true (cost protection)
       - Assert: !Contains [["2", "3"], !Ref LlmOutputReserveFactor]   # 2 미만이면 생각 토큰까지 쓴 실비가 예약을 넘을 수 있다
         AssertDescription: PublicLlmProxy=true needs LlmOutputReserveFactor 2 or 3
@@ -284,14 +284,6 @@ Resources:
                 Effect: Allow
                 Action: s3:PutObject
                 Resource: !Sub "arn:${AWS::Partition}:s3:::${OutputBucket}/${OutputPrefix}*"
-              - Sid: TranscribeFallbackAudio
-                Effect: Allow
-                Action: [s3:PutObject, s3:GetObject, s3:DeleteObject]
-                Resource: !Sub "arn:${AWS::Partition}:s3:::${UploadBucket}/transcribe-tmp/*"
-              - Sid: TranscribeFallbackJobs
-                Effect: Allow
-                Action: [transcribe:StartTranscriptionJob, transcribe:GetTranscriptionJob, transcribe:DeleteTranscriptionJob]
-                Resource: !Sub "arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/lavcca-asr-*"
               # Used only when USE_REKOGNITION=true (first test keeps it false). DetectLabels has no resource ARN.
               - Sid: CopyrightRekognition
                 Effect: Allow
@@ -493,8 +485,8 @@ Resources:
             - !If [SingleSend, { Name: GEMINI_RETRIES, Value: "1" }, !Ref AWS::NoValue]
             # Without resends a Proxy budget wait (429 after 20 s) drops a check; 4 parallel risk calls can reserve more than the job cap.
             - !If [SingleSend, { Name: LLM_MAX_CONCURRENCY, Value: "2" }, !Ref AWS::NoValue]
-            - { Name: TRANSCRIBE_FALLBACK, Value: !If [SingleSend, "off", aws] }
-            - { Name: AWS_TRANSCRIBE_S3, Value: !Sub "s3://${UploadBucket}/transcribe-tmp/" }
+            # Paid AWS Transcribe is outside the ledger: always off here, and the task role has no permission for it.
+            - { Name: TRANSCRIBE_FALLBACK, Value: "off" }
             # First-test defaults: no paid/optional external calls beyond Gemini, Google Vision, YouTube API.
             - { Name: USE_REKOGNITION, Value: "false" }
             - { Name: MUSIC_ENABLED, Value: "false" }
