@@ -11,6 +11,8 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
     엔진의 재시도는 20초 남짓이라, 작업이 둘 이상이면 화면은 미검사, 필수 판정은 실패가 됐다.
   · 같은 분석 요청(본문이 같고 seed·모델만 다른 것 포함)은 공급자에 한 번만 보낸다. 두 번째는 409 DUPLICATE(보내지 않음, 과금 없음).
     Proxy 가 보내기 전에 거절한 것(예산·중단·자리 부족)만 다시 물을 수 있다(PM 88차).
+  · 과금을 모르는 답(공급자 5xx·분당 429·응답 유실)이 한 번 나오면 그 뒤로는 아직 보내지 않은 유료 요청(LLM·임베딩·Vision)을 모두 403 BILLING_UNCLEAR 로
+    막는다(PM 91차 C27). 저작권 검사는 다른 프로세스라 여기가 작업의 모든 유료 요청이 지나는 한 곳이다. 이미 보낸 요청과 상태 기록은 그대로 끝낸다.
   · 엔진이 붙인 x-lavcca-request-id(논리 호출, 재시도 내내 같음)·x-lavcca-request-attempt(1~16)는 그대로 넘긴다(Proxy 는 로그만, R-4e 1단계).
   · Proxy 에 못 닿거나 응답을 못 받으면 502 + ErrorInfo(domain=lavcca-proxy, reason=SIGNER_UPSTREAM) = "과금 모름"
     (요청이 이미 Proxy·Gemini 에 닿았을 수 있다). 엔진은 이 표시로 대체 모델 전환을 하지 않는다.
@@ -46,11 +48,12 @@ VISION_SLOTS = threading.BoundedSemaphore(2)
 VISION_TIMEOUT_SEC = 60   # Proxy 는 DB 확인 20초 + 공급자 12초 + DB 기록 20초 안에 답한다. 답을 잃은 요청이 자리 2개 중 하나를 900초 잡지 않게 한다
 PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls",   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
             "x-lavcca-request-id", "x-lavcca-request-attempt")                    # R-4e 1단계: 논리 호출·시도 번호(Proxy 가 형식 검사 뒤 로그만)
-PASS_RESP = ("content-type", "content-range")
+PASS_RESP = ("content-type", "content-range", "x-lavcca-billing")
 # Proxy 오류와 같은 모양(google-genai APIError 가 details 를 읽는다). 결과 모름 → 엔진은 같은 모델로만 제한 재시도
 UPSTREAM_502 = (b'{"error":{"code":502,"status":"UNAVAILABLE","message":"lavcca-proxy: SIGNER_UPSTREAM","details":'
                 b'[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"lavcca-proxy","reason":"SIGNER_UPSTREAM"}]}}')
 
+STOPPED_403 = UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":403,"status":"PERMISSION_DENIED"').replace(b"SIGNER_UPSTREAM", b"BILLING_UNCLEAR")
 DUPLICATE_409 = UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":409,"status":"ABORTED"').replace(b"SIGNER_UPSTREAM", b"DUPLICATE")
 
 
@@ -183,7 +186,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._reply(413, {"content-type": "application/json"}, b'{"error":{"code":413,"status":"INVALID_ARGUMENT"}}')
         body = self.rfile.read(n) if n else b""
         c = self.cfg
-        vision = path_qs.startswith("/v1/")
+        vision, paid = path_qs.startswith("/v1/"), path_qs.startswith("/v1")
         key, unsent = send_key(path_qs, body), False
         with SENT_LOCK:   # 같은 요청은 공급자에 한 번만(PM 88차) — 답이 깨졌거나 비었어도 다시 보내면 또 과금된다
             sent = self.cfg.setdefault("sent", set())   # signer 하나 = 작업 하나
@@ -202,6 +205,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             sys.stderr.write("signer dropped: caller gone\n")
                             self.close_connection = unsent = True
                             return
+                        if paid and c.get("unclear"):   # 줄에서 기다리던 요청도 여기서 끝난다
+                            unsent = True
+                            code, h, data = 403, {"content-type": "application/json"}, STOPPED_403
+                            break
                         if not LINE.my_turn(me):
                             time.sleep(0.1)
                             continue
@@ -209,13 +216,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                 creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"], **({"timeout": VISION_TIMEOUT_SEC} if vision else {}))
                         if not proxy_full(code, data):
                             unsent = refused_before_send(code, data)
+                            if paid and code >= 400 and not unsent and h.get("x-lavcca-billing") != "none":
+                                c["unclear"] = True
                             break
                         LINE.refused(me)
                 finally:
                     LINE.leave(me)
         except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
-            kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1") else "db"
+            kind = "SIGNER_UPSTREAM" if paid else "db"
+            c["unclear"] = c.get("unclear") or paid
             sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\n")
             code, h, data = 502, {"content-type": "application/json"}, UPSTREAM_502
         finally:

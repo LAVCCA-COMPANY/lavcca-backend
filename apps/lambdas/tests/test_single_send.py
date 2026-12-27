@@ -95,3 +95,44 @@ def test_caller_that_gave_up_before_sending_leaves_no_mark(signer):
 @pytest.mark.parametrize("path", ["/v1/images:annotate", "/rest/v1/job_steps", "/v1beta/models/e:batchEmbedContents"])
 def test_other_paths_are_not_touched(signer, path):   # 상태 기록은 같은 내용을 다시 보낼 수 있고, Vision·임베딩은 DB 가 횟수를 센다
     assert [signer(OK, path=path)[0] for _ in range(2)] == [200, 200]
+
+
+VISION, EMBED = "/v1/images:annotate", "/v1beta/models/e:batchEmbedContents"
+CLEAR = {"x-lavcca-billing": "none"}
+
+
+def refused_reason(got):
+    return got[0], json.loads(got[1])["error"]["details"][0]["reason"]
+
+
+@pytest.mark.parametrize("path", [GEN, EMBED, VISION])
+@pytest.mark.parametrize("bad", [GOOGLE[429], GOOGLE[500], GOOGLE[503], refusal("UPSTREAM_ERROR", 504), (502, {}, b"Internal Server Error"), TimeoutError("t")], ids=str)
+def test_unclear_billing_stops_every_new_paid_request_of_the_job(signer, path, bad):
+    """PM 91차 C27: 어느 경로에서 나든 LLM·임베딩·Vision 을 모두 멈춘다. 상태 기록은 계속 나간다."""
+    signer(bad, path=path)
+    for i, other in enumerate((GEN, EMBED, VISION)):
+        assert refused_reason(signer(OK, {"contents": [i]}, other)) == (403, "BILLING_UNCLEAR")
+    assert len(signer.sent) == 1
+    assert signer(OK, path="/rest/v1/job_steps")[0] == 200
+
+
+@pytest.mark.parametrize("answer", [OK, (400, CLEAR, GOOGLE[400][2]), (429, CLEAR, GOOGLE[429][2]), refusal("LLM_BUDGET_EXCEEDED"), refusal("UNAVAILABLE", 503)], ids=str)
+def test_clear_answers_do_not_stop_the_job(signer, answer):
+    signer(answer)
+    assert signer(OK, {"contents": ["다음"]})[0] == 200
+
+
+def test_state_write_failure_does_not_stop_paid_requests(signer):
+    assert signer(TimeoutError("t"), path="/rest/v1/job_steps")[0] == 502
+    assert signer(OK)[0] == 200
+
+
+def test_requests_already_sent_finish_after_the_stop(signer):
+    hold, codes = threading.Event(), []
+    slow = threading.Thread(target=lambda: codes.append(signer(lambda: hold.wait(5) and OK)[0]))
+    slow.start()
+    while not signer.sent:
+        pass
+    signer(GOOGLE[503], {"contents": ["둘째"]})
+    hold.set(), slow.join()
+    assert codes == [200] and refused_reason(signer(OK, {"contents": ["셋째"]})) == (403, "BILLING_UNCLEAR")

@@ -379,18 +379,20 @@ DAY, MINUTE = "GenerateRequestsPerDayPerProjectPerModel", "GenerateRequestsPerMi
 
 @pytest.mark.parametrize("st,body", [(st, {"error": {"code": st, "status": "X", "message": "m"}}) for st in (400, 401, 402, 403, 404)] + [
     (429, _quota(DAY)), (429, {"error": {"code": 429, "message": "m", "details": [{"@type": "x/google.rpc.QuotaFailure", "violations": [
-        {"quotaMetric": "generativelanguage.googleapis.com/generate_requests_per_day"}]}]}}),
-    (429, {"error": {"code": 429, "message": "Your project has exceeded its monthly spending cap."}})])
+        {"quotaMetric": "generativelanguage.googleapis.com/generate_requests_per_day"}]}]}})])
 def test_clear_refusal_is_recorded_zero(w, st, body):
     w.gem.gen = (st, body)
     r = llm_proxy.handler(ev())
     assert r["statusCode"] == st and json.loads(r["body"]) == body
     a = rec(w)
     assert a["p_status"] == "done" and a["p_cost_usd"] == 0.0 and a["p_detail"] == {"http": st}
+    assert r["headers"]["x-lavcca-billing"] == "none"
 
 
 @pytest.mark.parametrize("st,body", [(st, {"error": {"code": st, "status": "X", "message": "m"}}) for st in (408, 409, 429, 499, 500, 502, 503, 504)] + [
-    (429, _quota(MINUTE)), (429, _quota(DAY, MINUTE)), (429, _quota()), (429, b"<html>"), (429, b"[]"), (429, {"error": "x"}),
+    (429, _quota(MINUTE)), (429, _quota(DAY, MINUTE)), (429, _quota()), (429, b"<html>"),
+    (429, {"error": {"code": 429, "message": "Your project has exceeded its monthly spending cap."}}),   # 문구뿐 → 모름(PM 91차 C23)
+     (429, b"[]"), (429, {"error": "x"}),
     (429, {"error": {"code": 429, "details": [{"@type": "x/google.rpc.QuotaFailure", "violations": ["x"]}, 3]}}), (503, b"")])
 def test_unknown_billing_keeps_the_reservation(w, st, body):
     """PM 88차: 5xx·분당 429·종류 불명 429 는 0달러로 확정하지 않는다. 엔진이 받는 답은 그대로, 전송은 1번."""
@@ -399,6 +401,7 @@ def test_unknown_billing_keeps_the_reservation(w, st, body):
     assert r["statusCode"] == st and len(w.gem.generated()) == 1
     a = rec(w)
     assert a["p_status"] == "failed" and a["p_cost_usd"] is None and a["p_detail"] == {"http": st, "billing": "unknown"}
+    assert "x-lavcca-billing" not in r["headers"]
 
 
 @pytest.mark.parametrize("exc", [TimeoutError("t"), urllib.error.URLError("down"), ConnectionResetError()])

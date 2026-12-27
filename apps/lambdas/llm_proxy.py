@@ -590,16 +590,14 @@ NOT_BILLED = {400, 401, 402, 403, 404, 413}   # 요청을 받아들이지 않은
 
 def unbilled(st: int, raw: bytes) -> bool:
     """공급자 오류가 과금 없음이라고 볼 수 있나(PM 88차). 5xx·분당 429·종류를 읽지 못한 429 와 그 밖의 코드는 모름 = False.
-    429 는 걸린 한도가 모두 일일 한도이거나 월 지출 한도라고 적힌 것만 True. 실제 청구 정책을 확정하는 것이 아니다 — 모르면 예약을 남긴다."""
+    429 는 구조 칸(QuotaFailure)에 적힌 한도가 모두 일일 한도인 것만 True. 월 지출 한도는 구조 칸이 없고 사람용 문구뿐이라 모름으로 둔다(PM 91차 C23)."""
     if st != 429:
         return st in NOT_BILLED
     try:
         e = json.loads(raw)["error"]
         hit = [f"{v.get('quotaId', '')} {v.get('quotaMetric', '')}".lower() for d in e.get("details") or []
                if str(d.get("@type", "")).endswith("QuotaFailure") for v in d.get("violations") or []]
-        if hit:
-            return all("perday" in h.replace("_", "") for h in hit)
-        return bool(re.search(r"monthly spend(?:ing)? cap", str(e.get("message", "")), re.I))
+        return bool(hit) and all("perday" in h.replace("_", "") for h in hit)
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -624,7 +622,9 @@ def _call_and_record(ctx: dict, call_id: str, model: str, method: str, req: dict
             if usage:
                 status, cost = "done", round(_usd(usage["in"], price["in"]) + _usd(usage["out"], price["out"]), 6)
         else:
-            status, cost = ("done", 0.0) if unbilled(st, raw) else ("failed", None)   # 과금을 모르면 예약(최악값)을 풀지 않는다
+            if unbilled(st, raw):
+                status, cost = "done", 0.0
+                out["headers"]["x-lavcca-billing"] = "none"   # signer: 이 표시가 없는 공급자 오류 뒤에는 작업의 새 유료 요청을 멈춘다(PM 91차 C27)
     try:
         rec = db().call(LANE_FN[ctx.get("lane", "sandbox")][2], call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **({"billing": "unknown"} if status == "failed" else {}), **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
