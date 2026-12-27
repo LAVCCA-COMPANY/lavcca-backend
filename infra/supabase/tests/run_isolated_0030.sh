@@ -68,6 +68,12 @@ check "유실 기록과 동시에 온 요청: 기록 뒤의 것은 모두 거절
 check "새 함수는 아무 역할도 직접 실행 못 함" expect_fail ppx "select public.lavcca_llm_unclear('v30_1', 'x')"
 sandbox="$(at 50)"; mkrun v30_s "$sandbox" >/dev/null; px "select public.lavcca_llm_gate('v30_s', '$sandbox', '$(cid 51)', 'gemini-3.8-flash', 0.05)" >/dev/null; px "select public.lavcca_llm_record('$(cid 51)', 'failed', null, null, null, '{\"http\": 504}')" >/dev/null
 check "Sandbox 도 같다" same "$(px "select public.lavcca_llm_gate('v30_s', '$sandbox', '$(cid 52)', 'gemini-3.8-flash', 0.05)->>'code'")" BILLING_UNCLEAR
+# ── 정산이 오기 전에 워커가 죽고 새 시도가 뜬 경우 ──
+settle v30_4 "$(at 40)" >/dev/null; AT="$(at 60)"; mkpub v30_5 "$AT" >/dev/null; llm v30_5 "$AT" 61 >/dev/null; rec 61 failed null 504 >/dev/null
+q "update public.jobs set status = 'failed', error = 't' where id = 'v30_5'" >/dev/null
+check "호출이 나간 예약은 해제되지 않는다" same "$(svc "select public.lavcca_budget_release('v30_5', 't')->>'code'")" BOUND
+check "새 시도: 앞 예약은 전액으로 닫히고 새 유료 요청은 막힌다" same "$(run v30_5 "$(at 61)") $(llm v30_5 "$(at 61)" 62) $(q "select string_agg(seq || basis, ',') from public.cost_ledger where job_id = 'v30_5' and kind = 'settle'")" "BOUND BILLING_UNCLEAR/job 1unsettled_fullcharge"
+check "늦게 온 앞 시도 정산은 두 번 적지 않는다" same "$(settle v30_5 "$AT") $(q "select count(*) from public.cost_ledger where job_id = 'v30_5' and kind = 'settle'")" "ALREADY_SETTLED 1"
 check "되돌리기" sql postgres < "$DOWN"
 schema > "$WORK/after.sql"
 check "되돌리면 스키마 = 적용 전" diff "$WORK/before.sql" "$WORK/after.sql"
