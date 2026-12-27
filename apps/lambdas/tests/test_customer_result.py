@@ -1568,6 +1568,28 @@ def test_check_summary_tells_the_seven_states_apart(given, scope, not_covered, m
     assert drop(out) == drop(plain)   # 등급·상태·다른 칸 그대로
 
 
+def test_failed_job_has_no_summary():
+    assert "check_summary" not in cr.build_failed(_job("j1", "failed"), {"code": "ANALYSIS_INCOMPLETE", "message": "x", "retryable": False, "fault": "system"})
+
+
+def test_check_notes_say_count_or_time_is_unknown_and_change_nothing_else():   # PM 80차 확정 문장
+    def made(flags=(), start=1.0, level="CARE", counted=True, loc=None):
+        h = dict(_hit("A05L01", "A05", 50.0 if level != "SAFE" else 10.0, level, start, start, loc), flags=list(flags), counted=counted)
+        return _summary(items={"A05": _item(level=level)}, hits=[h])
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_notes")}
+    plain = made()
+    assert "check_notes" not in plain and "check_notes" not in made(["count_missing"], counted=False)
+    for flag in ("count_missing", "count_invalid"):
+        got = made([flag])
+        assert got["check_notes"] == [{"item_id": cr.ITEM_ID["A05"], "kind": "count_unknown", "message": cr.CHECK_NOTE_MSG["count_unknown"],
+                                       "occurrences": [{"start_sec": 1.0, "end_sec": 1.0, "location": None}]}]
+        assert drop(got) == drop(plain)
+    assert [n["kind"] for n in made(["count_missing"], start=None)["check_notes"]] == ["count_unknown", "time_unknown"]
+    assert [n["kind"] for n in made(start=None, level="SAFE")["check_notes"]] == ["time_unknown"]   # 저점수 히트도 안내한다
+    assert "check_notes" not in made(["count_missing"], level="SAFE", loc="title")   # 위치 형식이 틀린 저점수 히트 때문에 결과를 거부하지 않는다
+    assert "check_notes" not in made(start=None, loc="title")   # 제목·설명에는 원래 시각이 없다
+
+
 @pytest.mark.parametrize("given,mark,scope", [
     ({}, True, "complete"), ({**NO_CR}, True, "complete"), ({"cov": PART}, False, "partial"), ({"music": BROKEN}, True, "partial"),   # 다른 빈 곳은 그대로 알린다
     ({"dropped": None}, None, "complete"), ({"dropped": []}, None, "complete"), ({"dropped": "A05L01"}, None, "complete"),             # 기록이 없거나 깨지면 제외라고 하지 않는다
@@ -1589,28 +1611,6 @@ def test_checks_left_out_by_genre_are_told_apart_from_missed_ones(given, mark, s
         assert got["check_summary"].get("message") == (line["message"] if scope == "complete" else None)
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
     assert drop(got) == drop(base) and "L01" not in json.dumps(got["check_summary"])   # 등급·상태는 그대로, 내부 코드 없음
-
-
-def test_failed_job_has_no_summary():
-    assert "check_summary" not in cr.build_failed(_job("j1", "failed"), {"code": "ANALYSIS_INCOMPLETE", "message": "x", "retryable": False, "fault": "system"})
-
-
-def test_check_notes_say_count_or_time_is_unknown_and_change_nothing_else():   # PM 80차 확정 문장
-    def made(flags=(), start=1.0, level="CARE", counted=True, loc=None):
-        h = dict(_hit("A05L01", "A05", 50.0 if level != "SAFE" else 10.0, level, start, start, loc), flags=list(flags), counted=counted)
-        return _summary(items={"A05": _item(level=level)}, hits=[h])
-    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_notes")}
-    plain = made()
-    assert "check_notes" not in plain and "check_notes" not in made(["count_missing"], counted=False)
-    for flag in ("count_missing", "count_invalid"):
-        got = made([flag])
-        assert got["check_notes"] == [{"item_id": cr.ITEM_ID["A05"], "kind": "count_unknown", "message": cr.CHECK_NOTE_MSG["count_unknown"],
-                                       "occurrences": [{"start_sec": 1.0, "end_sec": 1.0, "location": None}]}]
-        assert drop(got) == drop(plain)
-    assert [n["kind"] for n in made(["count_missing"], start=None)["check_notes"]] == ["count_unknown", "time_unknown"]
-    assert [n["kind"] for n in made(start=None, level="SAFE")["check_notes"]] == ["time_unknown"]   # 저점수 히트도 안내한다
-    assert "check_notes" not in made(["count_missing"], level="SAFE", loc="title")   # 위치 형식이 틀린 저점수 히트 때문에 결과를 거부하지 않는다
-    assert "check_notes" not in made(start=None, loc="title")   # 제목·설명에는 원래 시각이 없다
 
 
 def test_fixed_sentences_of_pm_80():
