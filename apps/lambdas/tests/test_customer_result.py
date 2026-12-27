@@ -1285,7 +1285,8 @@ def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error,
     job, out, jr = _late(reason, {**nothing, **(items or {})}, error)
     assert cr.system_partial(job, out, jr, jr["_report"]) is want
     job, out, jr = _late(reason, items, error)
-    assert cr.system_partial(job, out, jr, jr["_report"]) is False   # A05 = ALERT: 유효한 판정이 하나라도 있으면 센다(PM 84차)
+    lost = str(error).startswith("LLM_RESULT_UNKNOWN")   # 응답 유실 예외는 유효한 판정이 있어도 남는다(PM 87·92차)
+    assert cr.system_partial(job, out, jr, jr["_report"]) is (want and lost)   # A05 = ALERT: 저작권만 못 끝냈으면 센다(PM 92차)
 
 
 @pytest.mark.parametrize("error,more,status,want", [
@@ -1297,12 +1298,12 @@ def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error,
     ("NATAM 일부 미검사: x", {"llm_budget_exceeded": [{"stage": "risk"}]}, "partial", False)])
 def test_partial_result_from_a_lost_provider_answer_can_skip_the_daily_limit(error, more, status, want):
     lost = _item("NOT_CHECKED", "evaluation_failed", None)
-    for found, exempt in ((lost, want), (_item(level="ALERT"), False), ({**_item(), "checked_labels": ["A05L01"]}, False)):   # 위험·실제로 본 SAFE 가 있으면 센다(PM 84차)
+    for found in (lost, _item(level="ALERT"), {**_item(), "checked_labels": ["A05L01"]}):   # 유효한 판정이 있어도 응답 유실 예외는 그대로다(PM 87·92차)
         rep, jr = _engine(items={**{c: lost for c in cr.ITEMS if c[0] != "C" and c != "B03"}, "A05": found})
         rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": "risk", "reason": "UPSTREAM_ERROR"}], **more}
         job = dict(_job("j1", status=status), error=error)
         out = cr.build(job, rep, jr)
-        assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is exempt
+        assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is want
 
 
 def test_complete_result_never_skips_the_daily_limit():
@@ -1623,14 +1624,14 @@ def test_all_speech_lost_with_a_screen_risk_is_a_partial_result_and_is_charged(e
     assert "SAFE" not in {i["level"] for i in out["items"]} and out["axes"]["B"]["level"] is None and out["check_summary"]["scope"] == "partial"
     assert out["undecided_notes"] == [{"kind": "speech_failed", "message": cr.UNDECIDED_MSG["speech_failed"]}]   # '일부 발화' 문장과 겹치지 않는다
     assert not cr.system_partial(job, out, jr, rep) and not cr.no_valid_judgment(job, out, rep)
-    # 위험이 화면이 아닌 곳(제목)에서 나왔어도, 말을 일부 판정했어도 유효한 A·B 위험이 있으면 차감한다(PM 84차 공통 결정 1절 — 응답 유실 면제를 좁힘)
+    # 화면이 아닌 곳(제목)의 위험만 있거나 말을 일부라도 판정했으면 이 규칙이 아니라 응답 유실 예외(PM 87·92차)
     for h in rep["risk_scoring"]["hits"]:
         h.update(location="title", start_sec=None, end_sec=None)
     title = cr.build(job, rep, jr)
-    assert _item_of(title, "A03")["level"] == "DANGER" and not cr.system_partial(job, title, jr, rep)
+    assert _item_of(title, "A03")["level"] == "DANGER" and cr.system_partial(job, title, jr, rep) is bool(meta)
     rep["risk_scoring"].update(failed_axes=["B"], scan_scope={"speech": {"status": "partial", "failed_axes": ["B"]}, "frames": {"status": "checked"}})
     some = cr.build(job, rep, jr)
-    assert [n["kind"] for n in some["undecided_notes"]] == ["speech"] and not cr.system_partial(job, some, jr, rep)
+    assert [n["kind"] for n in some["undecided_notes"]] == ["speech"] and cr.system_partial(job, some, jr, rep) is bool(meta)
 
 
 @pytest.mark.parametrize("scan", [None, "깨짐", {"speech": None}, {"speech": "failed"}, {"speech": {"status": "checked"}}])
