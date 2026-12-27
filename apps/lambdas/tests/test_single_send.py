@@ -1,0 +1,97 @@
+"""같은 분석 요청은 공급자에 한 번만(PM 88차). signer 의 실제 처리 함수를 쓰고 Proxy 는 가짜다 — 외부 연결·과금 없음."""
+import io
+import json
+import sys
+import threading
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
+import sandbox_signer as sg  # noqa: E402
+
+GEN = "/v1beta/models/gemini-3.8-flash:generateContent"
+
+
+def refusal(reason, code=403):
+    return code, {}, json.dumps({"error": {"code": code, "details": [{"@type": "x", "domain": "lavcca-proxy", "reason": reason}]}}).encode()
+
+
+GOOGLE = {st: (st, {}, json.dumps({"error": {"code": st, "status": "X", "message": "m"}}).encode()) for st in (400, 429, 500, 503)}
+
+
+@pytest.fixture
+def signer(monkeypatch):
+    monkeypatch.setattr(sg, "caller_gone", lambda conn: signer.gone)
+    monkeypatch.setattr(sg, "LINE", sg.Line())
+    cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(
+        get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
+    sent = []
+
+    def ask(answer, body=None, path=GEN):
+        def fwd(*a, **k):
+            sent.append(1)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer() if callable(answer) else answer
+        monkeypatch.setattr(sg, "forward", fwd)
+        raw = json.dumps({"contents": ["q"]} if body is None else body).encode()
+        h, got = sg.Handler.__new__(sg.Handler), []
+        h.path, h.headers, h.rfile, h.connection, h.cfg = path, {"content-length": str(len(raw))}, io.BytesIO(raw), None, cfg
+        h._reply = lambda code, _h, data: got.append((code, data))
+        h._handle("POST")
+        return got[0] if got else None
+    signer.gone, ask.sent = False, sent
+    return ask
+
+
+OK = (200, {}, b'{"candidates":[]}')
+
+
+@pytest.mark.parametrize("first", [OK, GOOGLE[400], GOOGLE[429], GOOGLE[500], GOOGLE[503], refusal("UPSTREAM_ERROR", 504), (502, {}, b"Internal Server Error"),
+                                   (200, {}, b""), TimeoutError("t"), ConnectionResetError()], ids=str)
+def test_a_request_that_may_have_reached_the_provider_is_never_sent_again(signer, first):
+    signer(first)
+    code, body = signer(OK)
+    assert len(signer.sent) == 1 and code == 409
+    info = json.loads(body)["error"]
+    assert info["code"] == 409 and info["details"][0]["reason"] == "DUPLICATE" and info["details"][0]["domain"] == "lavcca-proxy"
+
+
+@pytest.mark.parametrize("reason,code", [("LLM_BUDGET_BUSY", 429), ("TOO_MANY_INFLIGHT", 429), ("LLM_BUDGET_EXCEEDED", 403), ("HALTED", 403), ("UNAVAILABLE", 503)])
+def test_a_request_refused_before_sending_can_be_asked_again(signer, reason, code):
+    signer(refusal(reason, code))
+    assert signer(OK)[0] == 200 and signer(OK)[0] == 409 and len(signer.sent) == 2
+
+
+def test_seed_or_model_change_is_the_same_request_but_other_content_is_not(signer):
+    body = {"contents": ["q"], "generationConfig": {"temperature": 0, "seed": 7}}
+    assert signer(OK, body)[0] == 200
+    assert signer(OK, {**body, "generationConfig": {"seed": 8, "temperature": 0}})[0] == 409
+    assert signer(OK, body, GEN.replace("3.8", "3.6"))[0] == 409          # 다른 유료 모델로 넘기는 것도 막는다
+    assert signer(OK, {**body, "contents": ["q", "다시"]})[0] == 200
+    assert signer(OK, {**body, "generationConfig": {"temperature": 1}})[0] == 200
+
+
+def test_two_at_once_send_one(signer):
+    hold, codes = threading.Event(), []
+    slow = threading.Thread(target=lambda: codes.append(signer(lambda: hold.wait(5) and OK)[0]))
+    slow.start()
+    while not signer.sent:
+        pass
+    codes.append(signer(OK)[0])
+    hold.set(), slow.join()
+    assert sorted(codes) == [200, 409] and len(signer.sent) == 1
+
+
+def test_caller_that_gave_up_before_sending_leaves_no_mark(signer):
+    globals()["signer"].gone = True
+    assert signer(OK) is None and not signer.sent
+    globals()["signer"].gone = False
+    assert signer(OK)[0] == 200
+
+
+@pytest.mark.parametrize("path", ["/v1/images:annotate", "/rest/v1/job_steps", "/v1beta/models/e:batchEmbedContents"])
+def test_other_paths_are_not_touched(signer, path):   # 상태 기록은 같은 내용을 다시 보낼 수 있고, Vision·임베딩은 DB 가 횟수를 센다
+    assert [signer(OK, path=path)[0] for _ in range(2)] == [200, 200]

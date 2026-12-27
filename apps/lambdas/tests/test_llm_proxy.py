@@ -369,13 +369,36 @@ def test_2027_price_setting_doubles_reserve_and_cost_and_needs_smaller_output_ca
     assert err(llm_proxy.handler(ev())) == "CALL_TOO_EXPENSIVE"
 
 
-@pytest.mark.parametrize("st", [400, 429, 500, 503])
-def test_google_error_passthrough_recorded_zero(w, st):
-    w.gem.gen = (st, {"error": {"code": st, "status": "X", "message": "m"}})
+def _quota(*ids, message="m"):
+    return {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": message, "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": i} for i in ids]}]}}
+
+
+DAY, MINUTE = "GenerateRequestsPerDayPerProjectPerModel", "GenerateRequestsPerMinutePerProjectPerModel"
+
+
+@pytest.mark.parametrize("st,body", [(st, {"error": {"code": st, "status": "X", "message": "m"}}) for st in (400, 401, 402, 403, 404)] + [
+    (429, _quota(DAY)), (429, {"error": {"code": 429, "message": "m", "details": [{"@type": "x/google.rpc.QuotaFailure", "violations": [
+        {"quotaMetric": "generativelanguage.googleapis.com/generate_requests_per_day"}]}]}}),
+    (429, {"error": {"code": 429, "message": "Your project has exceeded its monthly spending cap."}})])
+def test_clear_refusal_is_recorded_zero(w, st, body):
+    w.gem.gen = (st, body)
     r = llm_proxy.handler(ev())
-    assert r["statusCode"] == st
+    assert r["statusCode"] == st and json.loads(r["body"]) == body
     a = rec(w)
     assert a["p_status"] == "done" and a["p_cost_usd"] == 0.0 and a["p_detail"] == {"http": st}
+
+
+@pytest.mark.parametrize("st,body", [(st, {"error": {"code": st, "status": "X", "message": "m"}}) for st in (408, 409, 429, 499, 500, 502, 503, 504)] + [
+    (429, _quota(MINUTE)), (429, _quota(DAY, MINUTE)), (429, _quota()), (429, b"<html>"), (429, b"[]"), (429, {"error": "x"}),
+    (429, {"error": {"code": 429, "details": [{"@type": "x/google.rpc.QuotaFailure", "violations": ["x"]}, 3]}}), (503, b"")])
+def test_unknown_billing_keeps_the_reservation(w, st, body):
+    """PM 88차: 5xx·분당 429·종류 불명 429 는 0달러로 확정하지 않는다. 엔진이 받는 답은 그대로, 전송은 1번."""
+    w.gem.gen = (st, body)
+    r = llm_proxy.handler(ev())
+    assert r["statusCode"] == st and len(w.gem.generated()) == 1
+    a = rec(w)
+    assert a["p_status"] == "failed" and a["p_cost_usd"] is None and a["p_detail"] == {"http": st, "billing": "unknown"}
 
 
 @pytest.mark.parametrize("exc", [TimeoutError("t"), urllib.error.URLError("down"), ConnectionResetError()])
