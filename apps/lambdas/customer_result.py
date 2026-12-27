@@ -813,6 +813,40 @@ def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
         return False
 
 
+# 근거를 글에서 확인하지 못했다는 엔진 표식(risk_labels.UNVERIFIED_FLAGS 와 같아야 한다)
+UNVERIFIED_FLAGS = {"evidence_missing", "evidence_not_in_transcript", "evidence_not_in_meta"}
+
+
+def _unverifiable(h) -> bool:
+    """판정 근거 칸(score_note)도 비고 인용도 확인되지 않은 히트 — 위험이 맞는지 알 수 없다(PM 12/27 4차 6절)."""
+    if not isinstance(h, dict) or h.get("status") != "hit" or not isinstance(h.get("evidence"), str):
+        return False
+    note, flags = h.get("score_note"), h.get("flags")
+    return not (isinstance(note, str) and note.strip()) and (
+        not h["evidence"].strip() or isinstance(flags, list) and any(isinstance(f, str) and f in UNVERIFIED_FLAGS for f in flags))
+
+
+def _hold_unverified(report: dict) -> dict:
+    """옛 엔진이 확정으로 낸 _unverifiable 히트를 지금 엔진처럼 보류로 읽는다. 저장된 리포트는 바꾸지 않고 사본을 낸다.
+    항목에 확인된 위험이 남으면 등급은 엔진 값 그대로 둔다(다시 계산하지 않음 — 낮추지 않는다). 남지 않으면 '위험 없음'이 아니라 판정 불가다.
+    모양이 다른 리포트는 그대로 두고 뒤의 형식 검사에 맡긴다."""
+    scoring = report.get("risk_scoring")
+    hits, items = (scoring.get("hits"), scoring.get("items")) if isinstance(scoring, dict) else (None, None)
+    if not isinstance(hits, list) or not isinstance(items, dict) or not any(map(_unverifiable, hits)):
+        return report
+    hits = [dict(h, status="hold", counted=False) if _unverifiable(h) else h for h in hits]
+    items = dict(items)
+    for code in {h.get("item") for h, was in zip(hits, scoring["hits"]) if h is not was and isinstance(h.get("item"), str)}:
+        v = items.get(code)
+        if code == "B03" or not isinstance(v, dict) or v.get("status") == "NOT_CHECKED" or type(v.get("hold_count") or 0) is not int:
+            continue
+        n = sum(1 for h, was in zip(hits, scoring["hits"]) if h is not was and h.get("item") == code)
+        left = any(isinstance(h, dict) and h.get("item") == code and h.get("status") == "hit" and h.get("counted") is True
+                   and h.get("level") in RISKY for h in hits)
+        items[code] = dict(v, hold_count=(v.get("hold_count") or 0) + n, **({} if left else {"level": "UNKNOWN"}))
+    return {**report, "risk_scoring": {**scoring, "hits": hits, "items": items}}
+
+
 def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     """판정 규칙을 적용한 안쪽 모양(내부 코드·점수·버전 포함). 고객 응답으로 쓰지 않는다 — build 를 쓴다."""
     if job.get("status") not in ("ok", "partial"):
@@ -824,6 +858,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         m = report["meta"]
         back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
         report = {**report, "meta": {**m, **back}}
+    report = _hold_unverified(report)
     scoring = report["risk_scoring"]
     b03 = (scoring.get("items") or {}).get("B03")
     if isinstance(b03, dict) and b03.get("level") == "SAFE" and (_sound_only(report) or _music_gap(report.get("copyright")) == "failed") and _copyright(job, report, job_result)["status"] == "failed":

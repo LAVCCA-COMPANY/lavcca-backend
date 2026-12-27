@@ -2120,3 +2120,41 @@ def test_a_broken_copyright_item_is_a_conversion_error(b03):
     rep["risk_scoring"]["items"]["B03"] = b03
     with pytest.raises(cr.ConversionError):
         cr.build(_job("j1", requested=True), rep, jr)
+
+
+# ── PM 12/27 4차 6절: 근거 칸도 인용도 확인되지 않은 히트는 보류(엔진과 같은 계약) ──
+NO_PROOF = [({"evidence": ""}, "no_quote"), ({"flags": ["evidence_missing"]}, "missing"),
+          ({"flags": ["evidence_not_in_transcript"]}, "not_in_transcript"), ({"flags": ["evidence_not_in_meta"]}, "not_in_meta")]
+
+
+@pytest.mark.parametrize("note", [None, "", "  ", 3])
+@pytest.mark.parametrize("bad", [b for b, _ in NO_PROOF], ids=[n for _, n in NO_PROOF])
+def test_unverifiable_hit_is_held_not_shown_and_not_safe(note, bad):
+    h = {**_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0), "score_note": note, **bad}
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[h])
+    before = json.dumps(rep, ensure_ascii=False, sort_keys=True)
+    out = cr.build(_job("j1"), rep, jr)
+    a01, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A01"]]
+    assert (a01["check_status"], a01["level"], a01["needs_review"], a01["hit_count"]) == ("pending_review", None, True, 0)
+    assert not out["hits"] and out["axes"]["A"]["level"] != "SAFE" and out["check_summary"]["all_checked"] is False
+    assert json.dumps(rep, ensure_ascii=False, sort_keys=True) == before          # 저장된 원본은 바꾸지 않는다
+
+
+def test_a_verified_risk_on_the_same_item_keeps_its_grade_and_evidence():
+    bad = {**_hit("A01L02", "A01", 90.0, "ALERT", 1.0, 2.0), "score_note": "", "flags": ["evidence_not_in_transcript"]}
+    good = _hit("A01L01", "A01", 60.0, "ALERT", 3.0, 4.0)
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[bad, good])
+    out = cr.build(_job("j1"), rep, jr)
+    a01, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A01"]]
+    assert (a01["level"], a01["needs_review"], a01["hit_count"]) == ("ALERT", True, 1) and out["axes"]["A"]["level"] == "ALERT"
+    assert [h["evidence"]["quote"] for h in out["hits"]] == ["(인용)"]
+
+
+@pytest.mark.parametrize("change", [{}, {"score_note": ""}, {"flags": ["evidence_not_in_transcript"]}, {"evidence": ""}],
+                         ids=["plain", "note_only", "quote_only", "empty_quote_with_note"])
+def test_only_one_missing_side_still_keeps_the_hit(change):
+    """근거 칸만 비었거나 인용만 확인 못 한 히트는 등급과 증거가 남는다(사람 확인은 전처럼)."""
+    h = {**_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0), **change}
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[h])
+    out = cr.build(_job("j1"), rep, jr)
+    assert [x["hit_level"] for x in out["hits"]] == ["ALERT"] and out["axes"]["A"]["level"] == "ALERT"

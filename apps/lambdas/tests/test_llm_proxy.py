@@ -583,3 +583,15 @@ def test_secret_failure_before_reservation_makes_no_gate_or_gemini_call(w, monke
     monkeypatch.setattr(llm_proxy, "_secret", boom)
     r = llm_proxy.handler(ev())
     assert r["statusCode"] == 503 and not w.gem.reqs and "lavcca_llm_gate" not in [c[0] for c in w.sb.rpcs]
+
+
+@pytest.mark.parametrize("change,free", [
+    ({}, True),
+    ({"quotaId": MINUTE, "quotaMetric": "generate_requests_per_day"}, False),   # quotaId 가 있으면 그것만 믿는다
+    ("top", False), ("error", False)])                                          # 토큰을 썼다고 함께 적혀 있다
+def test_a_daily_refusal_is_free_only_without_usage_and_by_its_quota_id(change, free):   # PM 98차, 이지후 패치 14번 2판에서 가져온 두 조건
+    row = change if isinstance(change, dict) and change else {"quotaId": DAY}
+    body = {"error": {"code": 429, "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [row]}]}}
+    if isinstance(change, str):
+        (body if change == "top" else body["error"])["usageMetadata"] = {"promptTokenCount": 1}
+    assert llm_proxy.unbilled(429, json.dumps(body).encode()) is free

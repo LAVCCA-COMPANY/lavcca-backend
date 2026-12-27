@@ -594,8 +594,11 @@ def unbilled(st: int, raw: bytes) -> bool:
     if st != 429:
         return st in NOT_BILLED
     try:
-        e = json.loads(raw)["error"]
-        hit = [f"{v.get('quotaId', '')} {v.get('quotaMetric', '')}".lower() for d in e.get("details") or []
+        body = json.loads(raw)
+        e = body["error"]
+        if "usageMetadata" in body or "usageMetadata" in e:   # 토큰을 썼다고 함께 적혀 있으면 과금 없음이 아니다
+            return False
+        hit = [str(v.get("quotaId") or v.get("quotaMetric") or "").lower() for d in e.get("details") or []
                if str(d.get("@type", "")).endswith("QuotaFailure") for v in d.get("violations") or []]
         return bool(hit) and all("perday" in h.replace("_", "") for h in hit)
     except (ValueError, KeyError, TypeError, AttributeError):
