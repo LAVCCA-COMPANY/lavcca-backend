@@ -194,8 +194,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             sys.stderr.write("signer refused: same request already sent\n")
             return self._reply(409, {"content-type": "application/json"}, DUPLICATE_409)
         try:
+            me = (time.monotonic() + (VISION_YIELD_SEC if vision else 0), next(ARRIVAL))   # 도착한 때부터 잰다 — 자리(2개)를 기다린 시간도 양보한 시간이다
             with VISION_SLOTS if vision else contextlib.nullcontext():
-                me = (time.monotonic() + (VISION_YIELD_SEC if vision else 0), next(ARRIVAL))
                 try:
                     while True:
                         if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
