@@ -622,10 +622,10 @@ def _proven_stages(report, key, risk_marked, own_records=True, screen=False):
     if not all(isinstance(x, str) for x in stages) or not set(stages) <= {"refine", "tier2", "risk", "visual"}:
         return None
     stages = set(stages)
-    n = meta.get("refine_failed_budget")
+    n = meta.get("refine_failed_segments" if key == "llm_quota_exhausted" else "refine_failed_budget")   # 한도 거부는 원인별 구간 수가 따로 없다
     two_tier = report.get("two_tier")
     held = (two_tier.get("adjudicated") if isinstance(two_tier, dict) else None) or []
-    proof = {"refine": own_records and type(n) is int and n > 0, "risk": risk_marked, "visual": screen,
+    proof = {"refine": (own_records or key == "llm_quota_exhausted") and type(n) is int and n > 0, "risk": risk_marked, "visual": screen,
              "tier2": isinstance(held, list) and any(
                  isinstance(a, dict) and a.get("hold_reason") == "budget_exceeded" if own_records else tier2_held_entry(a) for a in held)}
     return stages if all(proof[s] for s in stages) else None
@@ -829,9 +829,11 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     side_call = False   # 고객 결과에 쓰지 않는 호출만 멈춘 종류가 있음(SIDE_CALLS)
     checks = {}   # 종류 → (단계 기록과 항목 사유가 서로 맞음, 사유가 붙은 항목 있음)
     for kind, prefix, key, reason, own in (("budget", "LLM_BUDGET_EXCEEDED", "llm_budget_exceeded", "limit_reached", True),
-                                           ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False)):
+                                           ("unknown", "LLM_RESULT_UNKNOWN", "llm_result_unknown", "evaluation_failed", False),
+                                           # 월 지출·일일 한도 거부. 워커 문구는 없고 리포트의 단계 기록만 있다. 엔진은 못 본 항목을 evaluation_failed 로 적는다
+                                           ("quota", None, "llm_quota_exhausted", "evaluation_failed", False)):
         marked = reason in why
-        if err.startswith(prefix) or meta.get(key) or (marked and kind == "budget"):
+        if (prefix and err.startswith(prefix)) or meta.get(key) or (marked and kind == "budget"):
             # EV-4: 화면 단계는 화면 라벨을 못 본 항목(visual_unchecked)까지만 영향을 준다 — 그 항목은 _item_status 가 판정 불가로 둔다
             screen = vis_status == ("budget_exceeded" if kind == "budget" else "failed") and bool(vis_items) and not visual_unscoped
             st = _proven_stages(report, key, marked, own, screen)
