@@ -1355,6 +1355,21 @@ def test_partial_result_from_a_lost_provider_answer_can_skip_the_daily_limit(err
         assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is want
 
 
+@pytest.mark.parametrize("stages,change,want", [
+    (["tier2"], {"A05": _item(level="ALERT")}, False),                                                    # 필수 판정을 마쳤고 확인한 위험을 줬다 → 차감
+    (["tier2"], {}, True),                                                                                # SAFE 뿐이면 면제 그대로
+    (["tier2"], {"B03": _item(level="DANGER")}, True),                                                    # 저작권 위험은 A·B 판정이 아니다
+    (["tier2"], {"A05": _item(level="ALERT"), "A01": _item("NOT_CHECKED", "evaluation_failed", None)}, True),   # 필수 판정이 빠졌다
+    (["tier2", "risk"], {"A05": _item(level="ALERT")}, True), (["transcribe"], {"A05": _item(level="ALERT")}, True)])
+def test_only_a_tier2_loss_with_a_delivered_risk_counts_toward_the_daily_limit(stages, change, want):   # PM 96차 6절
+    rep, jr = _engine(items={c: v for c, v in change.items() if c != "B03"}, cr_level="HIGH" if "B03" in change else "SAFE")
+    rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": s, "reason": "UPSTREAM_ERROR"} for s in stages]}
+    rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified"}]}
+    job = dict(_job("j1", status="partial"), error=UNKNOWN_ERR)
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is want
+
+
 def test_complete_result_never_skips_the_daily_limit():
     rep, jr = _engine()
     job = dict(_job("j1"), error=None)
@@ -1597,8 +1612,10 @@ BROKEN = {"music_enabled": True, "music_check": {"status": "provider_error", "in
     ({"change": UNSURE}, "undecided", []), ({"cov": PART, "change": UNSURE}, "partial", []), ({"cov": None, "change": UNSURE}, "undecided", []),
     ({"cov": None}, "unknown", []), ({"cov": "깨짐"}, "unknown", []), ({"music": None}, "unknown", []),    # 기록이 없던 옛 결과
     ({"music": {"music_enabled": True}}, "unknown", []),                                                 # 설정값만으로는 검사했다고 하지 않는다
-    ({"music": OFF}, "complete", [("music", "not_provided")]), ({"music": BROKEN}, "partial", []),       # 꺼 둔 것과 켰는데 못 마친 것은 다르다
-    ({"music": OFF, "cov": None}, "unknown", [("music", "not_provided")]),
+    ({"music": OFF}, "partial", [("music", "not_provided")]), ({"music": BROKEN}, "partial", []),        # 꺼 둔 음악 검사도 완료가 아니다(PM 96차 3절)
+    ({"music": {"music_enabled": True, "music_check": {"status": "not_configured", "incomplete": True}}}, "partial", [("music", "not_provided")]),
+    ({"music": {"music_enabled": True, "music_check": {"status": "not_applicable", "incomplete": False}}}, "complete", []),   # 검사할 소리가 없다
+    ({"music": OFF, "cov": None}, "partial", [("music", "not_provided")]),
     ({**NO_CR}, "complete", [("copyright", "not_requested")]),
     ({"cr_ok": False}, "partial", []), ({"cr_level": "HIGH"}, "partial", []),                            # 저작권 실패, 이미지 검색 미완료(≠ 판정 불가)
     ({"items": {"A08": _item("NOT_CHECKED", "no_checkable_media", None, unchecked=())}}, "complete", [("items", "not_provided")]),
@@ -1700,7 +1717,7 @@ def test_fixed_sentences_of_pm_80():
 
 
 def test_unasked_required_label_is_told_in_the_summary_and_changes_nothing_else():   # A-3: A03L07 을 묻지 않았는데 검사 완료로 보였다
-    clean, got = _summary(music=OFF), _summary(music=OFF, unasked=("A03L07",))
+    clean, got = _summary(**NO_CR), _summary(**NO_CR, unasked=("A03L07",))
     assert clean["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
     assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == ("partial", False) and "message" not in got["check_summary"]
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
@@ -1713,8 +1730,8 @@ def test_required_label_without_a_screen_to_check_is_unsupported_not_unasked():
 
 
 def test_no_record_of_asked_labels_never_claims_completion():   # 기록이 없는 결과: 등급·상태는 그대로, 완료 문장만 쓰지 않는다
-    old = _summary(items={"A03": dict(_item(), checked_labels=None)}, music=OFF)
-    new = _summary(music=OFF)
+    old = _summary(items={"A03": dict(_item(), checked_labels=None)}, **NO_CR)
+    new = _summary(**NO_CR)
     assert (old["check_summary"]["scope"], old["check_summary"]["all_checked"]) == ("unknown", False) and "message" not in old["check_summary"]
     assert new["check_summary"]["message"] == cr.REQUESTED_DONE_MSG
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
@@ -1967,7 +1984,9 @@ def test_sound_only_copyright_is_safe_only_when_the_music_check_finished(raw, mu
     if level is None:
         assert out["axes"]["B"]["level"] is None and out["status"] == "partial" and out["check_summary"]["scope"] == "partial"
         if not told:
-            assert _by(cr.build(job, on_screen, jr), "B03")["level"] == "SAFE"   # 화면이 있는 파일은 그대로
+            seen = cr.build(job, on_screen, jr)   # 화면이 있으면 음악 검사가 실패했을 때만 종합 SAFE 를 거둔다(PM 96차 3절)
+            assert seen["copyright"]["level"] == _by(seen, "B03")["level"] == (None if "music_check" in music else "SAFE")
+            assert "message" not in seen["copyright"]   # "화면이 없습니다" 문장은 소리 전용 파일에만 쓴다
 
 
 @pytest.mark.parametrize("seen", [{"rule_scan": {"hit": False, "unchecked": [], "screen_read": {"checked": 2, "unread": 0}}}, "scan"])

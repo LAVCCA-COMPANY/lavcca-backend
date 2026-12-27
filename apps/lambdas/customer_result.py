@@ -356,6 +356,19 @@ def _num(v) -> bool:
     return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and math.isfinite(v))
 
 
+def _music_gap(cr) -> str | None:
+    """음악 검사를 마치지 못했나: "off" 꺼 둠·설정 없음, "failed" 켰는데 끝내지 못함, "unknown" 기록 없음(옛 엔진), None 마쳤거나 검사할 소리가 없음."""
+    if not isinstance(cr, dict):
+        return "unknown"
+    mc = cr.get("music_check")
+    if cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") in ("disabled", "not_configured"):
+        return "off"
+    if "music_check" not in cr:
+        return "unknown"
+    done = isinstance(mc, dict) and mc.get("status") in ("found", "not_found", "not_applicable") and mc.get("incomplete") is False
+    return None if done else "failed"
+
+
 def _copyright(job, report, job_result) -> dict:
     """§3-5 ①~③ 순서."""
     requested = job.get("include_copyright")
@@ -378,8 +391,10 @@ def _copyright(job, report, job_result) -> dict:
     mc = cr.get("music_check") if isinstance(cr, dict) else None
     off = isinstance(cr, dict) and (cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") in ("disabled", "not_configured"))
     unheard = _sound_only(report) and (off or not isinstance(mc, dict) or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False)
-    if status == "ok" and level == "SAFE" and unheard:
-        status = "failed"   # 화면이 없으면 저작권은 음악으로만 본다 — 음악 검사를 끝냈다는 기록이 없으면 SAFE 의 근거가 없다(PM 87차 4절)
+    if status == "ok" and level == "SAFE" and (unheard or _music_gap(cr) == "failed"):
+        # 화면이 없으면 저작권은 음악으로만 본다 — 음악 검사를 끝냈다는 기록이 없으면 SAFE 의 근거가 없다(PM 87차 4절).
+        # 화면이 있어도 음악 검사가 실패했으면 종합 SAFE 를 내지 않는다(PM 96차 3절). 꺼 둔 것은 check_summary 가 "음악 미검사"로 알린다
+        status = "failed"
     level = level if status == "ok" else None
     out = {"requested": requested, "status": status, "level": level,
            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
@@ -389,9 +404,7 @@ def _copyright(job, report, job_result) -> dict:
     # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
     # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다.
     # not_applicable(eng92) = 소리가 없어 검사할 음악이 없음 → 못 한 검사가 아니다. 화면도 없는 파일은 위 unheard 가 따로 막는다
-    mc = cr.get("music_check", {"status": "found", "incomplete": False}) if status == "ok" else None
-    if status == "ok" and (cr.get("music_enabled") is False or not isinstance(mc, dict)
-                           or mc.get("status") not in ("found", "not_found", "not_applicable") or mc.get("incomplete") is not False):
+    if status == "ok" and _music_gap(cr) in ("off", "failed"):
         out["music_checked"] = False
     return out
 
@@ -724,11 +737,15 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
         return False
     cov = out["coverage"]
     # 음악 검사를 못 해 저작권 SAFE 를 거둔 것은 면제 까닭이 아니다(응답 유실 면제는 그대로)
-    withdrawn = job_result.get("copyright_ok") is True and _sound_only(report)
+    withdrawn = job_result.get("copyright_ok") is True and (_sound_only(report) or _music_gap(report.get("copyright")) == "failed")
     missing = [i["item_id"] for i in cov["incomplete_items"] if not (withdrawn and i["item_id"] == ITEM_ID["B03"])]
     if ITEM_ID["B03"] in missing and why not in SYSTEM_COPYRIGHT_REASONS:
         return False
     # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
+    # PM 96차 6절: Tier2 응답만 잃었고, 필수 A·B 판정을 마쳐 확인한 위험을 준 결과는 차감한다. SAFE 만 있으면 면제 그대로
+    if not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
+            and any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"]):
+        return False
     if err.startswith("LLM_RESULT_UNKNOWN") or meta.get("llm_result_unknown"):
         return not (err.startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded"))
     return (missing == [ITEM_ID["B03"]] and not cov["reference_incomplete_items"] and not _valid_ab(out, report)
@@ -809,7 +826,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
     b03 = (scoring.get("items") or {}).get("B03")
-    if _sound_only(report) and isinstance(b03, dict) and b03.get("level") == "SAFE" and _copyright(job, report, job_result)["status"] == "failed":
+    if isinstance(b03, dict) and b03.get("level") == "SAFE" and (_sound_only(report) or _music_gap(report.get("copyright")) == "failed") and _copyright(job, report, job_result)["status"] == "failed":
         scoring = {**scoring, "items": {**scoring["items"], "B03": {**b03, "status": "NOT_CHECKED", "status_reason": "copyright_failed", "level": None}}}
         report = {**report, "risk_scoring": scoring}   # 저작권 결과와 항목이 같은 말을 하게 한다
     if nothing_judged(job, report, job_result):
@@ -1180,9 +1197,9 @@ def _check_summary(out, report, unexplained=False, withheld=None) -> dict:
     todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]   # B03 의 미완료는 늘 저작권 검사를 다 못 한 것이다
     screen = (out.get("screen_coverage") or {}).get("scope")
     copyright_, raw = out["copyright"], report.get("copyright") or {}
-    music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
-    music_left = copyright_.get("music_checked") is False and not music_off
-    music_unknown = copyright_["status"] == "ok" and not music_off and "music_check" not in raw   # 음악 검사를 마쳤는지 적지 않던 엔진
+    gap = _music_gap(raw) if copyright_["status"] == "ok" else None
+    music_off, music_unknown = gap == "off", gap == "unknown"
+    music_left = gap in ("off", "failed")   # 꺼 둔 음악 검사도 못 본 것이다 — 완료로 요약하지 않는다(PM 96차 3절, 80차의 "요청하신 검사 완료" 대체)
     no_screen = screen == "no_screen"
     unasked, eng = _required_missing(report["risk_scoring"], no_screen), report["risk_scoring"]["items"]
     scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),

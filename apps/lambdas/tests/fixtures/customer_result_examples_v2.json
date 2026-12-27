@@ -3940,8 +3940,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
@@ -4354,8 +4354,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
@@ -4768,8 +4768,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
@@ -5182,8 +5182,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
@@ -5515,8 +5515,7 @@
     "suggestion": {
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
-    },
-    "music_checked": false
+    }
    },
    "error": null,
    "error_details": [],
@@ -5528,11 +5527,6 @@
     "scope": "complete",
     "all_checked": false,
     "not_covered": [
-     {
-      "check": "music",
-      "reason": "not_provided",
-      "message": "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
-     },
      {
       "check": "media",
       "reason": "not_provided"
@@ -5950,7 +5944,7 @@
     }
    ],
    "check_summary": {
-    "scope": "complete",
+    "scope": "partial",
     "all_checked": false,
     "not_covered": [
      {
@@ -6017,8 +6011,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
@@ -6040,8 +6034,7 @@
       "scope": "full",
       "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
      }
-    ],
-    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+    ]
    }
   },
   "ok_time_unknown": {
@@ -6389,7 +6382,7 @@
     }
    ],
    "check_summary": {
-    "scope": "complete",
+    "scope": "partial",
     "all_checked": false,
     "not_covered": [
      {
@@ -6456,8 +6449,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
@@ -6479,8 +6472,7 @@
       "scope": "full",
       "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
      }
-    ],
-    "message": "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
+    ]
    }
   },
   "ok_required_label_not_asked": {
@@ -6867,8 +6859,8 @@
      },
      {
       "item_id": "item-11",
-      "scope": "full",
-      "message": "현재 지원되는 검사 항목을 모두 확인했습니다. 지원하지 않는 검사 항목은 결과에 포함되지 않습니다."
+      "scope": "partial",
+      "message": "제공되는 검사 항목 중 일부를 확인하지 못했습니다. 확인하지 못한 항목이 안전하다는 뜻은 아닙니다."
      },
      {
       "item_id": "item-12",
