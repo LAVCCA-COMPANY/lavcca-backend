@@ -691,10 +691,11 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
 
 
 def _system_undecided(code: str, v: dict, scoring: dict, cut: bool) -> bool:
-    """이 항목을 판정하지 못한 까닭이 시스템 실패라고 엔진이 적어 두었나(PM 86차). 모델이 판정 불가로 답함, 화면을 뽑지 못함(no_frames), 기록 없음은 False."""
+    """이 항목을 판정하지 못한 까닭이 시스템 실패라고 엔진이 적어 두었나(PM 86차). 모델이 판정 불가로 답함, 화면을 뽑지 못함(no_frames), 기록 없음은 False.
+    장르 실패와 모델의 판정 불가가 한 항목에 겹치면 True 다: 장르 실패만으로도 그 항목은 유효하지 않다."""
     genre, axes = scoring.get("genre_status"), scoring.get("failed_axes")
     missing = genre.get("unchecked_labels") if isinstance(genre, dict) and genre.get("status") == "failed" else None
-    return (v.get("status_reason") == "evaluation_failed" or (v.get("visual_unchecked") or {}).get("reason") == "evaluation_failed"
+    return (v.get("status_reason") == "evaluation_failed" or v.get("status") != "UNCERTAIN" and (v.get("visual_unchecked") or {}).get("reason") == "evaluation_failed"
             or isinstance(axes, list) and code[0] in axes or isinstance(missing, dict) and code in missing
             or cut and v.get("status") == "CHECKED")   # 엔진은 나머지를 다 봤고, 전사 응답이 잘린 구간 때문에 등급을 거뒀다
 

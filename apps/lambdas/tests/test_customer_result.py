@@ -1365,7 +1365,9 @@ def test_exemption_needs_a_system_failure_record_for_every_undecided_item(item, 
 @pytest.mark.parametrize("reason,want", [("evaluation_failed", True), ("no_frames", False)])
 def test_a_screen_that_could_not_be_extracted_is_not_a_system_record(reason, want):
     screen = {**_item(), "visual_unchecked": {"reason": reason, "labels": ["X"]}}
-    assert _exempt(dict.fromkeys(RISK_ITEMS, screen), visual={"status": "failed" if want else "no_frames"}) is want
+    visual = {"status": "failed" if want else "no_frames"}
+    assert _exempt(dict.fromkeys(RISK_ITEMS, screen), visual=visual) is want
+    assert _exempt({**dict.fromkeys(RISK_ITEMS, screen), "A01": {**screen, **UNSURE_ITEM}}, visual=visual) is False   # 모델도 판정 불가라고 답한 항목
 
 
 # ── PM 71차 2절: 화면을 어디까지 봤는지, EV-4: 화면 판정 단계 ─────────────────────────────
