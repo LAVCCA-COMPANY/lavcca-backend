@@ -733,6 +733,24 @@ def test_record_only_gap_keeps_its_marker_when_tier2_is_held(tmp_path, monkeypat
     assert res["error"].startswith("PARTIAL_RECORD_ONLY: ") and "Tier2 판정 보류 1건" in res["error"]
 
 
+@pytest.mark.parametrize("judged,item,want", [
+    (["A01"], {}, "partial"),                          # 장르만 실패, 기본 라벨 검사는 끝남 → 유효(PM 64차)
+    (["A01"], {"level": "SAFE"}, "partial"),
+    ([], {}, "failed"), (None, {}, "failed"),          # 유효 판정 0건 / 칸 없는 엔진은 전과 같음
+    (["C01"], {}, "failed"),                           # 참고 축은 필수 판정이 아니다
+    (["A01"], {"hold_count": 1}, "failed"),            # 보류 = 위험을 찾았을 수 있다
+    (["A01"], {"status": "NOT_CHECKED"}, "failed"),    # 항목 기록과 어긋나면 믿지 않는다
+    ("A01", {}, "failed"), ([["A01"]], {}, "failed"),  # 형식이 다름
+])
+def test_genre_failure_counts_finished_base_checks_as_valid(tmp_path, monkeypatch, judged, item, want):
+    unknown = {"status": "UNCERTAIN", "level": "UNKNOWN", "hold_count": 0}
+    scoring = {"genre_status": {"status": "failed", "reason": "evaluation_failed", "judged_items": judged},
+               "items": {"A01": {**unknown, **item}, "B01": dict(unknown, status="NOT_CHECKED"), "C01": dict(unknown)}}
+    code, res = _held_run(tmp_path, monkeypatch, [PERM], scoring, "partial")
+    assert (code, res["status"]) == (0 if want == "partial" else 1, want)
+    assert "SAFE" not in str(res.get("quality"))
+
+
 def test_budget_hold_with_valid_judgment_is_partial_not_failed_nor_retry(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(HELD, HELD, {"is_controversy": True})))
     code, res = _run(tmp_path, monkeypatch)
