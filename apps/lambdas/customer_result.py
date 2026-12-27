@@ -1126,7 +1126,7 @@ def _keyword_check(report) -> dict | None:
         text = set(missed) & {"screen_text", "screen_text_limit"}
         if "rules" in missed:
             scope = "failed"
-        elif text and n is not None and n > 0:
+        elif text and n is not None and n > 0 and "language" not in missed:   # 외국어라 말의 키워드를 못 봤으면 화면만의 문제가 아니다
             scope = "screen_partial"
         else:   # 말도 일부 못 들었으면 화면만의 문제가 아니다
             scope = "screen_unread" if n == 0 and text == set(missed) else "partial"

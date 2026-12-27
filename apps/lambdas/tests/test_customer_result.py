@@ -2013,6 +2013,9 @@ NO_SCREEN = {"scope": "no_screen"}
     (["screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"), (["screen_text"], {"checked": 2, "unread": 1}, FULL, "screen_partial", "partial"),
     (["speech", "screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"),   # 엔진 PDF·MD 와 같은 조건
     (["screen_text_limit"], None, FULL, "partial", "partial"), (["speech"], LIMIT, FULL, "partial", "partial"),
+    # 외국어(PM 100차 C43): 전용 문장은 PM 확정 전이고 웹은 모르는 값을 "확인할 수 없음"으로 읽는다 → 확정될 때까지 partial
+    (["language"], None, FULL, "partial", "partial"), (["language", "speech"], NONE_READ, FULL, "partial", "partial"),
+    (["language", "screen_text_limit"], LIMIT, FULL, "partial", "partial"), (["rules", "language"], None, FULL, "failed", "partial"),
     (["screen_text"], NONE_READ, NO_SCREEN, None, "complete"), (["speech", "screen_text"], NONE_READ, NO_SCREEN, "partial", "partial"),   # 화면 없는 파일
     (["rules"], LIMIT, FULL, "failed", "partial"), (["rules", "screen_text"], NONE_READ, FULL, "failed", "partial"),
     (None, LIMIT, FULL, "unknown", "unknown"), ("깨짐", LIMIT, FULL, "unknown", "unknown"), ([1], LIMIT, FULL, "unknown", "unknown")])   # 옛 결과·형식 틀림
