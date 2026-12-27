@@ -4692,6 +4692,10 @@
    },
    "error": null,
    "error_details": [],
+   "screen_coverage": {
+    "scope": "no_screen",
+    "message": "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+   },
    "keyword_check": {
     "scope": "partial",
     "message": "일부 키워드를 확인하지 못했습니다. 검사하지 못한 항목이 안전하다는 뜻은 아닙니다."
@@ -5102,6 +5106,10 @@
    },
    "error": null,
    "error_details": [],
+   "screen_coverage": {
+    "scope": "no_screen",
+    "message": "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+   },
    "keyword_check": {
     "scope": "failed",
     "message": "키워드 검사를 완료하지 못했습니다. 검사하지 못한 항목이 안전하다는 뜻은 아닙니다."
@@ -5512,6 +5520,10 @@
    },
    "error": null,
    "error_details": [],
+   "screen_coverage": {
+    "scope": "no_screen",
+    "message": "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+   },
    "check_summary": {
     "scope": "complete",
     "all_checked": false,
@@ -5919,6 +5931,10 @@
    },
    "error": null,
    "error_details": [],
+   "screen_coverage": {
+    "scope": "no_screen",
+    "message": "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+   },
    "check_notes": [
     {
      "item_id": "item-09",
@@ -6340,6 +6356,10 @@
    },
    "error": null,
    "error_details": [],
+   "screen_coverage": {
+    "scope": "no_screen",
+    "message": "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+   },
    "low_notes": [
     {
      "item_id": "item-05",
@@ -6775,6 +6795,10 @@
    },
    "error": null,
    "error_details": [],
+   "screen_coverage": {
+    "scope": "full",
+    "message": "영상 전체 시간 범위에서 화면을 최대 약 5초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
+   },
    "check_summary": {
     "scope": "partial",
     "all_checked": false,
