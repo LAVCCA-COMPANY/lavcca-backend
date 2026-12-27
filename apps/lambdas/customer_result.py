@@ -173,6 +173,7 @@ UNDECIDED_MSG = {"speech": "일부 발화를 판정하지 못했습니다. 판�
 CHECK_NOTE_MSG = {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
                   "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
 MUSIC_OFF_MSG = "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
+GENRE_EXCLUDED_MSG = "이번 영상의 장르에 적용하지 않는 검사는 제외했습니다."   # PM 110차 확정 문구. 프론트와 글자까지 같아야 한다
 REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
 # 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
 REQUIRED_LABELS = ("A02L02", "A02L07", "A03L01", "A03L06", "A03L07", "A03L08", "B01L02", "B01L03", "B01L05", "B02L01", "B02L03", "B02L05", "B04L04")
@@ -1136,11 +1137,18 @@ def _check_summary(out, report, unexplained=False) -> dict:
         gone.append(("items", "not_provided"))
     if any(s == "full" and c != "B03" and eng[c].get("unchecked_labels") for c, s in scopes.items()):   # 항목은 다 봤지만 보지 않는 매체가 있다(PM 83차)
         gone.append(("media", "not_provided"))
+    # 장르가 뺀 검사(PM 110차 U-7): 엔진이 항목마다 적은 out_of_set_labels 만 근거로 쓴다. 못 본 것이 아니므로 scope 를 내리지 않는다
+    excluded = {c for c in scopes if c != "B03" and isinstance(eng[c].get("out_of_set_labels"), list)
+                and any(isinstance(x, str) and x not in REQUIRED_LABELS for x in eng[c]["out_of_set_labels"])}   # 공통 필수 라벨의 누락은 제외가 아니다
+    if excluded:
+        gone.append(("genre", "not_applicable"))
+    notes = {"music": MUSIC_OFF_MSG, "genre": GENRE_EXCLUDED_MSG}
     return {"scope": scope, "all_checked": scope == "complete" and not gone,
-            "not_covered": [{"check": c, "reason": r, **({"message": MUSIC_OFF_MSG} if c == "music" else {})} for c, r in gone],
+            "not_covered": [{"check": c, "reason": r, **({"message": notes[c]} if c in notes else {})} for c, r in gone],
             "risk_found": any(i["axis"] != "C" and i["level"] in RISKY for i in out["items"]),
-            "item_scopes": [{"item_id": ITEM_ID[c], "scope": s, "message": ITEM_SCOPE_MSG[s]} for c, s in scopes.items()],
-            **({"message": REQUESTED_DONE_MSG} if scope == "complete" and gone else {})}   # 요청된 검사를 실제로 마친 기록이 있을 때만(PM 80차)
+            "item_scopes": [{"item_id": ITEM_ID[c], "scope": "partial", "not_applicable_only": True, "message": GENRE_EXCLUDED_MSG} if s == "full" and c in excluded else
+                            {"item_id": ITEM_ID[c], "scope": s, "message": ITEM_SCOPE_MSG[s]} for c, s in scopes.items()],
+            **({"message": GENRE_EXCLUDED_MSG if excluded else REQUESTED_DONE_MSG} if scope == "complete" and gone else {})}   # 요청된 검사를 실제로 마친 기록이 있을 때만(PM 80차)
 
 
 def _undecided_notes(scoring, visual_status) -> list:
