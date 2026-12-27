@@ -774,6 +774,9 @@ def _valid_ab(out: dict, report: dict) -> bool:
                for i in out["items"] if i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"])
 
 
+SUSPECTED_GAP = "transcript_skipped"   # 엔진 _skipped_speech 와 같은 값
+
+
 def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 유효한 A·B 위험 판정을 하나도 주지 못했나 — 일일 한도 면제 후보(PM 83·86차).
     판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 입력 문제(전사 응답 잘림이 아닌 빈 구간)·모델의 판정 불가·
@@ -785,7 +788,8 @@ def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
     eng, mine = scoring["items"], [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
     undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
-    gaps = scoring.get("transcript_gaps") or []   # build 가 목록임을 확인했다
+    # 누락 의심(transcript_skipped: 소리는 있는데 받은 말이 오래 없음)은 확인된 사실이 아니다 — 면제의 근거로도, 면제를 막는 까닭으로도 쓰지 않는다(PM 100차 1절)
+    gaps = [g for g in scoring.get("transcript_gaps") or [] if not (isinstance(g, dict) and g.get("reason") == SUSPECTED_GAP)]   # build 가 목록임을 확인했다
     if str(job.get("error") or "").startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded") \
             or not all(isinstance(g, dict) and g.get("reason") == "transcript_truncated" for g in gaps):
         return False

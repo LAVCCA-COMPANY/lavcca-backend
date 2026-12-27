@@ -2189,3 +2189,42 @@ def test_a_screen_risk_with_neither_side_is_undecided_not_safe(others):
     assert out["check_summary"]["all_checked"] is False and out["check_summary"]["risk_found"] is bool(good)
     if not good:
         assert (out["status"], a03["check_status"], out["check_summary"]["scope"]) == ("partial", "pending_review", "undecided")
+
+
+# ── PM 100차 C01~C05: 누락 의심은 한도 판단을 어느 쪽으로도 바꾸지 않는다 ─────────────────
+@pytest.mark.parametrize("item,given,want", [
+    (_item(), {}, False),                                                                  # 의심뿐이다: 의심이 없던 때(끝난 분석)와 같이 센다 — 면제의 근거가 아니다
+    (FAILED_ITEM, {}, True), (UNSURE_ITEM, {"failed_axes": ["A", "B"]}, True),             # 확인된 시스템 실패 → 의심이 붙어도 면제 후보 그대로
+    (UNSURE_ITEM, {"genre_status": GENRE_DOWN}, True), (UNSURE_ITEM, {}, False),
+    (FAILED_ITEM, {"meta": {"llm_budget_exceeded": [{"stage": "refine"}]}}, False)])
+def test_a_suspected_gap_neither_charges_nor_exempts(item, given, want):
+    items = dict.fromkeys(RISK_ITEMS, item)
+    assert _exempt(items, **{**given, **_gaps("transcript_skipped")}) is want
+    if item != _item():                                                                    # 의심을 뺀 같은 결과와 판단이 같다(_item() 만이면 끝난 분석이라 비교 대상이 아니다)
+        assert _exempt(items, **given) is want
+
+
+@pytest.mark.parametrize("also,want", [("transcript_truncated", True), ("audio_unreadable", False)])
+def test_a_confirmed_gap_decides_even_next_to_a_suspected_one(also, want):   # 응답이 잘림 = 공급자, 소리를 못 읽음 = 입력
+    for order in ((also, "transcript_skipped"), ("transcript_skipped", also)):
+        assert _exempt(dict.fromkeys(RISK_ITEMS, _item()), **_gaps(*order)) is want
+
+
+@pytest.mark.parametrize("reason", ["transcript_skipped", "transcript_truncated", "audio_unreadable"])
+def test_any_gap_is_told_to_the_customer_and_is_never_safe(reason):   # 무엇이 원인이든 '끝난 분석'으로 보이지 않는다. 안내에 한도 이야기를 섞지 않는다
+    rep, jr = _engine()
+    rep["risk_scoring"].update(_gaps(reason))
+    out = cr.build(dict(_job("j1", status="partial"), error="NATAM 일부 미검사: x"), rep, jr)
+    assert out["status"] == "partial" and {out["axes"][a]["level"] for a in "AB"} == {None}
+    assert [n["kind"] for n in out["undecided_notes"]] == ["speech"] and "한도" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_measured_silence_is_not_a_gap():
+    """정상 무음은 내부 기록(meta)일 뿐이다 — 결과·한도·안내가 그 기록이 없을 때와 같다."""
+    rep, jr = _engine()
+    job = dict(_job("j1"), error=None)
+    plain = cr.build(job, rep, jr)
+    rep["meta"].update(transcript_silence=[[10.0, 200.0]], transcript_no_speech=[[10.0, None]], transcript_language="korean")
+    out = cr.build(job, rep, jr)
+    assert {k: v for k, v in out.items() if k != "generated_at"} == {k: v for k, v in plain.items() if k != "generated_at"}
+    assert not cr.no_valid_judgment(job, out, rep) and not cr.system_partial(job, out, jr, rep)
