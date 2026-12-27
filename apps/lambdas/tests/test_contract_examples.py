@@ -27,14 +27,14 @@ def _case(name, n, status=None, requested=True, error=None, meta=None, items=Non
     return cr.build(job, c["report"], c["job_result"])
 
 
-def _noted(n, asked=True, hit=None, missed=(), read=None, screen=False):
+def _noted(n, asked=True, hit=None, missed=(), read=None, screen=False, music=None):
     """필수 라벨까지 다 물은 새 엔진의 결과(소리만 있는 파일, 음악 검사 꺼짐). hit = 첫 히트에 덮을 값, asked=False 면 화면 개인정보 라벨을 묻지 않은 기록."""
     c = copy.deepcopy(FIX["ok_copyright_care"])
     s = c["report"]["risk_scoring"]
     s["version"] = "risk-labels/v2.4.2"
     c["report"]["meta"]["screen_coverage"] = {"scope": "full", "max_gap_sec": 5} if screen else {"scope": "no_screen"}
     c["report"]["rule_scan"] = {"hit": False, "unchecked": list(missed), "screen_read": read}   # missed = 키워드를 못 본 곳(엔진 기록 이름)
-    c["report"]["copyright"]["music_enabled"] = False
+    c["report"]["copyright"].update(music or {"music_enabled": False})
     for code, v in s["items"].items():
         v["unchecked_labels"] = [x for x in v.get("unchecked_labels") or [] if x not in cr.REQUIRED_LABELS]   # 옛 자료는 화면 라벨을 '볼 매체 없음'으로 적었다
         v["checked_labels"] = [code + "L01"] + [x for x in cr.REQUIRED_LABELS if x[:3] == code and x != code + "L01" and (asked or x != "A03L07")]
@@ -80,7 +80,7 @@ def examples() -> dict:
         "ok_keyword_screen_partial": _noted(23, missed=["screen_text_limit"], read={"checked": 8, "over_limit": 4}, screen=True),
         "ok_keyword_partial": _noted(21, missed=["speech"]),
         "ok_keyword_failed": _noted(22, missed=["rules"]),
-        "ok_requested_checks_done": _noted(15),                                     # check_summary.message, 음악 줄 message
+        "ok_requested_checks_done": _noted(15, music={"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}),   # check_summary.message
         "ok_count_unknown": _noted(16, hit={"flags": ["count_missing"], "manual_review": True}),   # check_notes
         "ok_time_unknown": _noted(17, hit={"start_sec": None, "end_sec": None}),      # check_notes + 시각 없는 low_notes
         "ok_required_label_not_asked": _noted(18, asked=False),                      # scope partial, 완료 문장 없음
@@ -118,7 +118,8 @@ def test_examples_hold_the_contract_invariants():
     assert ex["partial_limit_reached_reference_only"]["axes"]["A"]["level"] == "SAFE"
     assert ex["failed_retry_later_upstream"]["error"]["retryable"] is False
     done, count, when, unasked = (ex[k] for k in ("ok_requested_checks_done", "ok_count_unknown", "ok_time_unknown", "ok_required_label_not_asked"))
-    assert done["check_summary"]["message"] == cr.REQUESTED_DONE_MSG and done["check_summary"]["not_covered"][0]["message"] == cr.MUSIC_OFF_MSG
+    assert done["check_summary"]["message"] == cr.REQUESTED_DONE_MSG and count["check_summary"]["not_covered"][0]["message"] == cr.MUSIC_OFF_MSG
+    assert count["check_summary"]["scope"] == "partial" and "message" not in count["check_summary"]   # 음악을 보지 않은 결과는 일부 검사(PM 96차·110차)
     assert "check_notes" not in done and [n["kind"] for n in count["check_notes"]] == ["count_unknown"]
     assert [n["kind"] for n in when["check_notes"]] == ["time_unknown"] and when["low_notes"][0]["occurrences"][0]["start_sec"] is None
     assert unasked["check_summary"]["scope"] == "partial" and "message" not in unasked["check_summary"]
