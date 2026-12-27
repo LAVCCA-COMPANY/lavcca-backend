@@ -10,15 +10,15 @@ base >/dev/null && for m in 0012_sandbox_llm_meter 0013_jobs_risk_genre 0014_llm
   sql postgres < "$SB/migrations/$m.sql" >/dev/null || { echo "준비 실패 $m"; exit 2; }; done
 q "update public.sandbox_llm_policy set active = true where version = 1" >/dev/null
 schema > "$WORK/before.sql"
-# 시험용 정책: 상한 0.89433, 위험 몫 0.37 = (3회 − 1) × 0.045 + 0.28 (0015 정책 v1)
+# 시험용 정책: 상한 0.89433, 위험 몫 = (호출 수 − 1) × 0.03 + 0.28(0015 정책 v1) → 호출 수 신고 전 3회 0.34, 신고 뒤 4회 0.37
 new() { mkrun "$1" "$(at "$2")" >/dev/null && q "select public.lavcca_sandbox_set_video_sec('$1', '$(at "$2")', 57)" >/dev/null; q "update public.jobs set created_at = created_at - interval '2 days' where id = '$1'" >/dev/null; }
 can() { q "select r->>'code' || '/' || coalesce(r->>'scope', '') || '/' || (r->>'risk_hold_usd') from (select coalesce(b || case when (b->>'ok')::boolean then '{\"code\": \"OK\"}'::jsonb else '{}'::jsonb end, '{}') r from public.lavcca_llm_budget_check('$1', '$(at "$2")', 1::smallint, 0.89433, $3, '$4') b) x"; }
 new v29_old 1
-check "적용 전 재현: 앞 단계가 채우면 장르가 risk_reserved" same "$(gate v29_old "$(at 1)" 1 0.52 tier2) $(can v29_old 1 0.031 genre)" "GRANTED/tier2 LLM_BUDGET_EXCEEDED/risk_reserved/0.370000"
+check "적용 전 재현: 앞 단계가 채우면 장르가 risk_reserved" same "$(gate v29_old "$(at 1)" 1 0.52 tier2) $(can v29_old 1 0.031 genre)" "GRANTED/tier2 LLM_BUDGET_BUSY/risk_reserved/0.370000"
 check "0029 적용" sql postgres < "$UP"
 new v29_a 2
 H="$(can v29_a 2 0.01 tier2 | cut -d/ -f3)"
-check "장르 전에는 다른 단계가 위험 몫 + 장르 몫을 남긴다" same "$H" 0.410000
+check "장르 전에는 다른 단계가 위험 몫 + 장르 몫을 남긴다" same "$H" 0.380000
 check "  남는 몫까지는 허용, 넘으면 거절" same "$(can v29_a 2 0.48433 tier2 | cut -d/ -f1) $(gate v29_a "$(at 2)" 11 0.484331 tier2)" "OK LLM_BUDGET_EXCEEDED/tier2"
 check "앞 단계가 가득 채워도 장르가 나간다" same "$(gate v29_a "$(at 2)" 12 0.48433 tier2) $(gate v29_a "$(at 2)" 13 0.04 genre)" "GRANTED/tier2 GRANTED/genre"
 check "장르 뒤에도 위험 몫 0.37 이 그대로 남는다" same "$(can v29_a 2 0.000001 tier2 | cut -d/ -f2) $(can v29_a 2 0.37 risk | cut -d/ -f1)" "risk_reserved OK"
