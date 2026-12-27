@@ -83,7 +83,7 @@ def examples() -> dict:
         "ok_requested_checks_done": _noted(15),                                     # check_summary.message, 음악 줄 message
         "ok_count_unknown": _noted(16, hit={"flags": ["count_missing"], "manual_review": True}),   # check_notes
         "ok_time_unknown": _noted(17, hit={"start_sec": None, "end_sec": None}),      # check_notes + 시각 없는 low_notes
-        "ok_required_label_not_asked": _noted(18, asked=False),                      # scope partial, 완료 문장 없음
+        "ok_required_label_not_asked": _noted(18, asked=False, screen=True),                      # scope partial, 완료 문장 없음
         "failed_no_speech": _failed(11, "failed", "NoSpeechError: 말소리를 찾지 못함(전사 0구간)"),
         "failed_limit_reached": _failed(12, "failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부", requested=False),
         "failed_retry_later_upstream": _failed(13, "retry_later", "Gemini 일시 장애로 판정 누락: B"),
@@ -121,6 +121,7 @@ def test_examples_hold_the_contract_invariants():
     assert done["check_summary"]["message"] == cr.REQUESTED_DONE_MSG and done["check_summary"]["not_covered"][0]["message"] == cr.MUSIC_OFF_MSG
     assert "check_notes" not in done and [n["kind"] for n in count["check_notes"]] == ["count_unknown"]
     assert [n["kind"] for n in when["check_notes"]] == ["time_unknown"] and when["low_notes"][0]["occurrences"][0]["start_sec"] is None
+    assert done["screen_coverage"] == {"scope": "no_screen", "message": cr.SCREEN_ABSENT_MSG} and unasked["screen_coverage"]["scope"] == "full"
     assert unasked["check_summary"]["scope"] == "partial" and "message" not in unasked["check_summary"]
 
 

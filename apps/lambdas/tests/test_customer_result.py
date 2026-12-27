@@ -57,6 +57,10 @@ def _job(jid, status="ok", requested=True, name="a.mp4", finished="2026-12-09T10
             "error": "RuntimeError: secret detail", "report_prefix": "s3://lake/ai-output/x/"}
 
 
+def _by(out, code):
+    return next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID[code])
+
+
 def _pick(out, codes):
     return [i for i in out["items"] if i["code"] in codes]
 
@@ -1563,6 +1567,8 @@ MUSIC = {"music_enabled": True, "music_check": {"status": "not_found", "incomple
 
 def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unasked=(), **engine):
     rep, jr = _engine(version="risk-labels/v2.4.2", **engine)
+    if isinstance(cov, dict) and cov["scope"] == "no_screen":   # 화면이 없는 파일을 엔진은 no_frames 로 적는다
+        status = "no_frames"
     rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
     rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
     for c, v in rep["risk_scoring"]["items"].items():   # 필수 라벨을 다 물은 기록. unasked = 묻지 않은 것
@@ -1572,7 +1578,7 @@ def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unas
     rep["risk_scoring"].setdefault("scan_scope", {"speech": {"status": "checked", "reason": None}, "frames": {"status": "checked" if status == "ok" else "failed", "reason": None}})
     rep.setdefault("rule_scan", {"hit": False, "unchecked": []})   # 키워드를 다 본 기록이 기본
     if status != "ok":
-        rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
+        rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "no_frames" if status == "no_frames" else "evaluation_failed", "labels": ["A07L01"]}
     if rep.get("copyright"):
         rep["copyright"].update(music or {})
     if engine.get("cr_level") == "HIGH":
@@ -1756,14 +1762,16 @@ def _left(scan=OFFERED, code="A05", labels=("A05L07",), checked=("A05L01",), **g
     ({"scan": {**OFFERED, "speech": {"status": "partial", "reason": "transcript_gaps"}}}, "partial"),
     ({"scan": {"speech": "깨짐"}}, "partial"), ({"checked": ()}, "unknown"),                  # 기록이 없거나 깨짐, 본 라벨이 없음
     ({"code": "A03", "labels": ("A03L07",), "checked": ("A03L01", "A03L06", "A03L08")}, "partial"),   # 필수 라벨이 남았다
-    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
-    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
+    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
+    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
     ({"cov": PART}, "partial"), ({"cov": None}, "unknown"),                                   # 화면을 일부만 봄 / 어디까지 봤는지 기록 없음
 ])
 def test_an_item_is_done_only_when_what_is_left_is_not_offered(given, scope):   # PM 83차 3절
     out, code = _left(**given), cr.ITEM_ID[given.get("code", "A05")]
     got, item = next(i for i in out["check_summary"]["item_scopes"] if i["item_id"] == code), next(i for i in out["items"] if i["item_id"] == code)
-    assert got["scope"] == scope and (item["level"], item["check_status"], item["check_reason"]) == ("SAFE", "partially_checked", "media_not_supported")
+    held = scope != "full" and (given.get("cov") or {}).get("scope") == "no_screen"   # 화면이 없는 파일은 필수 검사가 남으면 SAFE 도 거둔다(PM 87차 4절)
+    assert got["scope"] == scope and (item["level"], item["check_status"], item["check_reason"]) \
+        == ((None, "undetermined", "undetermined") if held else ("SAFE", "partially_checked", "media_not_supported"))
     told = {"check": "media", "reason": "not_provided"} in out["check_summary"]["not_covered"]
     assert told is (scope == "full")
     if scope == "full":   # 보지 않는 매체가 있으므로 "모두 검사했다"고 하지 않는다
@@ -1827,6 +1835,147 @@ def test_the_top_sentence_and_the_items_never_disagree():   # PM 83차 3절
                                 assert got != {"full"}, (change, cov, music, scan, unasked, extra)
                             n += 1
     assert n == 8 * 5 * 4 * 3 * 2 * 3
+
+
+@pytest.mark.parametrize("cov,seen", [({"scope": "no_screen"}, True), ({"scope": "none"}, False), ("깨짐", False),
+                                      (None, False)])   # None = v2.4.2(12/28 E2E 엔진): 범위 기록이 없어 결과가 그대로다
+def test_sound_only_file_is_not_a_failed_screen_check(cov, seen, monkeypatch):   # PM 84차 2절. 실제 엔진은 소리만 있는 파일도 no_frames 로 적는다
+    real, scan = cr.build, {"speech": {"status": "checked"}, "frames": {"status": "not_checked", "reason": "no_frames"}}
+    def build(job, rep, jr):
+        rs = rep["risk_scoring"]
+        rs["visual"], rs["scan_scope"] = {"status": "no_frames"}, {**rs.get("scan_scope", {}), **scan}
+        rs["items"]["A07"].update(unchecked_labels=["A07L07"], visual_unchecked={"reason": "no_frames", "labels": ["A07L07"]})
+        return real(job, rep, jr)
+    monkeypatch.setattr(cr, "build", build)
+    item = _summary(cov=cov)["items"][list(cr.ITEMS).index("A07")]
+    assert (item["level"], item["check_reason"]) == (("SAFE", "media_not_supported") if seen else (None, "visual_incomplete"))
+
+
+SOUND = {"scope": "no_screen"}
+SOUND_MSG = "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."   # PM 87차 5절 확정
+
+
+def _a03(status="CHECKED", why=None, level="SAFE", checked=("A03L01", "A03L06"), left=("A03L07", "A03L08"), hold=0):
+    return {"A03": {**_item(status, why, level, unchecked=left), "checked_labels": list(checked), "hold_count": hold}}
+
+
+@pytest.mark.parametrize("given,scope,level,axis", [
+    ({"items": _a03()}, "full", "SAFE", "SAFE"),                                                       # 화면만 보는 A03L07·A03L08 은 적용되지 않는다
+    ({"items": _a03(checked=("A03L01",))}, "required_missing", None, None),                            # 장르 라벨에 없어 묻지 않은 필수 라벨
+    ({"items": _a03(checked=("A03L01",), left=("A03L06", "A03L07"))}, "partial", None, None),
+    ({"items": _a03("NOT_CHECKED", "no_checkable_media", None, (), ())}, "required_missing", None, None),   # 장르 라벨이 화면뿐인 항목
+    ({"items": _a03(hold=1)}, "undecided", None, None),
+    ({"items": _a03(checked=("A03L01",), level="ALERT"), "hits": [_hit("A03L01", "A03", 70, "ALERT", 1.0, 2.0)]}, "required_missing", "ALERT", "ALERT"),   # 찾은 위험은 남긴다
+])
+def test_sound_only_file_is_safe_only_when_every_check_that_applies_is_done(given, scope, level, axis):   # PM 87차 4·5절
+    out = _summary(cov=SOUND, scoring={"hits": given["hits"]} if "hits" in given else None, items=given["items"])
+    item = out["items"][list(cr.ITEMS).index("A03")]
+    assert (item["level"], out["axes"]["A"]["level"], out["axes"]["B"]["level"]) == (level, axis, "SAFE")   # 다른 축은 그대로
+    assert next(s["scope"] for s in out["check_summary"]["item_scopes"] if s["item_id"] == item["item_id"]) == scope
+    assert out["status"] == ("ok" if scope == "full" else "partial") and out["screen_coverage"] == {"scope": "no_screen", "message": SOUND_MSG}
+    assert out["check_summary"]["scope"] == {"full": "complete", "undecided": "undecided"}.get(scope, "partial")
+
+
+def test_sound_only_and_tier2_hold_together_keep_both_reasons():   # PM 87차 4절 + 95차 C45: 거둔 까닭은 그대로, 나머지는 "모두 확인"만 거둔다
+    scopes = lambda **more: {s["item_id"]: s["scope"] for s in _summary(cov=SOUND, items=_a03(checked=("A03L01",)), **more)["check_summary"]["item_scopes"]}
+    before, after = scopes(), scopes(scoring={"tier2_hold": {"count": 1, "items": None}})
+    assert before[cr.ITEM_ID["A03"]] == after[cr.ITEM_ID["A03"]] == "required_missing" and "full" in before.values()
+    assert all(after[i] == ("unknown" if s == "full" and i != cr.ITEM_ID["B03"] else s) for i, s in before.items())
+
+
+@pytest.mark.parametrize("status", ["ok", "failed", "budget_exceeded"])
+def test_a_screen_record_beats_the_no_screen_mark(status):   # 화면을 봤거나 보다가 실패한 기록이 있으면 소리 전용이 아니다
+    assert "screen_coverage" not in _screen(SOUND, status) and "screen_coverage" not in _summary(cov=None)
+
+
+def test_sound_only_gaps_keep_both_notices_and_are_not_exempt():   # 말도 다 못 들었으면 그 안내를 따로 단다. 필수 누락은 시스템 실패가 아니다(차감)
+    gaps = {"transcript_gaps": [{"start": 1.0, "end": 9.0, "reason": "audio_unreadable"}], "axes": {"A": {"transcript_gaps": True}}}
+    out = _summary(cov=SOUND, scoring=gaps)
+    assert out["screen_coverage"]["message"] == SOUND_MSG and [n["kind"] for n in out["undecided_notes"]] == ["speech"]
+    assert out["axes"]["A"]["level"] is None and out["check_summary"]["scope"] == "partial"
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    rep["meta"]["screen_coverage"] = SOUND   # 필수 라벨을 물었는지 기록이 없다 → 필수 라벨이 있는 항목의 SAFE 를 거둔다
+    job = dict(_job("j1"), error=None)
+    held = cr.build(job, rep, jr)
+    assert held["status"] == "partial" and not cr.no_valid_judgment(job, held, rep) and not cr.system_partial(job, held, jr, rep)
+
+
+DONE = {"status": "not_found", "incomplete": False}
+
+
+@pytest.mark.parametrize("music,want", [
+    ({"music_enabled": False}, "MUSIC_ABSENT_MSG"), ({"music_enabled": True, "music_check": {"status": "disabled", "incomplete": False}}, "MUSIC_ABSENT_MSG"),
+    *[({"music_enabled": True, "music_check": {"status": s, "incomplete": True}}, "MUSIC_FAILED_MSG") for s in ("provider_error", "response_error", "incomplete", "found", "failed")],
+    ({"music_enabled": True, "music_check": {"status": "not_configured", "incomplete": True}}, "MUSIC_ABSENT_MSG"),   # 엔진 int90: 키가 없어 수행하지 않음
+    ({"music_enabled": True}, "MUSIC_FAILED_MSG"), ({}, "MUSIC_FAILED_MSG"), ({"music_check": "깨짐"}, "MUSIC_FAILED_MSG"),   # 했는지 모른다
+    ({"music_enabled": True, "music_check": DONE}, None)])
+def test_sound_only_copyright_says_why_it_could_not_be_checked(music, want):   # PM 89차 4절 확정 문장
+    rep, jr = _engine(cr_level="SAFE")
+    rep["copyright"].update(music)
+    assert "message" not in cr.build(_job("j1"), rep, jr)["copyright"]        # 화면이 있는 파일은 그대로
+    rep["meta"]["screen_coverage"] = SOUND
+    out = cr.build(_job("j1"), rep, jr)
+    assert out["copyright"].get("message") == (want and getattr(cr, want))
+    assert out["copyright"]["status"] == ("failed" if want else "ok") and (not want or out["status"] == "partial")
+
+
+def test_sound_only_copyright_message_when_the_whole_check_failed_or_was_not_asked():
+    rep, jr = _engine(items={"B03": _item("NOT_CHECKED", "copyright_failed", None, unchecked=())})
+    rep["meta"]["screen_coverage"], rep["copyright"], jr["copyright_ok"] = SOUND, None, False
+    assert cr.build(_job("j1", "partial"), rep, jr)["copyright"]["message"] == cr.MUSIC_FAILED_MSG
+    rep, jr = _engine(requested=False)
+    rep["meta"]["screen_coverage"] = SOUND
+    assert "message" not in cr.build(_job("j1", requested=False), rep, jr)["copyright"]
+
+
+@pytest.mark.parametrize("visual", ["깨짐", ["ok"], 7])
+def test_broken_visual_record_on_a_sound_file_is_a_conversion_error(visual):
+    rep, jr = _engine()
+    rep["meta"]["screen_coverage"], rep["risk_scoring"]["visual"] = SOUND, visual
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("raw,music,level", [
+    ("SAFE", {"music_enabled": False}, None),                                                             # 음악 검사를 껐다
+    ("SAFE", {"music_enabled": True}, None),                                                              # 켰다는 설정뿐 — 엔진은 실패해도 이렇게 적는다
+    ("SAFE", {"music_enabled": True, "music_check": {"status": "failed", "incomplete": True}}, None),
+    ("SAFE", {"music_enabled": True, "music_check": {**DONE, "incomplete": True}}, None),
+    ("SAFE", {"music_enabled": True, "music_check": DONE}, "SAFE"),
+    ("HIGH", {"music_enabled": True}, "DANGER"),                                                          # 찾은 위험은 남긴다
+])
+@pytest.mark.parametrize("why", [None, "provider"])
+@pytest.mark.parametrize("told", [False, True])   # 엔진이 B03 만 실패로 적은 경우(요약은 SAFE)
+def test_sound_only_copyright_is_safe_only_when_the_music_check_finished(raw, music, level, why, told):   # PM 87차 4절
+    rep, jr = _engine(cr_level=raw)
+    rep["copyright"].update(music)
+    if told and level is None:
+        rep["risk_scoring"]["items"]["B03"] = _item("NOT_CHECKED", "copyright_failed", None, unchecked=())
+    on_screen = copy.deepcopy(rep)
+    rep["meta"]["screen_coverage"] = SOUND
+    jr["copyright_fail_reason"] = why
+    job = dict(_job("j1"), error=None)
+    out = cr.build(job, rep, jr)
+    b03 = _by(out, "B03")
+    assert (out["copyright"]["level"], b03["level"]) == (level, level)
+    assert (out["copyright"]["status"], b03["check_status"]) == (("ok", "checked") if level else ("failed", "failed"))
+    assert cr.copyright_checked(job, rep, jr) is bool(level) and not cr.system_partial(job, out, jr, rep)   # 면제로 바뀌지 않는다
+    if level is None:
+        assert cr.system_partial({**job, "error": "LLM_RESULT_UNKNOWN"}, out, jr, rep)   # 승인된 응답 유실 면제는 그대로
+    if level is None:
+        assert out["axes"]["B"]["level"] is None and out["status"] == "partial" and out["check_summary"]["scope"] == "partial"
+        if not told:
+            assert _by(cr.build(job, on_screen, jr), "B03")["level"] == "SAFE"   # 화면이 있는 파일은 그대로
+
+
+@pytest.mark.parametrize("seen", [{"rule_scan": {"hit": False, "unchecked": [], "screen_read": {"checked": 2, "unread": 0}}}, "scan"])
+def test_a_file_whose_screen_was_read_is_not_sound_only(seen):
+    rep, _ = _engine()
+    rep["meta"]["screen_coverage"] = SOUND
+    assert cr._sound_only(rep)
+    rep["risk_scoring"]["scan_scope"] = {"frames": {"status": "checked"}} if seen == "scan" else None
+    rep.update({} if seen == "scan" else seen)
+    assert not cr._sound_only(rep)
 
 
 LIMIT, NONE_READ = {"suspected": 12, "checked": 8, "over_limit": 4, "limit_reason": "max_frames"}, {"checked": 0, "unread": 3}

@@ -153,6 +153,11 @@ COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못�
 SCREEN_FULL_MSG = "영상 전체 시간 범위에서 화면을 최대 약 {}초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다."
 SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행되었습니다. 마지막으로 검사한 시각은 {:02d}분 {:02d}초입니다."
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
+# 원래 화면이 없는 파일(PM 87차 5절 확정 문장). 화면 추출 실패·일부 실패·영상 손상에는 쓰지 않는다
+SCREEN_ABSENT_MSG = "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+# 화면이 없는 파일에서 저작권을 확인하지 못했을 때(PM 89차 4절 확정 문장). 음악 검사를 안 한 것과 하다가 못 끝낸 것을 가른다
+MUSIC_ABSENT_MSG = "이 파일에는 화면이 없고 음악 검사도 수행하지 않아 저작권 위험 여부를 확인하지 못했습니다. 저작권 문제가 없다는 뜻은 아닙니다."
+MUSIC_FAILED_MSG = "이 파일에는 화면이 없으며 음악 검사를 완료하지 못했습니다. 저작권 문제가 없다는 뜻은 아닙니다."
 # PM 83차 확정 문구. 서버가 기록으로 가른 상태에만 붙인다(프론트는 추측하지 않는다). 뒤에 공통 보조 문구가 붙는다
 KEYWORD_MSG = {k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in {
     "screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.",
@@ -370,9 +375,16 @@ def _copyright(job, report, job_result) -> dict:
         status = "ok"
     else:
         status = "failed"
+    mc = cr.get("music_check") if isinstance(cr, dict) else None
+    off = isinstance(cr, dict) and (cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") in ("disabled", "not_configured"))
+    unheard = _sound_only(report) and (off or not isinstance(mc, dict) or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False)
+    if status == "ok" and level == "SAFE" and unheard:
+        status = "failed"   # 화면이 없으면 저작권은 음악으로만 본다 — 음악 검사를 끝냈다는 기록이 없으면 SAFE 의 근거가 없다(PM 87차 4절)
     level = level if status == "ok" else None
     out = {"requested": requested, "status": status, "level": level,
            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
+    if status == "failed" and unheard:
+        out["message"] = MUSIC_ABSENT_MSG if off else MUSIC_FAILED_MSG   # 기록이 없으면 했는지 모른다 → 끝내지 못한 것으로 알린다
     # B18 분리(PM 62차): 음악 검사를 끈 채 나온 결과를 음악까지 안전하다고 읽지 않게 한다. false 만 싣는다 —
     # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
     # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다
@@ -710,7 +722,9 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
                                                                   and any(o["location"] == "frame" for o in h["occurrences"]) for h in out["hits"]):
         return False
     cov = out["coverage"]
-    missing = [i["item_id"] for i in cov["incomplete_items"]]
+    # 음악 검사를 못 해 저작권 SAFE 를 거둔 것은 면제 까닭이 아니다(응답 유실 면제는 그대로)
+    withdrawn = job_result.get("copyright_ok") is True and _sound_only(report)
+    missing = [i["item_id"] for i in cov["incomplete_items"] if not (withdrawn and i["item_id"] == ITEM_ID["B03"])]
     if ITEM_ID["B03"] in missing and why not in SYSTEM_COPYRIGHT_REASONS:
         return False
     # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
@@ -793,6 +807,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
         report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
+    b03 = (scoring.get("items") or {}).get("B03")
+    if _sound_only(report) and isinstance(b03, dict) and b03.get("level") == "SAFE" and _copyright(job, report, job_result)["status"] == "failed":
+        scoring = {**scoring, "items": {**scoring["items"], "B03": {**b03, "status": "NOT_CHECKED", "status_reason": "copyright_failed", "level": None}}}
+        report = {**report, "risk_scoring": scoring}   # 저작권 결과와 항목이 같은 말을 하게 한다
     if nothing_judged(job, report, job_result):
         raise NoJudgment("필수 분석 전 항목 미판정")
     if scoring.get("evaluation_status") not in ("ok", "partial"):
@@ -808,6 +826,9 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     vis_status, vis_items, visual_unscoped = _visual(scoring, version)
+    sound_only = _sound_only(report)
+    if sound_only:
+        vis_items, visual_unscoped = set(), False   # 원래 화면이 없는 파일이다 — 화면을 못 본 실패가 아니다(PM 84차 2절). 기록이 없으면 실패로 둔다
     hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
 
     items = []
@@ -824,6 +845,17 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
                       "needs_review": cs in ("undetermined", "pending_review") or (v.get("hold_count") or 0) > 0
                                       or any(h["needs_review"] for h in mine),
                       "hit_count": len(mine)})
+    withheld = {}
+    if sound_only:   # PM 87차 4절: 말로 볼 필수 검사를 다 했고 판정 불가가 없을 때만 SAFE. 찾은 위험 등급은 남긴다
+        unasked = _required_missing(scoring, True)
+        for i in items:
+            if i["axis"] not in AXIS_NAME or i["code"] == "B03" or i["check_status"] not in ("checked", "partially_checked", "unsupported"):
+                continue
+            scope = ("required_missing" if unasked and i["code"] in unasked
+                     else _item_scope(i, eng[i["code"]], unasked, scoring.get("scan_scope"), "no_screen", "full"))
+            if scope not in ("full", "none"):
+                withheld[i["code"]] = scope   # 등급을 거둬도 까닭(일부·필수 누락·모름)은 그대로 알린다
+                i.update(check_status="undetermined", check_reason="undetermined", needs_review=True, level=i["level"] if i["level"] in RISKY else None)
 
     b03 = next(i for i in items if i["code"] == "B03")   # D12: B03 = 저작권 결과
     expect = {"not_requested": "not_requested", "failed": "failed", "ok": "checked"}[copyright_["status"]]
@@ -927,7 +959,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["undecided_notes"] = undecided
     if keyword := _keyword_check(report):
         out["keyword_check"] = keyword
-    out["check_summary"] = _check_summary(out, report, unexplained)
+    out["check_summary"] = _check_summary(out, report, unexplained, withheld)
     _check_shape(out)
     return out
 
@@ -967,8 +999,21 @@ def build_failed(job: dict, error: dict, checked: bool | None = None) -> dict:
     return _public(out)
 
 
+def _sound_only(report) -> bool:
+    """원래 화면이 없는 파일인가. 엔진이 파일 정보로 확인해 적은 no_screen 만 믿는다(PM 87차 4·5절).
+    화면을 봤다거나 보다가 실패했다는 기록과 함께 있으면 어긋난 기록이다 — 소리 전용으로 보지 않는다."""
+    cov, scoring, rule = (report.get("meta") or {}).get("screen_coverage"), report.get("risk_scoring") or {}, report.get("rule_scan")
+    read, scan = rule.get("screen_read") if isinstance(rule, dict) else None, scoring.get("scan_scope")
+    frames = scan.get("frames") if isinstance(scan, dict) else None
+    looked = isinstance(read, dict) and read.get("checked") or isinstance(frames, dict) and frames.get("status") in ("checked", "partial")
+    return (isinstance(cov, dict) and cov.get("scope") == "no_screen" and not looked
+            and isinstance(scoring.get("visual") or {}, dict) and (scoring.get("visual") or {}).get("status") in (None, "no_frames", "no_labels"))
+
+
 def _screen_coverage(report, visual_status, duration) -> dict | None:
-    """{"scope": full·partial·none, "message": 고객 문구}. 화면이 없는 입력(no_screen), 기록 없음, 형식 이상, 화면 분석 상태와 어긋남 → None."""
+    """{"scope": full·partial·none·no_screen, "message": 고객 문구}. 기록 없음, 형식 이상, 화면 분석 상태와 어긋남 → None."""
+    if _sound_only(report):
+        return {"scope": "no_screen", "message": SCREEN_ABSENT_MSG}
     c = (report.get("meta") or {}).get("screen_coverage")
     if not isinstance(c, dict):
         return None
@@ -990,12 +1035,12 @@ def _keyword_check(report) -> dict | None:
     한 장면도 읽지 못함, screen_partial = 화면 글자를 일부 장면에서만 읽음(조건은 엔진 keyword_signal 과 같다. 말도 일부 못 들은 것은
     undecided_notes 가 따로 알린다), partial = 그 밖에 말이나 화면 글자의 일부를 못 봄, unknown = 기록이 없는 옛 결과이거나 형식이 틀림.
     화면이 없는 파일은 읽을 화면 글자가 없다(엔진은 못 읽음으로 적는다)."""
-    rule, cov = report.get("rule_scan"), (report.get("meta") or {}).get("screen_coverage")
+    rule = report.get("rule_scan")
     missed = rule.get("unchecked") if isinstance(rule, dict) else None
     if not isinstance(missed, list) or not all(isinstance(m, str) for m in missed):
         scope = "unknown"
     else:
-        if isinstance(cov, dict) and cov.get("scope") == "no_screen":
+        if _sound_only(report):
             missed = [m for m in missed if m not in ("screen_text", "screen_text_limit")]
         read = rule.get("screen_read")
         if not missed:
@@ -1030,18 +1075,21 @@ def _low_notes(scoring, frames) -> list:
     return [{"item_code": n["item"], "kind": n["kind"], "occurrences": n["occurrences"]} for n in notes]
 
 
-def _required_missing(scoring) -> set | None:
+def _required_missing(scoring, sound_only=False) -> set | None:
     """공통 필수 라벨을 묻지 않은 항목 코드(PM 80차 11절). 엔진이 항목마다 남기는 checked_labels·unchecked_labels 어디에도 없으면 묻지 않은 것이다 —
     자동 장르가 항목의 기본 라벨을 장르 라벨로 바꾸면 이렇게 된다. unchecked_labels 에 있으면 볼 매체가 없거나 못 본 것이라 원래 규칙이 다룬다.
-    CHECKED 항목에 그 기록이 없으면 None(다 물었는지 모름). 요약 칸만 바꾼다 — 이미 나간 결과의 등급·상태는 그대로 둔다."""
-    out = set()
-    for code in {c[:3] for c in REQUIRED_LABELS}:
+    CHECKED 항목에 그 기록이 없으면 None(다 물었는지 모름). 요약 칸만 바꾼다 — 이미 나간 결과의 등급·상태는 그대로 둔다.
+    sound_only = 화면이 없는 파일: 화면만 보는 필수 라벨은 적용되지 않는다. 장르 라벨이 화면뿐이라 통째로 보지 못한 항목도 말로 볼 필수 라벨을 묻지 않은 것이다."""
+    out, need = set(), [c for c in REQUIRED_LABELS if not (sound_only and c in REQUIRED_SCREEN_LABELS)]
+    for code in {c[:3] for c in need}:
         v = scoring["items"][code]
         if v.get("status") != "CHECKED":
+            if sound_only and v.get("status_reason") == "no_checkable_media":
+                out.add(code)
             continue
         if not isinstance(v.get("checked_labels"), list) or not isinstance(v.get("unchecked_labels"), list):
             return None
-        if any(c[:3] == code and c not in v["checked_labels"] + v["unchecked_labels"] for c in REQUIRED_LABELS):
+        if any(c[:3] == code and c not in v["checked_labels"] + v["unchecked_labels"] for c in need):
             out.add(code)
     return out
 
@@ -1121,7 +1169,7 @@ def _check_notes(scoring, frames) -> list:
     return [out[k] for k in sorted(out)]
 
 
-def _check_summary(out, report, unexplained=False) -> dict:
+def _check_summary(out, report, unexplained=False, withheld=None) -> dict:
     """웹 맨 위 문장용(PM 79차 2절) → {"scope", "all_checked", "risk_found", "not_covered"}. 다른 칸은 바꾸지 않는다.
     scope: complete = 요청된 검사를 마침, partial = 보지 못한 곳이 있음(무엇을 못 봤는지 모를 때도), undecided = 보기는 했지만 일부를 판정하지 못함,
     unknown = 옛 결과라 어디까지 봤는지 기록이 없음. all_checked 만이 "모두 검사했다"는 말의 근거다."""
@@ -1129,16 +1177,17 @@ def _check_summary(out, report, unexplained=False) -> dict:
     if ((report["risk_scoring"].get("visual") or {}).get("status")) == "ok":
         undecided.add("visual_incomplete")   # 화면은 봤고 모델이 그 항목을 판정 불가로 적었다
     todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]   # B03 의 미완료는 늘 저작권 검사를 다 못 한 것이다
-    screen, rec = (out.get("screen_coverage") or {}).get("scope"), (report.get("meta") or {}).get("screen_coverage")
+    screen = (out.get("screen_coverage") or {}).get("scope")
     copyright_, raw = out["copyright"], report.get("copyright") or {}
     music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
     music_left = copyright_.get("music_checked") is False and not music_off
     music_unknown = copyright_["status"] == "ok" and not music_off and "music_check" not in raw   # 음악 검사를 마쳤는지 적지 않던 엔진
-    no_screen = isinstance(rec, dict) and rec.get("scope") == "no_screen"
-    unasked, eng = _required_missing(report["risk_scoring"]), report["risk_scoring"]["items"]
+    no_screen = screen == "no_screen"
+    unasked, eng = _required_missing(report["risk_scoring"], no_screen), report["risk_scoring"]["items"]
     scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),
                                      "no_screen" if no_screen else "partial" if screen in ("partial", "none") else screen or "unknown",
                                      "partial" if music_left else "unknown" if music_unknown else "full") for i in out["items"]}
+    scopes.update(withheld or {})
     offered = dict(scopes)
     held, touched = _tier2_unsure(report)
     if held:   # "모두 확인했습니다"만 거둔다. 등급·축은 그대로다. 어느 항목인지 모르면 일부를 못 봤다고 단정하지 않고 범위를 모른다고 한다(PM 95차 C45)
