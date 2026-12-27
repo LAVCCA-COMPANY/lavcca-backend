@@ -2228,3 +2228,31 @@ def test_measured_silence_is_not_a_gap():
     out = cr.build(job, rep, jr)
     assert {k: v for k, v in out.items() if k != "generated_at"} == {k: v for k, v in plain.items() if k != "generated_at"}
     assert not cr.no_valid_judgment(job, out, rep) and not cr.system_partial(job, out, jr, rep)
+
+
+LOSS = {"llm_result_unknown": [{"stage": "tier2", "reason": "UPSTREAM_ERROR"}]}
+READ_SAFE = {**_item(), "checked_labels": ["A01L01"]}
+
+
+@pytest.mark.parametrize("meta,error", [
+    ({}, None), (LOSS, UNKNOWN_ERR), ({"llm_result_unknown": [{"stage": "risk"}]}, UNKNOWN_ERR), ({"llm_budget_exceeded": [{"stage": "refine"}]}, "LLM_BUDGET_EXCEEDED: x")],
+    ids=["기록 없음", "Tier2 유실", "필수 유실", "예산"])
+@pytest.mark.parametrize("base", [READ_SAFE, {**_item(), "checked_labels": []}, FAILED_ITEM, UNSURE_ITEM], ids=["본 SAFE", "안 본 SAFE", "판정 실패", "판정 불가"])
+@pytest.mark.parametrize("one", [None, _item(level="ALERT"), FAILED_ITEM, UNSURE_ITEM], ids=["-", "+위험", "+실패", "+불가"])
+@pytest.mark.parametrize("lost_copyright", [False, True])
+def test_a_suspected_gap_never_changes_the_daily_limit_answer(meta, error, base, one, lost_copyright):
+    """같은 작업에 의심 구간만 더해도 한도 답이 같다(세션 A 가 찾은 경우: Tier2 만 유실 + 위험 제공 = 차감이 면제로 바뀜)."""
+    def exempt(gap):
+        rep, jr = _engine(items={**dict.fromkeys(RISK_ITEMS, base), **({"A05": one} if one else {})}, requested=lost_copyright, cr_ok=not lost_copyright)
+        jr.update(copyright_fail_reason="timeout" if lost_copyright else None)
+        rep["meta"].update(meta)
+        rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified"}] if meta is LOSS else []}
+        rep["risk_scoring"].update(gap, evaluation_status="partial" if gap or base in (FAILED_ITEM, UNSURE_ITEM) or one in (FAILED_ITEM, UNSURE_ITEM) else "ok")
+        partial = bool(gap or error or base in (FAILED_ITEM, UNSURE_ITEM) or one in (FAILED_ITEM, UNSURE_ITEM) or lost_copyright)
+        job = dict(_job("j1", status="partial" if partial else "ok", requested=lost_copyright), error=error or ("NATAM 일부 미검사: x" if partial else None))
+        try:
+            out = cr.build(job, rep, jr)
+        except cr.NoJudgment:
+            pytest.skip("전부 미판정은 failed 로 끝나 이 판단까지 오지 않는다")
+        return cr.system_partial(job, out, jr, rep), cr.no_valid_judgment(job, out, rep)
+    assert exempt(_gaps("transcript_skipped")) == exempt({})

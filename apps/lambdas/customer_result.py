@@ -724,12 +724,31 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
+SUSPECTED_GAP = "transcript_skipped"   # 엔진 _skipped_speech 와 같은 값
+
+
+def _without_suspicion(out: dict, report: dict) -> dict:
+    """한도를 판단할 때만 쓰는 결과: 누락 의심(소리는 있는데 받은 말이 오래 없음) 때문에 못 끝낸 것으로 둔 항목을 의심이 없을 때의 상태로 되돌린다.
+    의심은 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다. 고객에게 보이는 결과는 바꾸지 않는다."""
+    scoring = report.get("risk_scoring") or {}
+    gaps = scoring.get("transcript_gaps") or []
+    if not gaps or not all(isinstance(g, dict) and g.get("reason") == SUSPECTED_GAP for g in gaps):
+        return out
+    code = {v: k for k, v in ITEM_ID.items()}
+    back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete"}
+    cov = {k: [r for r in v if r["item_id"] not in back] if isinstance(v, list) else v for k, v in out["coverage"].items()}
+    return {**out, "coverage": cov, "items": [
+        {**i, "check_status": "checked", "level": lv if (lv := scoring["items"][code[i["item_id"]]].get("level")) in LEVELS else None}
+        if i["item_id"] in back else i for i in out["items"]]}
+
+
 def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 미완료인가 — 공급자 응답 유실, 또는 저작권 검사만 시스템 원인으로 못 끝냄.
     저작권만 못 끝냈을 때는 유효한 A·B 판정이 하나라도 있으면 False(PM 92차). 응답 유실 예외는 그대로다(87차) — 말을 모두 못 봤고 화면 위험만 준 결과는 뺀다(91차 C25).
     한도 도달과 입력 문제가 섞였거나, 못 끝낸 까닭을 모르면 False(보통의 부분 분석 — 차감)."""
     if out["status"] != "partial":
         return False
+    out = _without_suspicion(out, report)
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
     # PM 91차 C25: 말 판정이 모두 실패했어도 화면에서 확인한 위험을 준 결과는 차감한다(응답 유실이 겹쳐도)
     if _speech_failed(report.get("risk_scoring") or {}) and any(h["axis"] in AXIS_NAME and h["item_id"] != ITEM_ID["B03"]
@@ -774,21 +793,18 @@ def _valid_ab(out: dict, report: dict) -> bool:
                for i in out["items"] if i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"])
 
 
-SUSPECTED_GAP = "transcript_skipped"   # 엔진 _skipped_speech 와 같은 값
-
-
 def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 유효한 A·B 위험 판정을 하나도 주지 못했나 — 일일 한도 면제 후보(PM 83·86차).
     판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 입력 문제(전사 응답 잘림이 아닌 빈 구간)·모델의 판정 불가·
     실행 중 한도 도달(PM 결정 전)·원인 기록 없음이 섞이면 전처럼 차감한다. 공급자 응답 유실은 system_partial 이 다룬다.
     저작권 등급만 나온 결과도 면제 후보다(PM 84차, 86차의 '기존 정책 유지' 대체)."""
+    out = _without_suspicion(out, report)
     if out["status"] != "partial" or _valid_ab(out, report):
         return False
     scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
     meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
     eng, mine = scoring["items"], [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
     undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
-    # 누락 의심(transcript_skipped: 소리는 있는데 받은 말이 오래 없음)은 확인된 사실이 아니다 — 면제의 근거로도, 면제를 막는 까닭으로도 쓰지 않는다(PM 100차 1절)
     gaps = [g for g in scoring.get("transcript_gaps") or [] if not (isinstance(g, dict) and g.get("reason") == SUSPECTED_GAP)]   # build 가 목록임을 확인했다
     if str(job.get("error") or "").startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded") \
             or not all(isinstance(g, dict) and g.get("reason") == "transcript_truncated" for g in gaps):
