@@ -1794,3 +1794,53 @@ def test_a_broken_copyright_item_is_a_conversion_error(b03):
     rep["risk_scoring"]["items"]["B03"] = b03
     with pytest.raises(cr.ConversionError):
         cr.build(_job("j1", requested=True), rep, jr)
+
+
+def _quota(events, items=None, two_tier=None, job_status="ok", **meta):
+    rep, jr = _engine(items=items, version="risk-labels/v2.4.2")
+    rep["meta"].update(llm_quota_exhausted=events, **meta)
+    if two_tier is not None:
+        rep["two_tier"] = two_tier
+    return cr.build(dict(_job("j1", job_status), error=None), rep, jr)
+
+
+@pytest.mark.parametrize("stage", ["genre", "transcribe", "other", "risk", "tier2", "refine", "visual", "새 단계"])
+def test_quota_refusal_with_no_other_trace_is_not_shown_as_checked(stage):
+    """어디까지 영향인지 확인되지 않는 한도 거부 기록은 예산 소진과 같이 어느 항목도 SAFE·검사 완료로 내지 않는다."""
+    out = _quota([{"stage": stage, "reason": "daily_quota", "model": "m"}])
+    assert out["status"] == "partial" and out["check_summary"]["scope"] != "complete"
+    assert all(i["level"] != "SAFE" and i["check_status"] not in ("checked", "partially_checked")
+               for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"])
+
+
+@pytest.mark.parametrize("given", [
+    {"events": [{"stage": "risk"}], "items": {"B01": _item("NOT_CHECKED", "evaluation_failed", "UNKNOWN")}},
+    {"events": [{"stage": "tier2"}], "two_tier": {"adjudicated": [{"adjudication": "unverified"}]}},
+    {"events": [{"stage": "refine"}], "refine_failed_segments": 2},
+    {"events": [{"stage": "other", "purpose": "incident_summary"}]},
+])
+def test_quota_refusal_whose_reach_is_recorded_keeps_the_other_items(given):
+    out = _quota(**given)
+    hit = set(given.get("items", {}))
+    assert out["status"] == "partial" and out["check_summary"]["scope"] != "complete"
+    for i in out["items"]:
+        if i["item_id"] in {cr.ITEM_ID[c] for c in hit}:
+            assert i["level"] != "SAFE" and i["check_status"] not in ("checked", "partially_checked")
+        elif i["item_id"] != cr.ITEM_ID["B03"]:
+            assert i["level"] == "SAFE"
+
+
+@pytest.mark.parametrize("value", ["깨짐", 7, {"stage": "risk"}, ["risk"], [1], [{}], [{"stage": 1}]])
+def test_unreadable_quota_record_is_not_shown_as_checked(value):
+    """비어 있지 않은데 읽을 수 없으면 예산 기록과 같이 영향 범위를 모르는 것이다. 찾은 위험은 남긴다."""
+    out = _quota(value, items={"B01": _item(level="ALERT")})
+    levels = {i["item_id"]: i["level"] for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"]}
+    assert out["status"] == "partial" and "SAFE" not in levels.values() and levels[cr.ITEM_ID["B01"]] == "ALERT"
+
+
+@pytest.mark.parametrize("value", [None, [], {}, ""])
+def test_empty_quota_record_changes_nothing(value):
+    rep, jr = _engine(items={"B01": _item(level="ALERT")}, version="risk-labels/v2.4.2")
+    job = dict(_job("j1"), error=None)
+    drop = lambda o: {k: v for k, v in o.items() if k != "generated_at"}
+    assert drop(cr.build(job, {**rep, "meta": {**rep["meta"], "llm_quota_exhausted": value}}, jr)) == drop(cr.build(job, rep, jr))
