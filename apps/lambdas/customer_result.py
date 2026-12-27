@@ -163,6 +163,7 @@ KEYWORD_MSG = {k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아
     "screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.",
     "failed": "키워드 검사를 완료하지 못했습니다.",
     "partial": "일부 키워드를 확인하지 못했습니다.",
+    "language": "영상 속 발화의 언어 특성으로 인해 한국어 기준 키워드 검사를 완료하지 못했습니다.",   # PM 101차 2절 7항. 엔진 KEYWORD_KO 와 같다
     "unknown": "키워드 검사 여부를 확인할 수 없습니다."}.items()}
 # 화면 글자를 일부만 읽었을 때(PM 84차). 엔진 PDF·MD 의 문장과 글자까지 같아야 한다 — 보조 문구가 이미 들어 있어 덧붙이지 않는다
 KEYWORD_MSG["screen_partial"] = "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."
@@ -724,15 +725,18 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
-SUSPECTED_GAP = "transcript_skipped"   # 엔진 _skipped_speech 와 같은 값
+def _suspected(gap) -> bool:
+    """확인되지 않은 전사 누락인가: 소리는 있는데 받은 말이 오래 없음(transcript_skipped), 또는 이웃 조각의 전사만 근거인 누락(neighbor_heard).
+    이웃 조각만으로는 면제하지 않는다(PM 101차 2절 4항). 엔진 5fa9d61 은 이것을 transcript_truncated 로 적으므로 cause 도 본다."""
+    return isinstance(gap, dict) and (gap.get("reason") == "transcript_skipped" or gap.get("cause") == "neighbor_heard")
 
 
 def _without_suspicion(out: dict, report: dict) -> dict:
-    """한도를 판단할 때만 쓰는 결과: 누락 의심(소리는 있는데 받은 말이 오래 없음) 때문에 못 끝낸 것으로 둔 항목을 의심이 없을 때의 상태로 되돌린다.
+    """한도를 판단할 때만 쓰는 결과: 누락 의심(_suspected) 때문에 못 끝낸 것으로 둔 항목을 의심이 없을 때의 상태로 되돌린다.
     의심은 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다. 고객에게 보이는 결과는 바꾸지 않는다."""
     scoring = report.get("risk_scoring") or {}
     gaps = scoring.get("transcript_gaps") or []
-    if not gaps or not all(isinstance(g, dict) and g.get("reason") == SUSPECTED_GAP for g in gaps):
+    if not gaps or not all(map(_suspected, gaps)):
         return out
     code = {v: k for k, v in ITEM_ID.items()}
     back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete"}
@@ -805,7 +809,7 @@ def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
     eng, mine = scoring["items"], [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
     undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
-    gaps = [g for g in scoring.get("transcript_gaps") or [] if not (isinstance(g, dict) and g.get("reason") == SUSPECTED_GAP)]   # build 가 목록임을 확인했다
+    gaps = [g for g in scoring.get("transcript_gaps") or [] if not _suspected(g)]   # build 가 목록임을 확인했다
     if str(job.get("error") or "").startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded") \
             or not all(isinstance(g, dict) and g.get("reason") == "transcript_truncated" for g in gaps):
         return False
@@ -1108,7 +1112,7 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
 
 def _keyword_check(report) -> dict | None:
     """키워드 확인(말·화면 글자)을 다 했다고 말할 수 없을 때만 {"scope", "message"}(PM 83차). 등급·히트는 바꾸지 않는다.
-    장면 수로 짐작하지 않고 엔진이 적은 rule_scan.unchecked 만 본다. failed = 키워드 규칙이 없어 검사하지 못함, screen_unread = 화면 글자를
+    장면 수로 짐작하지 않고 엔진이 적은 rule_scan.unchecked 만 본다. failed = 키워드 규칙이 없어 검사하지 못함, language = 외국어 말, screen_unread = 화면 글자를
     한 장면도 읽지 못함, screen_partial = 화면 글자를 일부 장면에서만 읽음(조건은 엔진 keyword_signal 과 같다. 말도 일부 못 들은 것은
     undecided_notes 가 따로 알린다), partial = 그 밖에 말이나 화면 글자의 일부를 못 봄, unknown = 기록이 없는 옛 결과이거나 형식이 틀림.
     화면이 없는 파일은 읽을 화면 글자가 없다(엔진은 못 읽음으로 적는다)."""
@@ -1126,7 +1130,9 @@ def _keyword_check(report) -> dict | None:
         text = set(missed) & {"screen_text", "screen_text_limit"}
         if "rules" in missed:
             scope = "failed"
-        elif text and n is not None and n > 0 and "language" not in missed:   # 외국어라 말의 키워드를 못 봤으면 화면만의 문제가 아니다
+        elif "language" in missed:   # 말이 대부분 한국어가 아니라고 엔진이 적었을 때만
+            scope = "language"
+        elif text and n is not None and n > 0:
             scope = "screen_partial"
         else:   # 말도 일부 못 들었으면 화면만의 문제가 아니다
             scope = "screen_unread" if n == 0 and text == set(missed) else "partial"

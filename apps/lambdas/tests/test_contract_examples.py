@@ -79,6 +79,7 @@ def examples() -> dict:
         "ok_keyword_screen_unread": _noted(20, missed=["screen_text"], read={"checked": 0, "unread": 3}, screen=True),
         "ok_keyword_screen_partial": _noted(23, missed=["screen_text_limit"], read={"checked": 8, "over_limit": 4}, screen=True),
         "ok_keyword_partial": _noted(21, missed=["speech"]),
+        "ok_keyword_language": _noted(24, missed=["language"]),   # PM 101차
         "ok_keyword_failed": _noted(22, missed=["rules"]),
         "ok_requested_checks_done": _noted(15, music={"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}),   # check_summary.message
         "ok_count_unknown": _noted(16, hit={"flags": ["count_missing"], "manual_review": True}),   # check_notes

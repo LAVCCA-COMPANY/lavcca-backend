@@ -99,12 +99,13 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `scope` | 뜻(엔진 기록 `rule_scan`) | `check_summary.scope` |
 |---|---|---|
 | `failed` | 키워드 규칙이 없어 검사하지 못함(`rules`) | `partial` |
+| `language` | 말이 대부분 한국어가 아니라고 엔진이 적음(`language`)이고 `rules` 가 없을 때. 화면 글자·말 일부 누락이 겹쳐도 이 값 하나만 온다. 문장은 엔진 PDF·MD와 같다(PM 101차 2절 7항) | `partial` |
 | `screen_unread` | 화면 글자를 한 장면도 읽지 못함(읽은 장면 수가 0으로 적혀 있을 때만) | `partial` |
 | `screen_partial` | 화면 글자를 일부 장면에서만 읽음(읽은 장면이 1장 이상). 문장은 엔진 PDF·MD와 같다 | `partial` |
 | `partial` | 그 밖에 말이나 화면 글자의 일부를 못 봄. 화면 글자를 못 읽었는데 읽은 장면 수 기록이 없는 경우 포함 | `partial` |
 | `unknown` | 기록이 없는 옛 결과(v2.4.2 포함)이거나 형식이 틀림 | 다른 미완료가 없으면 `unknown`(`complete` 가 되지 않는다) |
 
-장면 수로 짐작하지 않는다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 등급·히트·`item_scopes` 는 바꾸지 않는다. **배포 순서: 이 칸과 다섯 값을 아는 웹 → API.** 칸이 아예 없는 응답은 새 서버의 "다 확인함"과 이 칸을 모르는 옛 서버를 가를 수 없으므로, 칸이 없다고 "모두 확인함"이라고 쓰지 않는다.
+장면 수로 짐작하지 않는다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 등급·히트·`item_scopes` 는 바꾸지 않는다. **배포 순서: 이 칸과 여섯 값을 아는 웹 → API.** 모르는 `scope` 를 받은 웹은 다른 문장을 지어내지 말고 받은 `message` 를 쓴다. 칸이 아예 없는 응답은 새 서버의 "다 확인함"과 이 칸을 모르는 옛 서버를 가를 수 없으므로, 칸이 없다고 "모두 확인함"이라고 쓰지 않는다.
 
 **횟수·시각·근거 안내 `check_notes`(선택, PM 80차. `evidence_missing` 은 PM 89차 2절, 후보 — 미배포: 등급은 그대로인데 판정 근거 칸 일부가 빔):** `[{"item_id", "kind": "count_unknown"|"time_unknown"|"evidence_missing", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 

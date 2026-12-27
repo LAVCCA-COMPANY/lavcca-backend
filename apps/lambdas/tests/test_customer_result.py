@@ -1407,8 +1407,8 @@ def test_only_a_partial_without_any_valid_judgment_can_skip_the_daily_limit(chan
     assert _exempt({**dict.fromkeys(RISK_ITEMS, FAILED_ITEM), **change}, copyright_, **({"scan_scope": scan} if scan else {})) is want
 
 
-def _gaps(*reasons):
-    return {"transcript_gaps": [{"start": 0, "end": 9, "reason": r} for r in reasons], "axes": {"A": {"transcript_gaps": True}}}
+def _gaps(*reasons):   # "이유/cause" 도 받는다
+    return {"transcript_gaps": [{"start": 0, "end": 9, **dict(zip(("reason", "cause"), (r or "").split("/")))} if r else {"start": 0, "end": 9, "reason": r} for r in reasons], "axes": {"A": {"transcript_gaps": True}}}
 
 
 GENRE_DOWN = {"status": "failed", "reason": "evaluation_failed", "unchecked_labels": {c: ["G01L01"] for c in RISK_ITEMS}, "judged_items": RISK_ITEMS}
@@ -2014,8 +2014,8 @@ NO_SCREEN = {"scope": "no_screen"}
     (["speech", "screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"),   # 엔진 PDF·MD 와 같은 조건
     (["screen_text_limit"], None, FULL, "partial", "partial"), (["speech"], LIMIT, FULL, "partial", "partial"),
     # 외국어(PM 100차 C43): 전용 문장은 PM 확정 전이고 웹은 모르는 값을 "확인할 수 없음"으로 읽는다 → 확정될 때까지 partial
-    (["language"], None, FULL, "partial", "partial"), (["language", "speech"], NONE_READ, FULL, "partial", "partial"),
-    (["language", "screen_text_limit"], LIMIT, FULL, "partial", "partial"), (["rules", "language"], None, FULL, "failed", "partial"),
+    (["language"], None, FULL, "language", "partial"), (["language", "speech"], NONE_READ, FULL, "language", "partial"),
+    (["language", "screen_text_limit"], LIMIT, FULL, "language", "partial"), (["language", "screen_text"], NONE_READ, NO_SCREEN, "language", "partial"), (["rules", "language"], None, FULL, "failed", "partial"),
     (["screen_text"], NONE_READ, NO_SCREEN, None, "complete"), (["speech", "screen_text"], NONE_READ, NO_SCREEN, "partial", "partial"),   # 화면 없는 파일
     (["rules"], LIMIT, FULL, "failed", "partial"), (["rules", "screen_text"], NONE_READ, FULL, "failed", "partial"),
     (None, LIMIT, FULL, "unknown", "unknown"), ("깨짐", LIMIT, FULL, "unknown", "unknown"), ([1], LIMIT, FULL, "unknown", "unknown")])   # 옛 결과·형식 틀림
@@ -2028,6 +2028,7 @@ def test_keyword_check_tells_the_states_apart(missed, read, cov, scope, top, mon
     monkeypatch.setattr(cr, "build", real)
     plain = _summary(cov=cov)
     said = {"screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.", "failed": "키워드 검사를 완료하지 못했습니다.",
+            "language": "영상 속 발화의 언어 특성으로 인해 한국어 기준 키워드 검사를 완료하지 못했습니다.",   # PM 101차
             "partial": "일부 키워드를 확인하지 못했습니다.", "unknown": "키워드 검사 여부를 확인할 수 없습니다."}
     said = {**{k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in said.items()},
             "screen_partial": "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."}   # PM 84차
@@ -2194,26 +2195,31 @@ def test_a_screen_risk_with_neither_side_is_undecided_not_safe(others):
         assert (out["status"], a03["check_status"], out["check_summary"]["scope"]) == ("partial", "pending_review", "undecided")
 
 
-# ── PM 100차 C01~C05: 누락 의심은 한도 판단을 어느 쪽으로도 바꾸지 않는다 ─────────────────
+# ── PM 100차 C01~C05: 누락 의심은 한도 판단을 어느 쪽으로도 바꾸지 않는다. 이웃 조각만 근거인 누락도 의심이다(PM 101차 2절 4항) ─────────────────
+SUSPECTS = ["transcript_skipped", "transcript_skipped/neighbor_heard", "transcript_truncated/neighbor_heard"]   # 마지막은 엔진 5fa9d61 이 적던 모양
+
+
+@pytest.mark.parametrize("suspect", SUSPECTS)
 @pytest.mark.parametrize("item,given,want", [
     (_item(), {}, False),                                                                  # 의심뿐이다: 의심이 없던 때(끝난 분석)와 같이 센다 — 면제의 근거가 아니다
     (FAILED_ITEM, {}, True), (UNSURE_ITEM, {"failed_axes": ["A", "B"]}, True),             # 확인된 시스템 실패 → 의심이 붙어도 면제 후보 그대로
     (UNSURE_ITEM, {"genre_status": GENRE_DOWN}, True), (UNSURE_ITEM, {}, False),
     (FAILED_ITEM, {"meta": {"llm_budget_exceeded": [{"stage": "refine"}]}}, False)])
-def test_a_suspected_gap_neither_charges_nor_exempts(item, given, want):
+def test_a_suspected_gap_neither_charges_nor_exempts(item, given, want, suspect):
     items = dict.fromkeys(RISK_ITEMS, item)
-    assert _exempt(items, **{**given, **_gaps("transcript_skipped")}) is want
+    assert _exempt(items, **{**given, **_gaps(suspect)}) is want
     if item != _item():                                                                    # 의심을 뺀 같은 결과와 판단이 같다(_item() 만이면 끝난 분석이라 비교 대상이 아니다)
         assert _exempt(items, **given) is want
 
 
-@pytest.mark.parametrize("also,want", [("transcript_truncated", True), ("audio_unreadable", False)])
-def test_a_confirmed_gap_decides_even_next_to_a_suspected_one(also, want):   # 응답이 잘림 = 공급자, 소리를 못 읽음 = 입력
-    for order in ((also, "transcript_skipped"), ("transcript_skipped", also)):
+@pytest.mark.parametrize("suspect", SUSPECTS)
+@pytest.mark.parametrize("also,want", [("transcript_truncated", True), ("transcript_truncated/cut", True), ("audio_unreadable", False)])
+def test_a_confirmed_gap_decides_even_next_to_a_suspected_one(also, want, suspect):   # 응답이 잘림 = 공급자, 소리를 못 읽음 = 입력
+    for order in ((also, suspect), (suspect, also)):
         assert _exempt(dict.fromkeys(RISK_ITEMS, _item()), **_gaps(*order)) is want
 
 
-@pytest.mark.parametrize("reason", ["transcript_skipped", "transcript_truncated", "audio_unreadable"])
+@pytest.mark.parametrize("reason", SUSPECTS + ["transcript_truncated", "audio_unreadable"])
 def test_any_gap_is_told_to_the_customer_and_is_never_safe(reason):   # 무엇이 원인이든 '끝난 분석'으로 보이지 않는다. 안내에 한도 이야기를 섞지 않는다
     rep, jr = _engine()
     rep["risk_scoring"].update(_gaps(reason))
@@ -2258,4 +2264,5 @@ def test_a_suspected_gap_never_changes_the_daily_limit_answer(meta, error, base,
         except cr.NoJudgment:
             pytest.skip("전부 미판정은 failed 로 끝나 이 판단까지 오지 않는다")
         return cr.system_partial(job, out, jr, rep), cr.no_valid_judgment(job, out, rep)
-    assert exempt(_gaps("transcript_skipped")) == exempt({})
+    plain = exempt({})
+    assert [exempt(_gaps(s)) for s in SUSPECTS] == [plain] * 3
