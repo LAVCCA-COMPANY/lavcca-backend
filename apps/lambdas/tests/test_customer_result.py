@@ -1786,3 +1786,11 @@ def test_a_found_copyright_risk_that_disagrees_with_the_item_is_still_refused(ra
     rep["risk_scoring"]["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_failed", level=None)
     with pytest.raises(cr.ConversionError):
         cr.build(_job("j1", "partial", requested=True), rep, jr)
+
+
+@pytest.mark.parametrize("b03", ["깨짐", ["copyright_failed"], 7, None])
+def test_a_broken_copyright_item_is_a_conversion_error(b03):
+    rep, jr = _engine(requested=True)
+    rep["risk_scoring"]["items"]["B03"] = b03
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1", requested=True), rep, jr)
