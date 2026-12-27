@@ -708,21 +708,27 @@ def _system_undecided(code: str, v: dict, scoring: dict, cut: bool) -> bool:
             or cut and v.get("status") == "CHECKED")   # 엔진은 나머지를 다 봤고, 전사 응답이 잘린 구간 때문에 등급을 거뒀다
 
 
+def _valid_ab(out: dict, report: dict) -> bool:
+    """고객 결과에 유효한 A·B 판정이 하나라도 있나: CARE 이상 등급, 또는 실제로 본 SAFE. 저작권(B03)은 세지 않는다(PM 84차).
+    본 라벨이 0개이거나 말도 화면도 못 봤다고 적힌 SAFE 는 근거가 없다. 본 기록이 아예 없던 옛 엔진의 SAFE 는 유효로 센다."""
+    scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
+    eng, scan = scoring["items"], scoring.get("scan_scope")
+    seen = [m.get("status") in ("checked", "partial") for k in ("speech", "frames") if isinstance(scan, dict) and isinstance(m := scan.get(k), dict)]
+    unseen = len(seen) == 2 and not any(seen)   # 말도 화면도 보지 못했다고 적혀 있다
+    return any(i["level"] in RISKY or i["level"] is not None and not unseen and eng[code[i["item_id"]]].get("checked_labels") != []
+               for i in out["items"] if i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"])
+
+
 def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 유효한 A·B 위험 판정을 하나도 주지 못했나 — 일일 한도 면제 후보(PM 83·86차).
     판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 입력 문제(전사 응답 잘림이 아닌 빈 구간)·모델의 판정 불가·
     실행 중 한도 도달(PM 결정 전)·원인 기록 없음이 섞이면 전처럼 차감한다. 공급자 응답 유실은 system_partial 이 다룬다.
-    유효 = CARE 이상 등급, 또는 실제로 본 SAFE. 저작권(B03) 등급이 나왔으면 전처럼 차감한다. 본 기록이 없던 옛 엔진의 SAFE 도 전처럼 유효로 센다."""
-    if out["status"] != "partial":
+    저작권 등급만 나온 결과도 면제 후보다(PM 84차, 86차의 '기존 정책 유지' 대체)."""
+    if out["status"] != "partial" or _valid_ab(out, report):
         return False
     scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
     meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
-    eng, scan = scoring["items"], scoring.get("scan_scope")
-    seen = [m.get("status") in ("checked", "partial") for k in ("speech", "frames") if isinstance(scan, dict) and isinstance(m := scan.get(k), dict)]
-    unseen = len(seen) == 2 and not any(seen)   # 말도 화면도 보지 못했다고 적혀 있다
-    mine = [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
-    if any(i["level"] is not None and (i["level"] in RISKY or c == "B03" or not unseen and eng[c].get("checked_labels") != []) for c, i in mine):
-        return False
+    eng, mine = scoring["items"], [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
     undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
     gaps = scoring.get("transcript_gaps") or []   # build 가 목록임을 확인했다
     if str(job.get("error") or "").startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded") \

@@ -1330,7 +1330,9 @@ def _exempt(items, copyright_=False, error="NATAM 일부 미검사: 판정 불�
     ({"B01": _item("UNCERTAIN", None, "CARE")}, UNREAD, False, False),                     # 일부만 봤어도 찾은 위험은 유효하다
     ({"A01": UNSURE_ITEM}, None, False, False),                                            # 원인을 모르는 항목이 하나라도 섞였다
     ({"A01": _item("NOT_CHECKED", "no_checkable_media", None)}, None, False, True),        # 검사 대상이 아닌 항목은 따지지 않는다
-    ({}, None, True, False)])                                                              # 저작권 등급이 나왔다 → 전처럼 차감
+    ({}, None, True, True),                                                                # 저작권 등급만 나왔다 → 면제 후보(PM 84차)
+    ({"A01": {**_item(), "checked_labels": ["A01L01"]}}, None, True, False),               # 저작권과 실제로 본 SAFE 하나
+    ({"A01": UNSURE_ITEM}, None, True, False)])                                            # 저작권만 유효해도 원인 조건은 같다
 def test_only_a_partial_without_any_valid_judgment_can_skip_the_daily_limit(change, scan, copyright_, want):
     assert _exempt({**dict.fromkeys(RISK_ITEMS, FAILED_ITEM), **change}, copyright_, **({"scan_scope": scan} if scan else {})) is want
 
