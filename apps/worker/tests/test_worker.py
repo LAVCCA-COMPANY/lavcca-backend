@@ -1336,3 +1336,31 @@ def test_stop_after_json_and_md_keeps_the_result(tmp_path, monkeypatch, when, ta
     if want == "ok":
         assert res["pdf_ok"] is False and not res.get("error")
 
+
+@pytest.mark.parametrize("env,ok", [
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787"}, True),
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "VISION_API_URL": "http://127.0.0.1:8787/v1/images:annotate"}, True),
+    ({}, False), ({"GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com"}, False),
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "VISION_API_URL": "https://vision.googleapis.com/v1/images:annotate"}, False),
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "GOOGLE_GENAI_USE_VERTEXAI": "True"}, False)])
+def test_managed_run_never_sends_paid_requests_around_the_proxy(tmp_path, monkeypatch, env, ok):   # PM 99차 C16·C41
+    for k in ("GOOGLE_GEMINI_BASE_URL", "VISION_API_URL", "GOOGLE_GENAI_USE_VERTEXAI"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    worker.require_proxy_route(None)                                    # 로컬 실행은 그대로
+    if ok:
+        return worker.require_proxy_route("a")
+    called = []
+    _fake_engine(monkeypatch, lambda out: called.append(1) or _report(out))
+    monkeypatch.setattr(worker, "check_vision_route", lambda engine: None)
+    args = worker.parse_args(["--job-id", "j1", "--input", str(_video(tmp_path)), "--output-dir", str(tmp_path / "out"), "--no-copyright",
+                              "--attempt-id", "00000000-0000-4000-8000-000000000001"])
+    result = worker.run_job(args)
+    assert result["status"] == "failed" and "Proxy" in result["error"] and not called and "llm_cost" not in result
+
+
+def _video(tmp_path):
+    p = tmp_path / "v.mp4"
+    p.write_bytes(b"x")
+    return p

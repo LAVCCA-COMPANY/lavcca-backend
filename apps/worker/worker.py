@@ -751,6 +751,17 @@ def check_vision_route(engine: Path) -> None:
             raise RuntimeError("엔진이 VISION_API_URL 을 읽지 않음 — Vision Proxy 를 끄거나 엔진을 바꾼다")
 
 
+def require_proxy_route(attempt_id: str | None) -> None:
+    """관리형 실행(dispatcher 가 --attempt-id 를 준다)의 유료 요청은 signer → Proxy 로만 나간다(PM 99차 C16·C41).
+    직접 보내면 원장에 남지 않고, 정산이 엔진 추정액이라 포기한 호출의 비용이 빠진다. 로컬 실행은 그대로."""
+    if not attempt_id:
+        return
+    vision = os.getenv("VISION_API_URL", "").strip()
+    if not _is_loopback(os.getenv("GOOGLE_GEMINI_BASE_URL", "")) or vision and not _is_loopback(vision) \
+            or os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true"):   # SDK 가 이 값을 보면 위 주소를 쓰지 않는다
+        raise RuntimeError("유료 요청이 Proxy 를 거치지 않는 설정 — PublicLlmProxy 를 켜고 배포한다")
+
+
 def scope_transcribe_prefix(job_id: str) -> str:
     """AWS_TRANSCRIBE_S3(s3://버킷/접두사/)가 있으면 끝에 {job_id}/ 를 붙인다(작업별 임시 오디오 경로)."""
     base = os.getenv("AWS_TRANSCRIBE_S3", "")
@@ -837,6 +848,7 @@ def run_job(args) -> dict:
         import mvp_ver_1_9_3 as v193
         mvp = v193.mvp
         check_vision_route(Path(__file__).resolve().parent)   # 이미지의 /app = 엔진 루트 + worker.py
+        require_proxy_route(args.attempt_id)   # .env 로드 뒤
         require_env(REQUIRED_ENV)   # .env 로드(엔진 import) 뒤, 다운로드·분석 전
         result["similar_cases_index"] = "not configured"
         set_casedb_download(result, "not_configured")   # 엔진 import(.env 로드) 뒤, 엔진 생성 전
