@@ -1791,6 +1791,38 @@ def test_sound_only_gaps_keep_both_notices_and_are_not_exempt():   # 말도 다 
 DONE = {"status": "not_found", "incomplete": False}
 
 
+@pytest.mark.parametrize("music,want", [
+    ({"music_enabled": False}, "MUSIC_ABSENT_MSG"), ({"music_enabled": True, "music_check": {"status": "disabled", "incomplete": False}}, "MUSIC_ABSENT_MSG"),
+    *[({"music_enabled": True, "music_check": {"status": s, "incomplete": True}}, "MUSIC_FAILED_MSG") for s in ("provider_error", "response_error", "incomplete", "found")],
+    ({"music_enabled": True}, "MUSIC_FAILED_MSG"), ({}, "MUSIC_FAILED_MSG"), ({"music_check": "깨짐"}, "MUSIC_FAILED_MSG"),   # 했는지 모른다
+    ({"music_enabled": True, "music_check": DONE}, None)])
+def test_sound_only_copyright_says_why_it_could_not_be_checked(music, want):   # PM 89차 4절 확정 문장
+    rep, jr = _engine(cr_level="SAFE")
+    rep["copyright"].update(music)
+    assert "message" not in cr.build(_job("j1"), rep, jr)["copyright"]        # 화면이 있는 파일은 그대로
+    rep["meta"]["screen_coverage"] = SOUND
+    out = cr.build(_job("j1"), rep, jr)
+    assert out["copyright"].get("message") == (want and getattr(cr, want))
+    assert out["copyright"]["status"] == ("failed" if want else "ok") and (not want or out["status"] == "partial")
+
+
+def test_sound_only_copyright_message_when_the_whole_check_failed_or_was_not_asked():
+    rep, jr = _engine(items={"B03": _item("NOT_CHECKED", "copyright_failed", None, unchecked=())})
+    rep["meta"]["screen_coverage"], rep["copyright"], jr["copyright_ok"] = SOUND, None, False
+    assert cr.build(_job("j1", "partial"), rep, jr)["copyright"]["message"] == cr.MUSIC_FAILED_MSG
+    rep, jr = _engine(requested=False)
+    rep["meta"]["screen_coverage"] = SOUND
+    assert "message" not in cr.build(_job("j1", requested=False), rep, jr)["copyright"]
+
+
+@pytest.mark.parametrize("visual", ["깨짐", ["ok"], 7])
+def test_broken_visual_record_on_a_sound_file_is_a_conversion_error(visual):
+    rep, jr = _engine()
+    rep["meta"]["screen_coverage"], rep["risk_scoring"]["visual"] = SOUND, visual
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
 @pytest.mark.parametrize("raw,music,level", [
     ("SAFE", {"music_enabled": False}, None),                                                             # 음악 검사를 껐다
     ("SAFE", {"music_enabled": True}, None),                                                              # 켰다는 설정뿐 — 엔진은 실패해도 이렇게 적는다

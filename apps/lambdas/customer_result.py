@@ -155,6 +155,9 @@ SCREEN_PARTIAL_MSG = "화면 검사는 영상의 일부 구간에서만 진행�
 SCREEN_NONE_MSG = "화면을 확인하지 못했습니다. 화면에 포함된 위험 요소는 평가 결과에 반영되지 않았을 수 있습니다."
 # 원래 화면이 없는 파일(PM 87차 5절 확정 문장). 화면 추출 실패·일부 실패·영상 손상에는 쓰지 않는다
 SCREEN_ABSENT_MSG = "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."
+# 화면이 없는 파일에서 저작권을 확인하지 못했을 때(PM 89차 4절 확정 문장). 음악 검사를 안 한 것과 하다가 못 끝낸 것을 가른다
+MUSIC_ABSENT_MSG = "이 파일에는 화면이 없고 음악 검사도 수행하지 않아 저작권 위험 여부를 확인하지 못했습니다. 저작권 문제가 없다는 뜻은 아닙니다."
+MUSIC_FAILED_MSG = "이 파일에는 화면이 없으며 음악 검사를 완료하지 못했습니다. 저작권 문제가 없다는 뜻은 아닙니다."
 # PM 83차 확정 문구. 서버가 기록으로 가른 상태에만 붙인다(프론트는 추측하지 않는다). 뒤에 공통 보조 문구가 붙는다
 KEYWORD_MSG = {k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in {
     "screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.",
@@ -367,12 +370,15 @@ def _copyright(job, report, job_result) -> dict:
     else:
         status = "failed"
     mc = cr.get("music_check") if isinstance(cr, dict) else None
-    if status == "ok" and level == "SAFE" and _sound_only(report) and (
-            cr.get("music_enabled") is False or not isinstance(mc, dict) or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False):
+    off = isinstance(cr, dict) and (cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") == "disabled")
+    unheard = _sound_only(report) and (off or not isinstance(mc, dict) or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False)
+    if status == "ok" and level == "SAFE" and unheard:
         status = "failed"   # 화면이 없으면 저작권은 음악으로만 본다 — 음악 검사를 끝냈다는 기록이 없으면 SAFE 의 근거가 없다(PM 87차 4절)
     level = level if status == "ok" else None
     out = {"requested": requested, "status": status, "level": level,
            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
+    if status == "failed" and unheard:
+        out["message"] = MUSIC_ABSENT_MSG if off else MUSIC_FAILED_MSG   # 기록이 없으면 했는지 모른다 → 끝내지 못한 것으로 알린다
     # B18 분리(PM 62차): 음악 검사를 끈 채 나온 결과를 음악까지 안전하다고 읽지 않게 한다. false 만 싣는다 —
     # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
     # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다
@@ -972,7 +978,7 @@ def _sound_only(report) -> bool:
     frames = scan.get("frames") if isinstance(scan, dict) else None
     looked = isinstance(read, dict) and read.get("checked") or isinstance(frames, dict) and frames.get("status") in ("checked", "partial")
     return (isinstance(cov, dict) and cov.get("scope") == "no_screen" and not looked
-            and (scoring.get("visual") or {}).get("status") in (None, "no_frames", "no_labels"))
+            and isinstance(scoring.get("visual") or {}, dict) and (scoring.get("visual") or {}).get("status") in (None, "no_frames", "no_labels"))
 
 
 def _screen_coverage(report, visual_status, duration) -> dict | None:
