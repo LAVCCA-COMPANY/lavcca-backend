@@ -366,6 +366,10 @@ def _copyright(job, report, job_result) -> dict:
         status = "ok"
     else:
         status = "failed"
+    mc = cr.get("music_check") if isinstance(cr, dict) else None
+    if status == "ok" and level == "SAFE" and _sound_only(report) and (
+            cr.get("music_enabled") is False or not isinstance(mc, dict) or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False):
+        status = "failed"   # 화면이 없으면 저작권은 음악으로만 본다 — 음악 검사를 끝냈다는 기록이 없으면 SAFE 의 근거가 없다(PM 87차 4절)
     level = level if status == "ok" else None
     out = {"requested": requested, "status": status, "level": level,
            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
@@ -689,7 +693,9 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
         return False
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
     cov = out["coverage"]
-    missing = [i["item_id"] for i in cov["incomplete_items"]]
+    # 음악 검사를 못 해 저작권 SAFE 를 거둔 것은 면제 까닭이 아니다(응답 유실 면제는 그대로)
+    withdrawn = job_result.get("copyright_ok") is True and _sound_only(report)
+    missing = [i["item_id"] for i in cov["incomplete_items"] if not (withdrawn and i["item_id"] == ITEM_ID["B03"])]
     if ITEM_ID["B03"] in missing and why not in SYSTEM_COPYRIGHT_REASONS:
         return False
     # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
@@ -766,6 +772,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
         report = {**report, "meta": {**m, **back}}
     scoring = report["risk_scoring"]
+    b03 = (scoring.get("items") or {}).get("B03")
+    if _sound_only(report) and isinstance(b03, dict) and b03.get("level") == "SAFE" and _copyright(job, report, job_result)["status"] == "failed":
+        scoring = {**scoring, "items": {**scoring["items"], "B03": {**b03, "status": "NOT_CHECKED", "status_reason": "copyright_failed", "level": None}}}
+        report = {**report, "risk_scoring": scoring}   # 저작권 결과와 항목이 같은 말을 하게 한다
     if nothing_judged(job, report, job_result):
         raise NoJudgment("필수 분석 전 항목 미판정")
     if scoring.get("evaluation_status") not in ("ok", "partial"):
@@ -957,8 +967,12 @@ def build_failed(job: dict, error: dict, checked: bool | None = None) -> dict:
 def _sound_only(report) -> bool:
     """원래 화면이 없는 파일인가. 엔진이 파일 정보로 확인해 적은 no_screen 만 믿는다(PM 87차 4·5절).
     화면을 봤다거나 보다가 실패했다는 기록과 함께 있으면 어긋난 기록이다 — 소리 전용으로 보지 않는다."""
-    cov, scoring = (report.get("meta") or {}).get("screen_coverage"), report["risk_scoring"]
-    return isinstance(cov, dict) and cov.get("scope") == "no_screen" and (scoring.get("visual") or {}).get("status") in (None, "no_frames", "no_labels")
+    cov, scoring, rule = (report.get("meta") or {}).get("screen_coverage"), report.get("risk_scoring") or {}, report.get("rule_scan")
+    read, scan = rule.get("screen_read") if isinstance(rule, dict) else None, scoring.get("scan_scope")
+    frames = scan.get("frames") if isinstance(scan, dict) else None
+    looked = isinstance(read, dict) and read.get("checked") or isinstance(frames, dict) and frames.get("status") in ("checked", "partial")
+    return (isinstance(cov, dict) and cov.get("scope") == "no_screen" and not looked
+            and (scoring.get("visual") or {}).get("status") in (None, "no_frames", "no_labels"))
 
 
 def _screen_coverage(report, visual_status, duration) -> dict | None:

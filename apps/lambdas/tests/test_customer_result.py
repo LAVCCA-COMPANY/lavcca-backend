@@ -57,6 +57,10 @@ def _job(jid, status="ok", requested=True, name="a.mp4", finished="2026-12-09T10
             "error": "RuntimeError: secret detail", "report_prefix": "s3://lake/ai-output/x/"}
 
 
+def _by(out, code):
+    return next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID[code])
+
+
 def _pick(out, codes):
     return [i for i in out["items"] if i["code"] in codes]
 
@@ -1655,8 +1659,8 @@ def _left(scan=OFFERED, code="A05", labels=("A05L07",), checked=("A05L01",), **g
     ({"scan": {**OFFERED, "speech": {"status": "partial", "reason": "transcript_gaps"}}}, "partial"),
     ({"scan": {"speech": "깨짐"}}, "partial"), ({"checked": ()}, "unknown"),                  # 기록이 없거나 깨짐, 본 라벨이 없음
     ({"code": "A03", "labels": ("A03L07",), "checked": ("A03L01", "A03L06", "A03L08")}, "partial"),   # 필수 라벨이 남았다
-    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
-    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
+    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
+    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
     ({"cov": PART}, "partial"), ({"cov": None}, "unknown"),                                   # 화면을 일부만 봄 / 어디까지 봤는지 기록 없음
 ])
 def test_an_item_is_done_only_when_what_is_left_is_not_offered(given, scope):   # PM 83차 3절
@@ -1782,6 +1786,51 @@ def test_sound_only_gaps_keep_both_notices_and_are_not_exempt():   # 말도 다 
     job = dict(_job("j1"), error=None)
     held = cr.build(job, rep, jr)
     assert held["status"] == "partial" and not cr.no_valid_judgment(job, held, rep) and not cr.system_partial(job, held, jr, rep)
+
+
+DONE = {"status": "not_found", "incomplete": False}
+
+
+@pytest.mark.parametrize("raw,music,level", [
+    ("SAFE", {"music_enabled": False}, None),                                                             # 음악 검사를 껐다
+    ("SAFE", {"music_enabled": True}, None),                                                              # 켰다는 설정뿐 — 엔진은 실패해도 이렇게 적는다
+    ("SAFE", {"music_enabled": True, "music_check": {"status": "failed", "incomplete": True}}, None),
+    ("SAFE", {"music_enabled": True, "music_check": {**DONE, "incomplete": True}}, None),
+    ("SAFE", {"music_enabled": True, "music_check": DONE}, "SAFE"),
+    ("HIGH", {"music_enabled": True}, "DANGER"),                                                          # 찾은 위험은 남긴다
+])
+@pytest.mark.parametrize("why", [None, "provider"])
+@pytest.mark.parametrize("told", [False, True])   # 엔진이 B03 만 실패로 적은 경우(요약은 SAFE)
+def test_sound_only_copyright_is_safe_only_when_the_music_check_finished(raw, music, level, why, told):   # PM 87차 4절
+    rep, jr = _engine(cr_level=raw)
+    rep["copyright"].update(music)
+    if told and level is None:
+        rep["risk_scoring"]["items"]["B03"] = _item("NOT_CHECKED", "copyright_failed", None, unchecked=())
+    on_screen = copy.deepcopy(rep)
+    rep["meta"]["screen_coverage"] = SOUND
+    jr["copyright_fail_reason"] = why
+    job = dict(_job("j1"), error=None)
+    out = cr.build(job, rep, jr)
+    b03 = _by(out, "B03")
+    assert (out["copyright"]["level"], b03["level"]) == (level, level)
+    assert (out["copyright"]["status"], b03["check_status"]) == (("ok", "checked") if level else ("failed", "failed"))
+    assert cr.copyright_checked(job, rep, jr) is bool(level) and not cr.system_partial(job, out, jr, rep)   # 면제로 바뀌지 않는다
+    if level is None:
+        assert cr.system_partial({**job, "error": "LLM_RESULT_UNKNOWN"}, out, jr, rep)   # 승인된 응답 유실 면제는 그대로
+    if level is None:
+        assert out["axes"]["B"]["level"] is None and out["status"] == "partial" and out["check_summary"]["scope"] == "partial"
+        if not told:
+            assert _by(cr.build(job, on_screen, jr), "B03")["level"] == "SAFE"   # 화면이 있는 파일은 그대로
+
+
+@pytest.mark.parametrize("seen", [{"rule_scan": {"hit": False, "unchecked": [], "screen_read": {"checked": 2, "unread": 0}}}, "scan"])
+def test_a_file_whose_screen_was_read_is_not_sound_only(seen):
+    rep, _ = _engine()
+    rep["meta"]["screen_coverage"] = SOUND
+    assert cr._sound_only(rep)
+    rep["risk_scoring"]["scan_scope"] = {"frames": {"status": "checked"}} if seen == "scan" else None
+    rep.update({} if seen == "scan" else seen)
+    assert not cr._sound_only(rep)
 
 
 LIMIT, NONE_READ = {"suspected": 12, "checked": 8, "over_limit": 4, "limit_reason": "max_frames"}, {"checked": 0, "unread": 3}
