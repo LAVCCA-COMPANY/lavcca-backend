@@ -1306,30 +1306,58 @@ def test_complete_result_never_skips_the_daily_limit():
     assert cr.system_partial(job, cr.build(job, rep, jr), dict(jr, copyright_fail_reason="timeout"), rep) is False
 
 
-# ── PM 83차: 유효한 A·B 판정이 하나도 없는 부분 분석 ─────────────────────────────
+# ── PM 83·86차: 시스템 원인으로 유효한 A·B 판정이 하나도 없는 부분 분석 ─────────────────────────────
 UNREAD = {"speech": {"status": "failed"}, "frames": {"status": "not_checked"}}
+RISK_ITEMS = [c for c in cr.ITEMS if c[0] != "C" and c != "B03"]
+FAILED_ITEM, UNSURE_ITEM = _item("NOT_CHECKED", "evaluation_failed", None), _item("UNCERTAIN", "모델이 판정 불가로 답함", "UNKNOWN")
 
 
-@pytest.mark.parametrize("items,scan,copyright_,want", [
-    ({}, None, False, True),                                             # A·B 전부 판정 불가(참고 축 C 는 SAFE) → 면제 후보
-    ({"C01": {"level": "DANGER"}}, None, False, True),                   # 참고 정보만 있음
-    ({"A01": _item(level="SAFE")}, None, False, False),                  # 옛 엔진: 본 기록을 적지 않았다 → 전처럼 차감
-    ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, None, False, False),   # 실제로 본 SAFE
-    ({"A01": {**_item(level="SAFE"), "checked_labels": []}}, None, False, True),            # 본 라벨이 없는 SAFE = 단순 미검사
-    ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, UNREAD, False, True),  # 말도 화면도 못 봤다
-    ({"A01": {**_item(level="SAFE"), "checked_labels": ["A01L01"]}}, {**UNREAD, "speech": {"status": "partial"}}, False, False),
-    ({"B01": _item("UNCERTAIN", None, "CARE")}, UNREAD, False, False),   # 일부만 봤어도 찾은 위험은 유효하다
-    ({c: _item("NOT_CHECKED", "no_checkable_media", None) for c in cr.ITEMS if c[0] != "C" and c != "B03"}, None, False, False),   # 볼 매체가 없던 파일
-    ({}, None, True, False)])                                            # 저작권 등급이 나왔다 → 전처럼 차감
-def test_partial_without_any_valid_judgment_can_skip_the_daily_limit(items, scan, copyright_, want):
-    base = {c: _item("UNCERTAIN", None, "UNKNOWN") for c in cr.ITEMS if c[0] != "C" and c != "B03"}
-    items = {**base, **{c: {**_item(), **v} for c, v in items.items()}}
-    rep, jr = _engine(items=items, requested=copyright_)
-    rep["risk_scoring"].update({"scan_scope": scan} if scan else {})
-    job = dict(_job("j1", status="partial", requested=copyright_), error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것")
+def _exempt(items, copyright_=False, error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것", meta=None, **scoring):
+    rep, jr = _engine(items=items, requested=copyright_, version="risk-labels/v2.4.2" if "visual" in scoring else "risk-labels/v2.3.9")
+    rep["risk_scoring"].update(scoring)
+    rep["meta"].update(meta or {})
+    job = dict(_job("j1", status="partial", requested=copyright_), error=error)
     out = cr.build(job, rep, jr)
-    assert out["status"] == "partial" and cr.no_valid_judgment(out, rep) is want
-    assert cr.no_valid_judgment({**out, "status": "ok"}, rep) is False   # 끝난 분석은 언제나 센다
+    assert out["status"] == "partial" and cr.no_valid_judgment(job, {**out, "status": "ok"}, rep) is False   # 끝난 분석은 언제나 센다
+    return cr.no_valid_judgment(job, out, rep)
+
+
+@pytest.mark.parametrize("change,scan,copyright_,want", [
+    ({}, None, False, True), ({"C01": _item(level="DANGER")}, None, False, True),          # 전 항목 판정 실패. 참고 정보만 있어도 같다
+    ({"A01": _item()}, None, False, False),                                                # 옛 엔진: 본 기록을 적지 않았다 → 전처럼 차감
+    ({"A01": {**_item(), "checked_labels": ["A01L01"]}}, None, False, False),              # 실제로 본 SAFE
+    ({"A01": {**_item(), "checked_labels": []}}, None, False, False),                      # 단순 미검사 SAFE: 유효가 아니지만 원인 기록이 없다
+    ({"B01": _item("UNCERTAIN", None, "CARE")}, UNREAD, False, False),                     # 일부만 봤어도 찾은 위험은 유효하다
+    ({"A01": UNSURE_ITEM}, None, False, False),                                            # 원인을 모르는 항목이 하나라도 섞였다
+    ({"A01": _item("NOT_CHECKED", "no_checkable_media", None)}, None, False, True),        # 검사 대상이 아닌 항목은 따지지 않는다
+    ({}, None, True, False)])                                                              # 저작권 등급이 나왔다 → 전처럼 차감
+def test_only_a_partial_without_any_valid_judgment_can_skip_the_daily_limit(change, scan, copyright_, want):
+    assert _exempt({**dict.fromkeys(RISK_ITEMS, FAILED_ITEM), **change}, copyright_, **({"scan_scope": scan} if scan else {})) is want
+
+
+GENRE_DOWN = {"status": "failed", "reason": "evaluation_failed", "unchecked_labels": {c: ["G01L01"] for c in RISK_ITEMS}, "judged_items": RISK_ITEMS}
+
+
+@pytest.mark.parametrize("item,given,want", [
+    (UNSURE_ITEM, {"genre_status": GENRE_DOWN}, True),                                     # 장르 분류 실패(#226 이 partial 로 바꾸는 경우). 문구로는 안 보인다
+    (UNSURE_ITEM, {"genre_status": {**GENRE_DOWN, "unchecked_labels": {"A01": ["G01L01"]}}}, False),   # 장르로 설명되지 않는 항목이 있다
+    (UNSURE_ITEM, {"failed_axes": ["A", "B"]}, True), (UNSURE_ITEM, {"failed_axes": ["A"]}, False),
+    (UNSURE_ITEM, {"failed_axes": 7, "genre_status": "깨짐"}, False),                       # 형식이 깨진 기록은 근거가 아니다(예외도 내지 않는다)
+    (UNSURE_ITEM, {}, False),                                                              # 원인 기록 없음
+    (UNSURE_ITEM, {"meta": {"llm_budget_exceeded": [{"stage": "refine"}]}}, False),        # 다른 단계의 한도는 모델의 판정 불가를 설명하지 않는다
+    (_item("NOT_CHECKED", "budget_exceeded", None), {"error": "LLM_BUDGET_EXCEEDED: x(단계 risk)", "meta": {"llm_budget_exceeded": [{"stage": "risk"}]}}, True),
+    (_item(), {"error": "LLM_BUDGET_EXCEEDED: x"}, True),                                  # 영향 범위를 몰라 등급을 거뒀다
+    (_item(), {"error": "모르는 문구"}, False),
+    (FAILED_ITEM, {"transcript_gaps": [{"start": 0, "end": 9, "reason": "x"}], "axes": {"A": {"transcript_gaps": True}}}, False),    # 전사 못 한 구간이 섞였다(까닭이 입력일 수 있다)
+    (_item("NOT_CHECKED", "no_checkable_media", None), {}, False)])                        # 볼 매체가 없던 파일 = 입력
+def test_exemption_needs_a_system_failure_record_for_every_undecided_item(item, given, want):
+    assert _exempt(dict.fromkeys(RISK_ITEMS, item), **given) is want
+
+
+@pytest.mark.parametrize("reason,want", [("evaluation_failed", True), ("no_frames", False)])
+def test_a_screen_that_could_not_be_extracted_is_not_a_system_record(reason, want):
+    screen = {**_item(), "visual_unchecked": {"reason": reason, "labels": ["X"]}}
+    assert _exempt(dict.fromkeys(RISK_ITEMS, screen), visual={"status": "failed" if want else "no_frames"}) is want
 
 
 # ── PM 71차 2절: 화면을 어디까지 봤는지, EV-4: 화면 판정 단계 ─────────────────────────────

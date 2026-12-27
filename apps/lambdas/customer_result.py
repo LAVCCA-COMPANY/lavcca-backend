@@ -690,20 +690,33 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
             and (not err or err.startswith("NATAM 일부 미검사")) and TIER2_HELD not in err)
 
 
-def no_valid_judgment(out: dict, report: dict) -> bool:
-    """build 가 낸 부분 분석(out)에 유효한 A·B 위험 판정이 하나도 없나 — 안내·참고 정보만 있는 결과는 일일 한도 면제 후보다(PM 83·86차).
-    볼 매체가 있었는데 판정을 못 한 항목이 있어야 한다: 전부 검사 대상이 아니었으면(미지원·미요청) 시스템 원인이 아니라 전처럼 차감한다.
+def _system_undecided(code: str, v: dict, scoring: dict, lost: bool) -> bool:
+    """이 항목을 판정하지 못한 까닭이 시스템 실패라고 엔진·워커가 적어 두었나(PM 86차). 모델이 판정 불가로 답함, 화면을 뽑지 못함(no_frames), 기록 없음은 False."""
+    genre, axes, failed = scoring.get("genre_status"), scoring.get("failed_axes"), ("evaluation_failed", "budget_exceeded")
+    missing = genre.get("unchecked_labels") if isinstance(genre, dict) and genre.get("status") == "failed" else None
+    return (v.get("status_reason") in failed or (v.get("visual_unchecked") or {}).get("reason") in failed
+            or isinstance(axes, list) and code[0] in axes or isinstance(missing, dict) and code in missing
+            or lost and v.get("status") == "CHECKED")   # 엔진은 봤다는데 한도·응답 유실의 영향 범위를 몰라 build 가 거둔 등급
+
+
+def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
+    """build 가 낸 부분 분석(out)이 시스템 원인으로 유효한 A·B 위험 판정을 하나도 주지 못했나 — 일일 한도 면제 후보(PM 83·86차).
+    판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 전사 못 한 구간·모델의 판정 불가·원인 기록 없음이 섞이면 전처럼 차감한다.
     유효 = CARE 이상 등급, 또는 실제로 본 SAFE. 저작권(B03) 등급이 나왔으면 전처럼 차감한다. 본 기록이 없던 옛 엔진의 SAFE 도 전처럼 유효로 센다."""
-    if out["status"] != "partial" or not any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["check_status"] in INCOMPLETE
-                                             for i in out["items"]):
+    if out["status"] != "partial":
         return False
-    eng, scan = report["risk_scoring"]["items"], report["risk_scoring"].get("scan_scope")
+    scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
+    meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
+    eng, scan = scoring["items"], scoring.get("scan_scope")
     seen = [m.get("status") in ("checked", "partial") for k in ("speech", "frames") if isinstance(scan, dict) and isinstance(m := scan.get(k), dict)]
     unseen = len(seen) == 2 and not any(seen)   # 말도 화면도 보지 못했다고 적혀 있다
-    code = {v: k for k, v in ITEM_ID.items()}
-    return not any(i["axis"] in AXIS_NAME and i["level"] is not None and (
-        i["level"] in RISKY or code[i["item_id"]] == "B03" or not unseen and eng[code[i["item_id"]]].get("checked_labels") != [])
-        for i in out["items"])
+    mine = [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
+    if any(i["level"] is not None and (i["level"] in RISKY or c == "B03" or not unseen and eng[c].get("checked_labels") != []) for c, i in mine):
+        return False
+    undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
+    lost = str(job.get("error") or "").startswith(("LLM_BUDGET_EXCEEDED", "LLM_RESULT_UNKNOWN")) or bool(
+        meta.get("llm_budget_exceeded") or meta.get("llm_result_unknown"))
+    return bool(undecided) and not scoring.get("transcript_gaps") and all(_system_undecided(c, eng[c], scoring, lost) for c in undecided)
 
 
 def nothing_judged(job: dict, report: dict, job_result: dict) -> bool:
