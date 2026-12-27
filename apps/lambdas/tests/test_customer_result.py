@@ -1670,11 +1670,13 @@ NO_SCREEN = {"scope": "no_screen"}
     (["screen_text", "speech"], NONE_READ, FULL, "partial", "partial"),   # 화면만의 문제가 아니다
     (["screen_text"], None, FULL, "partial", "partial"),                  # 읽은 장면 수 기록이 없으면 하나도 못 읽었다고 하지 않는다
     (["screen_text"], {"checked": False}, FULL, "partial", "partial"),
-    (["screen_text_limit"], LIMIT, FULL, "partial", "partial"), (["speech"], LIMIT, FULL, "partial", "partial"),
+    (["screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"), (["screen_text"], {"checked": 2, "unread": 1}, FULL, "screen_partial", "partial"),
+    (["speech", "screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"),   # 엔진 PDF·MD 와 같은 조건
+    (["screen_text_limit"], None, FULL, "partial", "partial"), (["speech"], LIMIT, FULL, "partial", "partial"),
     (["screen_text"], NONE_READ, NO_SCREEN, None, "complete"), (["speech", "screen_text"], NONE_READ, NO_SCREEN, "partial", "partial"),   # 화면 없는 파일
     (["rules"], LIMIT, FULL, "failed", "partial"), (["rules", "screen_text"], NONE_READ, FULL, "failed", "partial"),
     (None, LIMIT, FULL, "unknown", "unknown"), ("깨짐", LIMIT, FULL, "unknown", "unknown"), ([1], LIMIT, FULL, "unknown", "unknown")])   # 옛 결과·형식 틀림
-def test_keyword_check_tells_the_four_states_apart(missed, read, cov, scope, top, monkeypatch):   # PM 83차
+def test_keyword_check_tells_the_states_apart(missed, read, cov, scope, top, monkeypatch):   # PM 83차
     real = cr.build
     record = {"hit": False, "screen_read": read, **({} if missed is None else {"unchecked": missed})}
     monkeypatch.setattr(cr, "build", lambda job, rep, jr: real(job, {**rep, "rule_scan": record}, jr))
@@ -1684,7 +1686,9 @@ def test_keyword_check_tells_the_four_states_apart(missed, read, cov, scope, top
     plain = _summary(cov=cov)
     said = {"screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.", "failed": "키워드 검사를 완료하지 못했습니다.",
             "partial": "일부 키워드를 확인하지 못했습니다.", "unknown": "키워드 검사 여부를 확인할 수 없습니다."}
-    assert got.get("keyword_check") == ({"scope": scope, "message": said[scope] + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다."} if scope else None)
+    said = {**{k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in said.items()},
+            "screen_partial": "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."}   # PM 84차
+    assert got.get("keyword_check") == ({"scope": scope, "message": said[scope]} if scope else None)
     assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == (top, top == "complete") and "keyword_check" not in plain
     assert undecided in (None, "partial" if top == "partial" else "undecided")   # 모름이 더 분명한 상태를 덮지 않는다
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "keyword_check")}

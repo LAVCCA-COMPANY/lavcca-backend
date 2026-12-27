@@ -159,6 +159,8 @@ KEYWORD_MSG = {k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아
     "failed": "키워드 검사를 완료하지 못했습니다.",
     "partial": "일부 키워드를 확인하지 못했습니다.",
     "unknown": "키워드 검사 여부를 확인할 수 없습니다."}.items()}
+# 화면 글자를 일부만 읽었을 때(PM 84차). 엔진 PDF·MD 의 문장과 글자까지 같아야 한다 — 보조 문구가 이미 들어 있어 덧붙이지 않는다
+KEYWORD_MSG["screen_partial"] = "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."
 OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary", "keyword_check"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
@@ -923,7 +925,8 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
 def _keyword_check(report) -> dict | None:
     """키워드 확인(말·화면 글자)을 다 했다고 말할 수 없을 때만 {"scope", "message"}(PM 83차). 등급·히트는 바꾸지 않는다.
     장면 수로 짐작하지 않고 엔진이 적은 rule_scan.unchecked 만 본다. failed = 키워드 규칙이 없어 검사하지 못함, screen_unread = 화면 글자를
-    한 장면도 읽지 못함, partial = 말이나 화면 글자의 일부를 못 봄, unknown = 기록이 없는 옛 결과이거나 형식이 틀림.
+    한 장면도 읽지 못함, screen_partial = 화면 글자를 일부 장면에서만 읽음(조건은 엔진 keyword_signal 과 같다. 말도 일부 못 들은 것은
+    undecided_notes 가 따로 알린다), partial = 그 밖에 말이나 화면 글자의 일부를 못 봄, unknown = 기록이 없는 옛 결과이거나 형식이 틀림.
     화면이 없는 파일은 읽을 화면 글자가 없다(엔진은 못 읽음으로 적는다)."""
     rule, cov = report.get("rule_scan"), (report.get("meta") or {}).get("screen_coverage")
     missed = rule.get("unchecked") if isinstance(rule, dict) else None
@@ -935,9 +938,14 @@ def _keyword_check(report) -> dict | None:
         read = rule.get("screen_read")
         if not missed:
             return None
-        none_read = isinstance(read, dict) and type(read.get("checked")) is int and read["checked"] == 0   # 기록이 없으면 하나도 못 읽었다고 단정하지 않는다
-        only_screen = set(missed) <= {"screen_text", "screen_text_limit"}   # 말도 일부 못 들었으면 화면만의 문제가 아니다
-        scope = "failed" if "rules" in missed else "screen_unread" if only_screen and none_read else "partial"
+        n = read.get("checked") if isinstance(read, dict) and type(read.get("checked")) is int else None   # 읽은 장면 수. 기록이 없으면 단정하지 않는다
+        text = set(missed) & {"screen_text", "screen_text_limit"}
+        if "rules" in missed:
+            scope = "failed"
+        elif text and n is not None and n > 0:
+            scope = "screen_partial"
+        else:   # 말도 일부 못 들었으면 화면만의 문제가 아니다
+            scope = "screen_unread" if n == 0 and text == set(missed) else "partial"
     return {"scope": scope, "message": KEYWORD_MSG[scope]}
 
 

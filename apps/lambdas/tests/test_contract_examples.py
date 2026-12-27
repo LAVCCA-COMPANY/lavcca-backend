@@ -75,8 +75,9 @@ def examples() -> dict:
         "partial_grades_kept": _case("no_copyright_clean", 9, "partial", requested=False, error="LLM_BUDGET_EXCEEDED: 교정",
                                      meta={"refine_failed_budget": 2, "llm_budget_exceeded": [{"stage": "refine"}]}),
         "partial_scope_unknown": _case("ok_copyright_care", 10, meta={"llm_result_unknown": [{"stage": "genre"}]}),
-        # PM 83차: keyword_check 의 네 상태. unknown 은 기록이 없는 옛 결과(위의 _case 예시 전부)에 있다
+        # PM 83차: keyword_check 의 상태. unknown 은 기록이 없는 옛 결과(위의 _case 예시 전부)에 있다
         "ok_keyword_screen_unread": _noted(20, missed=["screen_text"], read={"checked": 0, "unread": 3}, screen=True),
+        "ok_keyword_screen_partial": _noted(23, missed=["screen_text_limit"], read={"checked": 8, "over_limit": 4}, screen=True),
         "ok_keyword_partial": _noted(21, missed=["speech"]),
         "ok_keyword_failed": _noted(22, missed=["rules"]),
         "ok_requested_checks_done": _noted(15),                                     # check_summary.message, 음악 줄 message
