@@ -26,7 +26,8 @@
   "task_definitions": {
     "lavcca-worker": {"container": "worker", "image_digest": "sha256:<64 hex>",
                       "environment": {"GEMINI_RETRIES": "1", "GEN_MODEL_FALLBACK": "models/gemini-3.8-flash", "TRANSCRIBE_FALLBACK": "off",
-                                      "LLM_MAX_CONCURRENCY": "2", "GEMINI_API_KEY": "public-proxy-dummy"}}
+                                      "LLM_MAX_CONCURRENCY": "2", "GEMINI_API_KEY": "public-proxy-dummy",
+                                      "GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "USE_REKOGNITION": "false", "MUSIC_ENABLED": "false"}}
   },
   "db": {"0018": "function:lavcca_public_llm_gate", "0020": "column:jobs.idempotency_key", "0022": "table:public_llm_policy",
          "0024": "table:vision_calls", "0025": "function:lavcca_ledger_check"}
