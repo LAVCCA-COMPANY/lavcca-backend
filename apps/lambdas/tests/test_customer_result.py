@@ -1335,6 +1335,10 @@ def test_only_a_partial_without_any_valid_judgment_can_skip_the_daily_limit(chan
     assert _exempt({**dict.fromkeys(RISK_ITEMS, FAILED_ITEM), **change}, copyright_, **({"scan_scope": scan} if scan else {})) is want
 
 
+def _gaps(*reasons):
+    return {"transcript_gaps": [{"start": 0, "end": 9, "reason": r} for r in reasons], "axes": {"A": {"transcript_gaps": True}}}
+
+
 GENRE_DOWN = {"status": "failed", "reason": "evaluation_failed", "unchecked_labels": {c: ["G01L01"] for c in RISK_ITEMS}, "judged_items": RISK_ITEMS}
 
 
@@ -1345,10 +1349,14 @@ GENRE_DOWN = {"status": "failed", "reason": "evaluation_failed", "unchecked_labe
     (UNSURE_ITEM, {"failed_axes": 7, "genre_status": "깨짐"}, False),                       # 형식이 깨진 기록은 근거가 아니다(예외도 내지 않는다)
     (UNSURE_ITEM, {}, False),                                                              # 원인 기록 없음
     (UNSURE_ITEM, {"meta": {"llm_budget_exceeded": [{"stage": "refine"}]}}, False),        # 다른 단계의 한도는 모델의 판정 불가를 설명하지 않는다
-    (_item("NOT_CHECKED", "budget_exceeded", None), {"error": "LLM_BUDGET_EXCEEDED: x(단계 risk)", "meta": {"llm_budget_exceeded": [{"stage": "risk"}]}}, True),
-    (_item(), {"error": "LLM_BUDGET_EXCEEDED: x"}, True),                                  # 영향 범위를 몰라 등급을 거뒀다
+    (_item("NOT_CHECKED", "budget_exceeded", None), {"error": "LLM_BUDGET_EXCEEDED: x(단계 risk)", "meta": {"llm_budget_exceeded": [{"stage": "risk"}]}}, False),   # 실행 중 한도 도달은 PM 결정 전까지 차감
+    (UNSURE_ITEM, {"genre_status": GENRE_DOWN, "meta": {"llm_budget_exceeded": [{"stage": "refine"}]}}, False),   # 섞이면 차감
+    (_item(), {"error": "LLM_BUDGET_EXCEEDED: x"}, False),
     (_item(), {"error": "모르는 문구"}, False),
-    (FAILED_ITEM, {"transcript_gaps": [{"start": 0, "end": 9, "reason": "x"}], "axes": {"A": {"transcript_gaps": True}}}, False),    # 전사 못 한 구간이 섞였다(까닭이 입력일 수 있다)
+    (_item(), _gaps("transcript_truncated"), True), (FAILED_ITEM, _gaps("transcript_truncated"), True),   # 전사 응답이 잘렸다 = 시스템
+    (UNSURE_ITEM, _gaps("transcript_truncated"), False),                                   # 모델의 판정 불가가 섞였다
+    (_item(), _gaps("audio_unreadable"), False), (FAILED_ITEM, _gaps("audio_unreadable"), False),         # 입력 문제가 섞이면 차감
+    (_item(), _gaps("transcript_truncated", "audio_unreadable"), False), (_item(), _gaps(None), False),
     (_item("NOT_CHECKED", "no_checkable_media", None), {}, False)])                        # 볼 매체가 없던 파일 = 입력
 def test_exemption_needs_a_system_failure_record_for_every_undecided_item(item, given, want):
     assert _exempt(dict.fromkeys(RISK_ITEMS, item), **given) is want

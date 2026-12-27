@@ -76,13 +76,13 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
         files[f"ai-output/{jid}/_internal/job_result.json"] = _json.dumps(
             {**late["job_result"], "copyright_requested": True, "copyright_ok": False, "copyright_fail_reason": why}).encode()
         rows.append(dict(rows[0], id=jid, status="partial", include_copyright=True))
-    held = _json.loads(_json.dumps(case))   # PM 83·86차: 한도 도달로 유효한 A·B 판정이 하나도 없는 부분 분석은 면제 후보
+    held = _json.loads(_json.dumps(case))   # PM 83·86차: 판정 실패로 유효한 A·B 판정이 하나도 없는 부분 분석은 면제 후보
     for c, v in held["report"]["risk_scoring"]["items"].items():
         if c[0] != "C" and c != "B03":
-            v.update(status="NOT_CHECKED", status_reason="budget_exceeded", level=None)
+            v.update(status="NOT_CHECKED", status_reason="evaluation_failed", level=None)
     files["ai-output/held/_internal/report.json"] = _json.dumps(held["report"]).encode()
     files["ai-output/held/_internal/job_result.json"] = _json.dumps(held["job_result"]).encode()
-    rows.append(dict(rows[0], id="held", status="partial", error="LLM_BUDGET_EXCEEDED: x(단계 risk)"))
+    rows.append(dict(rows[0], id="held", status="partial", error="NATAM 일부 미검사: 판정 불가 항목 있음"))
     rows += [dict(rows[0], id=j) for j in ("gone", "denied", "slow", "badcfg", "corrupt")]
     s3 = FakeS3(files)
     real_get = s3.get_object
