@@ -438,6 +438,8 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 | 그 밖의 일시 장애(공급자 429·500·503, 리포트의 일시 장애 판정 누락) — PM 60차 | 미과금을 입증하지 못함 | failed(`LLM_RESULT_UNKNOWN:`). A·B 에 유효한 판정이 있으면 영구 누락과 같은 **partial**(등급 유지) | 왼쪽 또는 `Tier2 판정 보류:`·`NATAM 일부 미검사:` | 위와 같음 |
 | 보내기 전 실패가 확실함(Proxy `LLM_BUDGET_BUSY`·`TOO_MANY_INFLIGHT`·`COUNT_TOKENS_*`, 연결 전 실패) · 엔진 시작 전 SIGTERM | `not_billed(e)` | retry_later 1회 | 기존 | MODEL_TRANSIENT 등 |
 
+월 지출·일일 한도 거부(`meta.llm_quota_exhausted`, `{stage, reason, model}` 목록)는 고객 결과 변환에서 `llm_budget_exceeded` 와 같은 방식으로 읽는다: 영향 범위가 리포트 기록으로 확인되지 않으면 어느 항목도 `SAFE`·검사 완료로 내지 않는다. 새 상태·문장은 없다. 칸이 없거나 비어 있으면 전과 같고, 비어 있지 않은데 읽을 수 없는 모양이면 영향 범위를 모르는 것으로 본다. `llm_quota_exhausted` 를 쓰는 엔진보다 먼저 또는 함께 배포한다.
+
 - **태스크 중지(PM 61차):** 엔진이 시작된 뒤의 SIGTERM 은 `failed`(`태스크 중지 요청(SIGTERM)`), 자동 재실행 없음. 고객 코드는 전과 같은 `INTERRUPTED`.
 - **Tier2 보류(G-05, PM 58차):** A·B 축에 유효한 판정(SAFE, 또는 일부 구간을 못 봤어도 확정된 CARE 이상)이 하나라도 있으면 Tier2 보류가 있어도 `partial` 이고 자동 재실행하지 않는다(일시 장애가 섞여도). 유효한 판정이 0건이면(C 축 기록이나 저작권 결과만 있는 경우 포함) 전처럼 `failed`. 앞머리는 `Tier2 판정 보류:`, 축 미검사가 같이 있으면 기존 앞머리 뒤에 붙는다. 고객 등급은 유지한다. API 를 워커보다 먼저 배포한다.
 - **라벨을 읽지 못해 기각된 문장(PM 60·61차):** 등급이 DANGER 이거나 등급도 읽지 못했으면 Tier2 보류와 똑같이 센다(건수는 `quality.tier2_rejected_held`). 확정 위험으로 표시하지 않는다. Tier2 가 '논란 아님'으로 판정한 문장은 세지 않는다.
