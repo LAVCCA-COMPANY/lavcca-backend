@@ -879,15 +879,11 @@ def run_job(args) -> dict:
         if isinstance(video, str):   # s3://
             tmp = Path(tempfile.mkdtemp(prefix="natam_in_"))
             video = steps.run("download", download_input, video, tmp)
-        try:   # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed
-            # 작업별 상한(고객 900초, PM S-7)은 환경 상한을 낮출 수만 있다
-            limit = min(max_video_sec(), getattr(args, "max_video_sec", None) or MAX_VIDEO_SEC_CAP)
-            result["duration_sec"] = steps.run("duration_check", check_duration, video, limit)
-            if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
-                args.report_video_sec(result["duration_sec"])
-        except VideoRejected:
-            result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 거부"}
-            raise
+        # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed. 작업별 상한(고객 900초, PM S-7)은 환경 상한을 낮출 수만 있다
+        limit = min(max_video_sec(), getattr(args, "max_video_sec", None) or MAX_VIDEO_SEC_CAP)
+        result["duration_sec"] = steps.run("duration_check", check_duration, video, limit)
+        if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
+            args.report_video_sec(result["duration_sec"])
 
         engine_started = True
         system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out),
@@ -1028,6 +1024,8 @@ def run_job(args) -> dict:
         if resource is not None:
             result["maxrss_mb"] = {"self": _maxrss_mb(resource.RUSAGE_SELF),
                                    "children": _maxrss_mb(resource.RUSAGE_CHILDREN)}
+        if not engine_started:   # 보낸 유료 요청이 없다 → 모름(예약 전액)이 아니라 0
+            result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 중단"}
         if system is not None:
             result["llm_cost"] = system.cost.summary()   # 저작권 감지기 비용은 미포함
             unknown = unknown_llm_calls(system)

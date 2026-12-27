@@ -1357,7 +1357,7 @@ def test_managed_run_never_sends_paid_requests_around_the_proxy(tmp_path, monkey
     args = worker.parse_args(["--job-id", "j1", "--input", str(_video(tmp_path)), "--output-dir", str(tmp_path / "out"), "--no-copyright",
                               "--attempt-id", "00000000-0000-4000-8000-000000000001"])
     result = worker.run_job(args)
-    assert result["status"] == "failed" and "Proxy" in result["error"] and not called and "llm_cost" not in result
+    assert result["status"] == "failed" and "Proxy" in result["error"] and not called and worker.settle_llm_usd(result) == 0.0
 
 
 def _video(tmp_path):
