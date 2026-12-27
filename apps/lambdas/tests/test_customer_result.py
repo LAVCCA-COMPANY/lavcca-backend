@@ -1750,6 +1750,7 @@ def test_item_scopes_tell_safe_from_not_checked_and_changes_nothing_else(monkeyp
     assert (a03["level"], a03["check_status"]) == ("SAFE", "checked")   # 원본 등급은 그대로, 뜻은 item_scopes 가 가른다
     assert scope(_summary(items={"A03": dict(_item(), checked_labels=None)}), "A03") == "unknown"
     assert scope(_summary(**NO_CR), "B03") == "none"
+    assert scope(_summary(cr_level="HIGH"), "B03") == "partial"   # 검색을 다 못 했고 찾은 위험은 있다: 판정 불가가 아니라 일부 검사
     monkeypatch.setattr(cr, "_item_scope", lambda *a: "full")
     strip = lambda o: {k: v for k, v in o.items() if k != "generated_at"} | {"check_summary": {k: v for k, v in o["check_summary"].items() if k != "item_scopes"}}
     assert strip(got) == strip(_summary(**given))

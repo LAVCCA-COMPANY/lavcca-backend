@@ -1147,6 +1147,8 @@ def _item_scope(item, v, unasked, scan, screen, music) -> str:
     unknown 어디까지 봤는지 기록 없음 / undecided 봤지만 판정하지 못함 / none 보지 않음(요청 안 함·실패·미지원).
     screen·music = 결과 전체의 화면·음악 검사 범위(full·partial·unknown, 화면 없는 파일은 no_screen)."""
     status = item["check_status"]
+    if item["code"] == "B03" and v.get("search_incomplete") is True and status == "undetermined":   # 저작권 검색을 다 못 했다 = 판정 불가가 아니라 못 본 것(엔진과 같게)
+        return "partial"
     if status in ("undetermined", "pending_review") or status in ("checked", "partially_checked") and v.get("hold_count"):
         return "undecided"
     if status not in ("checked", "partially_checked"):
