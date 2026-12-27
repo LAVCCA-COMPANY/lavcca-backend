@@ -131,7 +131,7 @@ TIER2_HELD = "Tier2 판정 보류: "
 
 # S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
 # 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)의
-# 전체 실패는 넣지 않는다. 공급자 응답 유실(LLM_RESULT_UNKNOWN)은 전체 실패(PM 72차, 60차 결정 대체)도 부분 분석(71차, system_partial)도 면제 후보다.
+# 전체 실패는 넣지 않는다. 공급자 응답 유실(LLM_RESULT_UNKNOWN)은 전체 실패(PM 72차, 60차 결정 대체)도 부분 분석(71차, system_partial — 유효한 A·B 판정이 없을 때만, 84차)도 면제 후보다.
 # 하루 상한(DAILY_FAULT_EXEMPT_MAX)은 다른 서버 귀책과 함께 쓴다. 한도 도달이 섞이면 워커가 LLM_BUDGET_EXCEEDED 로 적는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
 # 필수 분석이 일시 장애로 전부 실패: 전에는 partial(변환 불가)로 면제 후보였다 → failed 로 바뀐 뒤에도 자격만 잇는다(PM 2026-12-23).
 # 워커 문구와 글자가 같아야 한다. 그 밖의 LLM_* 실패는 전처럼 차감
@@ -144,7 +144,7 @@ SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3
 # retry_later 는 문구와 무관하게 면제한다(0019): 워커·dispatcher 가 일시 장애·중지·대기 한도에만 쓰는 상태라 상태 자체가 서버 기록이다 —
 # 같은 장애가 예외 경로("TransientAPIError: …")로 적혀도 다르게 차감되지 않는다(PM 5차)
 
-# PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석은 서버 귀책 실패와 같은 하루 상한 안에서 일일 한도를 쓰지 않는다.
+# PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석은 서버 귀책 실패와 같은 하루 상한 안에서 일일 한도를 쓰지 않는다(84차부터 유효한 A·B 판정이 없을 때만).
 # 값은 엔진 CopyrightRunner.fail_reason → job_result.json 의 copyright_fail_reason. 횟수 상한(limit), 입력 문제(input), 모르는 값은 전처럼 차감한다
 SYSTEM_COPYRIGHT_REASONS = ("timeout", "process", "provider", "disabled")
 COPYRIGHT_TIMEOUT_MSG = "제한 시간 안에 저작권 검사를 마치지 못했습니다. 검사한 범위의 결과만 표시합니다. 검사하지 못한 항목은 안전하다는 뜻이 아닙니다."
@@ -682,8 +682,8 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
 
 def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 미완료인가 — 공급자 응답 유실, 또는 저작권 검사만 시스템 원인으로 못 끝냄.
-    한도 도달과 입력 문제가 섞였거나, 못 끝낸 까닭을 모르면 False(보통의 부분 분석 — 차감)."""
-    if out["status"] != "partial":
+    유효한 A·B 판정이 하나라도 있으면 False(PM 84차 — 70·71차 예외를 좁힘). 한도 도달과 입력 문제가 섞였거나, 못 끝낸 까닭을 모르면 False(보통의 부분 분석 — 차감)."""
+    if out["status"] != "partial" or _valid_ab(out, report):
         return False
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
     cov = out["coverage"]

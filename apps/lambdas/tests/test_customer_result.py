@@ -1249,6 +1249,7 @@ def test_music_that_did_not_finish_is_told_as_not_checked(check, told):
 # ── PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석 ─────────────────────────────
 def _late(reason, items=None, error=None, **jr_more):
     rep, jr = _engine(cr_ok=False, items={"A05": _item(level="ALERT"), **(items or {})})
+    jr["_report"] = rep   # 면제 판정은 엔진 기록도 본다
     jr.update(copyright_fail_reason=reason, **jr_more)
     job = dict(_job("j1", status="partial"), error=error)
     return job, cr.build(job, rep, jr), jr
@@ -1280,8 +1281,11 @@ def test_late_copyright_keeps_grades_and_says_why():
     ("limit", "LLM_RESULT_UNKNOWN: x(단계 risk)", None, False),    # 저작권을 못 끝낸 까닭이 시스템이 아니다
     ("timeout", None, {"A01": _item("UNCERTAIN", None, None)}, False), ("timeout", None, {"C01": _item("UNCERTAIN", None, None)}, False)])
 def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error, items, want):
+    nothing = {c: {**_item(), "checked_labels": []} for c in cr.ITEMS if c[0] != "C" and c != "B03"}   # 근거 없는 SAFE = 유효한 판정이 아니다
+    job, out, jr = _late(reason, {**nothing, **(items or {})}, error)
+    assert cr.system_partial(job, out, jr, jr["_report"]) is want
     job, out, jr = _late(reason, items, error)
-    assert cr.system_partial(job, out, jr, {}) is want
+    assert cr.system_partial(job, out, jr, jr["_report"]) is False   # A05 = ALERT: 유효한 판정이 하나라도 있으면 센다(PM 84차)
 
 
 @pytest.mark.parametrize("error,more,status,want", [
@@ -1292,12 +1296,13 @@ def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error,
     ("LLM_BUDGET_EXCEEDED: x(단계 risk)", {}, "partial", False),
     ("NATAM 일부 미검사: x", {"llm_budget_exceeded": [{"stage": "risk"}]}, "partial", False)])
 def test_partial_result_from_a_lost_provider_answer_can_skip_the_daily_limit(error, more, status, want):
-    rep, jr = _engine(items={"A05": _item(level="ALERT"), "A01": _item("NOT_CHECKED", "evaluation_failed", None)})
-    rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": "risk", "reason": "UPSTREAM_ERROR"}], **more}
-    job = dict(_job("j1", status=status), error=error)
-    out = cr.build(job, rep, jr)
-    assert out["status"] == "partial" and next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A05"])["level"] == "ALERT"   # 찾은 위험은 남는다
-    assert cr.system_partial(job, out, jr, rep) is want
+    lost = _item("NOT_CHECKED", "evaluation_failed", None)
+    for found, exempt in ((lost, want), (_item(level="ALERT"), False), ({**_item(), "checked_labels": ["A05L01"]}, False)):   # 위험·실제로 본 SAFE 가 있으면 센다(PM 84차)
+        rep, jr = _engine(items={**{c: lost for c in cr.ITEMS if c[0] != "C" and c != "B03"}, "A05": found})
+        rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": "risk", "reason": "UPSTREAM_ERROR"}], **more}
+        job = dict(_job("j1", status=status), error=error)
+        out = cr.build(job, rep, jr)
+        assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is exempt
 
 
 def test_complete_result_never_skips_the_daily_limit():
