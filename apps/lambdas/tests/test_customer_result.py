@@ -1763,3 +1763,34 @@ def test_keyword_check_tells_the_states_apart(missed, read, cov, scope, top, mon
 def test_a_result_without_any_keyword_record_is_unknown():   # 엔진 v2.4.2 처럼 칸이 없던 결과
     rep, jr = _engine()
     assert "rule_scan" not in rep and cr.build(_job("j1"), rep, jr)["keyword_check"]["scope"] == "unknown"
+
+
+@pytest.mark.parametrize("raw,b03,want", [
+    ("SAFE", {"status": "NOT_CHECKED", "status_reason": "copyright_failed", "level": None}, ("failed", None, "failed")),   # 검색을 못 끝냈고 찾은 것도 없다
+    ("SAFE", None, ("ok", "SAFE", "checked")),
+])
+def test_unfinished_image_search_that_found_nothing_is_a_failed_check_not_a_lost_result(raw, b03, want):
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, requested=True)
+    rep["copyright"]["summary"]["overall_risk_level"] = raw
+    rep["risk_scoring"]["items"]["B03"].update(b03 or {})
+    out = cr.build(dict(_job("j1", "partial" if b03 else "ok", requested=True), error="NATAM 일부 미검사: 판정 불가 항목 있음" if b03 else None), rep, jr)
+    items = {i["item_id"]: i for i in out["items"]}
+    assert (out["copyright"]["status"], out["copyright"]["level"], items[cr.ITEM_ID["B03"]]["check_status"]) == want
+    assert items[cr.ITEM_ID["A01"]]["level"] == "ALERT" and items[cr.ITEM_ID["B03"]]["level"] == want[1]
+
+
+@pytest.mark.parametrize("raw", ["LOW", "MEDIUM", "HIGH"])
+def test_a_found_copyright_risk_that_disagrees_with_the_item_is_still_refused(raw):
+    rep, jr = _engine(requested=True)
+    rep["copyright"]["summary"]["overall_risk_level"] = raw
+    rep["risk_scoring"]["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_failed", level=None)
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1", "partial", requested=True), rep, jr)
+
+
+@pytest.mark.parametrize("b03", ["깨짐", ["copyright_failed"], 7, None])
+def test_a_broken_copyright_item_is_a_conversion_error(b03):
+    rep, jr = _engine(requested=True)
+    rep["risk_scoring"]["items"]["B03"] = b03
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1", requested=True), rep, jr)
