@@ -370,7 +370,7 @@ def _copyright(job, report, job_result) -> dict:
     else:
         status = "failed"
     mc = cr.get("music_check") if isinstance(cr, dict) else None
-    off = isinstance(cr, dict) and (cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") == "disabled")
+    off = isinstance(cr, dict) and (cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") in ("disabled", "not_configured"))
     unheard = _sound_only(report) and (off or not isinstance(mc, dict) or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False)
     if status == "ok" and level == "SAFE" and unheard:
         status = "failed"   # 화면이 없으면 저작권은 음악으로만 본다 — 음악 검사를 끝냈다는 기록이 없으면 SAFE 의 근거가 없다(PM 87차 4절)
