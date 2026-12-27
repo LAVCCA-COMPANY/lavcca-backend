@@ -69,7 +69,7 @@ def test_unconvertible_finished_jobs_are_sent_as_exemption_candidates(env, monke
     from botocore.exceptions import ClientError, ReadTimeoutError, UnknownEndpointError
     files["ai-output/corrupt/_internal/report.json"] = b"{not json"
     files["ai-output/corrupt/_internal/job_result.json"] = b"{}"
-    late = _json.loads(_json.dumps(case))   # 저작권 검사만 못 끝낸 부분 분석: A·B 판정이 유효하므로 까닭과 무관하게 넘기지 않는다(PM 84차)
+    late = _json.loads(_json.dumps(case))   # 저작권 검사만 못 끝낸 부분 분석: A·B 판정이 유효하므로 까닭과 무관하게 넘기지 않는다(PM 92차)
     late["report"]["risk_scoring"]["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_failed", level=None)
     for jid, why in (("late", "timeout"), ("capped", "limit")):
         files[f"ai-output/{jid}/_internal/report.json"] = _json.dumps(late["report"]).encode()

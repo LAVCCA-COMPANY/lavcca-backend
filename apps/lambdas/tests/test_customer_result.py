@@ -1285,7 +1285,8 @@ def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error,
     job, out, jr = _late(reason, {**nothing, **(items or {})}, error)
     assert cr.system_partial(job, out, jr, jr["_report"]) is want
     job, out, jr = _late(reason, items, error)
-    assert cr.system_partial(job, out, jr, jr["_report"]) is False   # A05 = ALERT: 유효한 판정이 하나라도 있으면 센다(PM 84차)
+    lost = str(error).startswith("LLM_RESULT_UNKNOWN")   # 응답 유실 예외는 유효한 판정이 있어도 남는다(PM 87·92차)
+    assert cr.system_partial(job, out, jr, jr["_report"]) is (want and lost)   # A05 = ALERT: 저작권만 못 끝냈으면 센다(PM 92차)
 
 
 @pytest.mark.parametrize("error,more,status,want", [
@@ -1297,12 +1298,12 @@ def test_only_a_system_copyright_failure_can_skip_the_daily_limit(reason, error,
     ("NATAM 일부 미검사: x", {"llm_budget_exceeded": [{"stage": "risk"}]}, "partial", False)])
 def test_partial_result_from_a_lost_provider_answer_can_skip_the_daily_limit(error, more, status, want):
     lost = _item("NOT_CHECKED", "evaluation_failed", None)
-    for found, exempt in ((lost, want), (_item(level="ALERT"), False), ({**_item(), "checked_labels": ["A05L01"]}, False)):   # 위험·실제로 본 SAFE 가 있으면 센다(PM 84차)
+    for found in (lost, _item(level="ALERT"), {**_item(), "checked_labels": ["A05L01"]}):   # 유효한 판정이 있어도 응답 유실 예외는 그대로다(PM 87·92차)
         rep, jr = _engine(items={**{c: lost for c in cr.ITEMS if c[0] != "C" and c != "B03"}, "A05": found})
         rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": "risk", "reason": "UPSTREAM_ERROR"}], **more}
         job = dict(_job("j1", status=status), error=error)
         out = cr.build(job, rep, jr)
-        assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is exempt
+        assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is want
 
 
 def test_complete_result_never_skips_the_daily_limit():
