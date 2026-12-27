@@ -31,6 +31,15 @@ def test_a_new_switch_that_is_on_by_default_is_reported(tmp_path):
     assert len(bad) == 1 and bad[0].startswith("NEW_PAID_SEARCH")
 
 
+@pytest.mark.parametrize("code,seen", [
+    ('boto3.client("transcribe", region_name="x")', "boto3:transcribe"), ('boto3.Session().client(service)', "boto3:?"),
+    ('genai.Client(api_key=k, http_options={"base_url": "https://generativelanguage.googleapis.com"})', "genai.Client(주소·인증을 직접 정함)"),
+    ('genai.Client(vertexai=True)', "genai.Client(주소·인증을 직접 정함)"), ('requests.post("https://api.acrcloud.com/v1")', "api.acrcloud.com")])
+def test_a_new_way_out_to_a_provider_is_reported(tmp_path, code, seen):
+    assert any(b.startswith(seen + ":") for b in _check(tmp_path, code + "\n")[0])
+    assert _check(tmp_path, 'genai.Client(api_key=k); boto3.client("s3"); x = "https://youtu.be/abc"\n')[0] == []
+
+
 @pytest.mark.parametrize("off,name", [("ProxyOn", "GOOGLE_GEMINI_BASE_URL"), ("SingleSend", "GEMINI_RETRIES"), ("VisionProxyOn", "VISION_API_URL")])
 def test_a_missing_deploy_switch_is_reported(tmp_path, monkeypatch, off, name):
     file, on = ec.LANES["worker"]
