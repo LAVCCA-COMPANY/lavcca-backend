@@ -2478,3 +2478,61 @@ def test_a_partly_seen_screen_never_changes_the_daily_limit(levels, error, meta,
         out, job, rep, jr = _half(levels, marked, cov, error, meta, change, transcript_gaps=gaps)
         return cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
     assert exempt(PART, True) == exempt(PART, False) == exempt(FULL, False)
+
+
+# ── PM 104차 1항: 기록용 C 항목의 보류는 A·B 판정을 거두지 않는다 ─────────────────────────
+C_GAP = {"보류": dict(status="CHECKED", level="UNKNOWN", hold_count=1), "판정 불가": dict(status="UNCERTAIN", level="UNKNOWN")}
+
+
+def _c_gap(kind, cov=FULL, marked=False, levels=None, meta=None, ab=None):
+    """kind 만큼 C01 을 미완료로 만든 결과. 작업 문구는 워커와 같게. → (고객 결과, 한도 면제)"""
+    _, job, rep, jr = _half(levels, marked, cov, None, meta)
+    sc, items = rep["risk_scoring"], rep["risk_scoring"]["items"]
+    if kind:
+        items["C01"].update(C_GAP[kind])
+    if ab:
+        items["A04"].update(C_GAP[ab])
+    left = {a: any(cr.ITEMS[c][0] == a and v["level"] == "UNKNOWN" for c, v in items.items()) for a in "ABC"}
+    sc["axes"] = {a: {"incomplete": x} for a, x in left.items()}
+    sc["evaluation_status"] = "partial" if left["A"] or left["B"] or kind == "판정 불가" else "ok"
+    err = ("LLM_RESULT_UNKNOWN: x" if meta else None if sc["evaluation_status"] == "ok" else
+           "NATAM 일부 미검사: 판정 불가 항목 있음" if left["A"] or left["B"] else "PARTIAL_RECORD_ONLY: C01")
+    job.update(error=err, status="partial" if err else "ok")
+    before = json.dumps(rep, sort_keys=True)
+    out = cr.build(job, rep, jr)
+    assert json.dumps(rep, sort_keys=True) == before   # 저장된 원본은 바꾸지 않는다
+    return out, cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+
+
+@pytest.mark.parametrize("kind", C_GAP)
+@pytest.mark.parametrize("cov,marked", [(FULL, False), (PART, False), (PART, True)], ids=["화면 전부", "화면 일부(옛 결과)", "화면 일부"])
+@pytest.mark.parametrize("levels", [{}, {"A05": "ALERT"}, {"B01": "CARE"}, {"A03": "DANGER"}])
+@pytest.mark.parametrize("meta", [{}, LOST])
+@pytest.mark.parametrize("ab", [None, "보류", "판정 불가"])
+def test_a_held_reference_item_never_changes_the_final_axes(kind, cov, marked, levels, meta, ab):
+    (alone, _), (out, _) = (_c_gap(k, cov, marked, levels, meta, ab) for k in (None, kind))
+    ab_items = lambda o: [i for i in o["items"] if i["axis"] in cr.AXIS_NAME]
+    assert (ab_items(out), out["axes"]) == (ab_items(alone), alone["axes"])
+    assert _by(out, "C01")["level"] is None and _by(out, "C01")["needs_review"] is True
+    assert out["status"] == "partial" and out["check_summary"]["all_checked"] is False and out["check_summary"]["scope"] != "complete"
+
+
+def test_a_held_reference_item_is_reported_as_a_reference_gap():
+    out, exempt = _c_gap("보류")
+    assert (out["error"]["code"], exempt) == ("REFERENCE_INCOMPLETE", False)
+    assert [out["axes"][a]["level"] for a in "AB"] == ["SAFE", "SAFE"]
+
+
+@pytest.mark.parametrize("levels", [{}, {"A05": "ALERT"}])
+def test_a_tier2_loss_next_to_an_undecided_reference_item_keeps_the_old_quota_answer(levels):
+    """등급 표시는 되살아나도 면제는 고치기 전과 같다."""
+    assert _c_gap("판정 불가", levels=levels, meta=LOST)[1] is True
+
+
+@pytest.mark.parametrize("axes", [{}, None, {"A": {"incomplete": False}}, {"A": {"incomplete": False}, "B": {"incomplete": True}}])
+def test_without_the_engine_saying_the_final_axes_are_done_nothing_is_restored(axes):
+    _, job, rep, jr = _half(marked=False, cov=FULL, error="LLM_RESULT_UNKNOWN: x", meta=LOST)
+    rep["risk_scoring"].update(evaluation_status="partial", axes=axes)
+    rep["risk_scoring"]["items"]["C01"].update(C_GAP["판정 불가"])
+    out = cr.build(job, rep, jr)
+    assert not any(i["level"] == "SAFE" for i in out["items"]) and out["axes"]["A"]["level"] is None

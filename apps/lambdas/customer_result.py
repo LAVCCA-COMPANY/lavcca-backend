@@ -801,8 +801,11 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     if ITEM_ID["B03"] in missing and why not in SYSTEM_COPYRIGHT_REASONS:
         return False
     # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
-    # PM 96차 6절: Tier2 응답만 잃었고, 필수 A·B 판정을 마쳐 확인한 위험을 준 결과는 차감한다. SAFE 만 있으면 면제 그대로
-    if not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
+    # PM 96차 6절: Tier2 응답만 잃었고, 필수 A·B 판정을 마쳐 확인한 위험을 준 결과는 차감한다. SAFE 만 있으면 면제 그대로.
+    # C 항목의 판정 불가가 겹치면 전처럼 면제한다(PM 104차: 등급 표시를 고쳐도 한도 판단은 바꾸지 않는다)
+    scoring = report.get("risk_scoring") or {}
+    c_only = cov["reference_incomplete_items"] and scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps")
+    if not c_only and not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
             and any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"]):
         return False
     if err.startswith("LLM_RESULT_UNKNOWN") or meta.get("llm_result_unknown"):
@@ -989,8 +992,9 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     err = str(job.get("error") or "") if job["status"] == "partial" else ""
     why = {i["check_reason"] for i in items}
     meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
-    # 워커 기록: 기록용 항목만 판정 불가(PARTIAL_RECORD_ONLY), 또는 C 축 판정만 실패(엔진 meta.natam_failed_axes == ["C"])
-    c_only_record = err.startswith("PARTIAL_RECORD_ONLY") or (err.startswith("NATAM 일부 미검사") and meta.get("natam_failed_axes") == ["C"])
+    # 워커 기록: 기록용 항목만 판정 불가(PARTIAL_RECORD_ONLY), 또는 C 축 판정만 실패(엔진 meta.natam_failed_axes == ["C"]).
+    # C 항목의 보류는 엔진·워커가 ok 로 끝내 문구가 없다 — 둘 다 A·B 를 마쳤다고 적은 것이다(PM 104차 1항)
+    c_only_record = job["status"] == scoring["evaluation_status"] == "ok" or err.startswith("PARTIAL_RECORD_ONLY") or (err.startswith("NATAM 일부 미검사") and meta.get("natam_failed_axes") == ["C"])
     late = {i["code"] for i in items if i["code"] in late and i["check_reason"] == "visual_incomplete"}
     known, known_c = ([i for i in rows if i["code"] not in late] for rows in (incomplete, reference))
     reference_only = bool(known_c) and not known and not gaps and c_only_record
@@ -1016,8 +1020,12 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
                 side_call = True
                 continue
             checks[kind] = (st is not None and ("risk" in st) == marked, marked or "visual" in (st or ()))
+    # 엔진이 partial 이라 해도 까닭이 C 항목뿐이고 A·B 축을 마쳤다고 적었으면 A·B 판정은 끝난 것이다(PM 104차 1항)
+    axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
+    ab_done = scoring["evaluation_status"] == "ok" or bool(known_c) and not known and not gaps and all(
+        isinstance(axes.get(a), dict) and axes[a].get("incomplete") is False for a in AXIS_NAME)
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
-    side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and scoring["evaluation_status"] == "ok"
+    side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and ab_done
     # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
     tier2_unsure = _tier2_unsure(report)[0]
     held_only = err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and tier2_unsure
