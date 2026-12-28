@@ -2458,6 +2458,12 @@ def test_a_reference_only_gap_keeps_the_spoken_items_when_the_screen_was_partly_
     assert _by(out, "A04")["level"] == "SAFE" and _by(out, "A03")["level"] is None and _by(out, "C01")["level"] is None
 
 
+@pytest.mark.parametrize("code, label", [("B04", "G16L04"), ("C01", "G18L02"), ("B02", "G19L02"), ("B05", "G20L02")])
+def test_a_genre_screen_label_counts_without_the_engine_mark(code, label):
+    rep = {"meta": {"screen_coverage": PART}, "risk_scoring": {"visual": {"status": "ok"}, "scan_scope": {"frames": SEEN}, "items": {code: {"checked_labels": [label]}, "A04": {"checked_labels": ["A04L01"]}}}}
+    assert cr._half_seen(rep) == {code}
+
+
 LOST = {"llm_result_unknown": [{"stage": "tier2"}]}
 
 

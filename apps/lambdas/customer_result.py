@@ -188,7 +188,8 @@ REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 �
 # 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
 REQUIRED_LABELS = ("A02L02", "A02L07", "A03L01", "A03L06", "A03L07", "A03L08", "B01L02", "B01L03", "B01L05", "B02L01", "B02L03", "B02L05", "B04L04")
 SCREEN_LABELS = frozenset("""A01L08 A02L08 A03L07 A03L08 A06L02 A06L05 A06L06 A06L07 B01L06 B01L08 B02L07 B02L08 B04L07 B05L05 C02L06
-G01L01 G01L02 G02L05 G05L04 G08L02 G11L01 G11L03 G12L02""".split())   # 화면으로만 보는 라벨 전부. 엔진 risk_labels.visual_only 와 같아야 한다
+G01L01 G01L02 G02L05 G05L04 G08L02 G11L01 G11L03 G12L02
+G16L04 G18L02 G18L05 G18L06 G19L02 G19L03 G19L04 G20L02 G20L04""".split())   # 어느 장르든 실제로 묻는, 화면으로만 보는 라벨 전부. 엔진 risk_labels.visual_only 와 같아야 한다
 REQUIRED_SCREEN_LABELS = {"A03L07", "A03L08"}   # 그중 화면(M03)만 보는 것. 화면이 없는 파일에는 적용되지 않는다
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
