@@ -2523,10 +2523,10 @@ def test_a_held_reference_item_is_reported_as_a_reference_gap():
     assert [out["axes"][a]["level"] for a in "AB"] == ["SAFE", "SAFE"]
 
 
-@pytest.mark.parametrize("levels", [{}, {"A05": "ALERT"}])
-def test_a_tier2_loss_next_to_an_undecided_reference_item_keeps_the_old_quota_answer(levels):
-    """등급 표시는 되살아나도 면제는 고치기 전과 같다."""
-    assert _c_gap("판정 불가", levels=levels, meta=LOST)[1] is True
+@pytest.mark.parametrize("levels,want", [({}, True), ({"A05": "ALERT"}, False)])
+def test_a_tier2_loss_next_to_an_undecided_reference_item(levels, want):
+    """위험을 준 결과는 차감, SAFE 만 있으면 면제 그대로(PM 106차 3항 — 105차까지는 둘 다 면제였다)."""
+    assert _c_gap("판정 불가", levels=levels, meta=LOST)[1] is want
 
 
 @pytest.mark.parametrize("axes", [{}, None, {"A": {"incomplete": False}}, {"A": {"incomplete": False}, "B": {"incomplete": True}}])
@@ -2647,3 +2647,54 @@ def test_a_cut_file_alone_never_exempts(gaps, levels, meta, want):
     out = cr.build(job, rep, jr)
     assert (cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)) is want
     assert not gaps or not any(i["level"] == "SAFE" for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"])
+
+
+# ── PM 106차 1·3항: 마친 축의 판정을 남기고, 기록용 C 만 겹친 Tier2 유실은 차감한다 ──────────────────
+AXES_OK = {"A": {"incomplete": False, "incomplete_items": []}, "B": {"incomplete": False, "incomplete_items": []}, "C": {"incomplete": True, "incomplete_items": ["C01"]}}
+
+
+@pytest.mark.parametrize("change,want", [
+    ({}, False),
+    (dict(cov=PART, marked=True), True), (dict(cov=PART), True),            # 화면 일부를 실제로 못 봄(새 엔진, 표시 없는 옛 결과) = 면제 유지
+    (dict(items=("C01", "A04")), True),                                     # 필수 항목도 못 끝냄
+    (dict(axes={**AXES_OK, "B": {}}), True), (dict(axes={"C": AXES_OK["C"]}), True),   # 필수 검사를 마쳤는지 모름 = 차감으로 넓히지 않는다
+    (dict(gaps=[KNOWN]), True),                                             # 빠진 말이 확인됨
+])
+def test_only_a_reference_gap_beside_a_tier2_loss_is_charged(change, want):
+    kw = {"items": ("C01",), **change}
+    if "gaps" in kw:
+        kw["axes"] = {a: {"incomplete": True, "incomplete_items": ["C01"] if a == "C" else [], "transcript_gaps": True} for a in "ABC"}
+    out, exempt = _ab_gap("판정 불가", LOST, {"A05": "ALERT"}, **kw)
+    assert exempt is want and next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A05"])["level"] == "ALERT"
+
+
+def _axis_down(axis, change=None, levels=None):
+    """축 하나가 통째로 실패했고 Tier2 응답도 잃은 결과."""
+    down = [c for c in cr.ITEMS if cr.ITEMS[c][0] == axis and c != "B03"]
+    _, job, rep, jr = _half(levels, False, FULL, None, LOST)
+    sc = rep["risk_scoring"]
+    for c in down:
+        sc["items"][c].update(FAILED_ITEM)
+    sc["axes"] = {a: {"incomplete": a == axis, "incomplete_items": down if a == axis else []} for a in "ABC"}
+    sc["evaluation_status"] = "partial"
+    rep["meta"].update({"natam_failed_axes": [axis], **(change or {})})
+    job.update(error="LLM_RESULT_UNKNOWN: x", status="partial")
+    out = cr.build(job, rep, jr)
+    return {k: next(i for i in out["items"] if i["item_id"] == v) for k, v in cr.ITEM_ID.items()}, out, cr.system_partial(job, out, jr, rep)
+
+
+@pytest.mark.parametrize("axis,exempt", [("A", True), ("B", True), ("C", False)])
+def test_a_failed_axis_beside_a_tier2_loss_leaves_the_finished_axes(axis, exempt):
+    risk = "B01" if axis == "A" else "A05"
+    by, out, got = _axis_down(axis, levels={risk: "ALERT"})
+    assert all(i["level"] is None and i["check_status"] in cr.INCOMPLETE for c, i in by.items() if c[0] == axis and c != "B03")
+    assert all(i["level"] == ("ALERT" if c == risk else "SAFE") for c, i in by.items() if c[0] in "AB" and c[0] != axis and c != "B03")
+    assert out["status"] == "partial" and not out["check_summary"]["all_checked"] and got is exempt
+
+
+@pytest.mark.parametrize("change", [{"natam_failed_axes": []}, {"natam_failed_axes": ["C"]}, {"natam_failed_axes": None},
+                                    {"llm_result_unknown": [{"stage": "tier2"}, {"stage": "refine"}]}, {"llm_result_unknown": [{"stage": "tier2"}, {"stage": "risk"}]}])
+def test_a_failed_axis_without_a_matching_record_still_hides_everything(change):
+    by, _, exempt = _axis_down("B", change)
+    risk_lost = {"stage": "risk"} in change.get("llm_result_unknown", [])   # 판정 단계의 유실은 사유가 붙은 항목까지만 영향을 준다(기존 규칙)
+    assert exempt and ((by["A05"]["level"] == "SAFE") is risk_lost)

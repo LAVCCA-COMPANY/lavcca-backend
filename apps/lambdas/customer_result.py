@@ -804,9 +804,12 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
         return False
     # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
     # PM 96차 6절: Tier2 응답만 잃었고, 필수 A·B 판정을 마쳐 확인한 위험을 준 결과는 차감한다. SAFE 만 있으면 면제 그대로.
-    # 엔진이 다른 까닭(C 판정 불가, 화면 일부 미검사, 저작권 실패)으로도 partial 이라 적은 결과는 전처럼 면제한다(PM 104·105차: 등급 표시를 고쳐도 한도 판단은 바꾸지 않는다)
+    # 기록용 C 항목의 미완료만 겹친 것도 차감한다(PM 106차 3항). 엔진이 A·B 축을 모두 마쳤다고 적었을 때만 — 화면 일부 미검사, 저작권 실패, 기록 없음은 전처럼 면제
     scoring = report.get("risk_scoring") or {}
-    more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps")
+    axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
+    c_only = bool(cov["reference_incomplete_items"]) and not missing and not _half_seen(report) \
+        and all(isinstance(axes.get(a), dict) and axes[a].get("incomplete") is False for a in AXIS_NAME)
+    more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps") and not c_only
     if not more and not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
             and any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"]):
         return False
@@ -1031,6 +1034,13 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         return isinstance(x, dict) and (x.get("incomplete") is False or x.get("incomplete") is True and isinstance(rows, list)
                                         and bool(rows or gaps) and settled.issuperset(c for c in rows if isinstance(c, str)))
     ab_done = scoring["evaluation_status"] == "ok" or bool(known or known_c) and all(explained(axes.get(a)) for a in AXIS_NAME)
+    # 응답 유실은 다른 단계뿐인데 판정 실패 사유가 붙은 항목이 있다: 엔진이 통째로 실패했다고 적은 축(natam_failed_axes)의 항목뿐이면
+    # 그 축만 못 끝낸 것이다 — 마친 축의 판정은 남긴다(PM 106차 1항. 유실 뒤 새 유료 호출을 멈춰 남은 축을 못 부른 결과가 이 모양이다)
+    down = meta.get("natam_failed_axes")
+    if checks.get("unknown") == (False, True) and isinstance(down, list) and ab_done \
+            and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
+            and all(i["axis"] in down for i in items if i["check_reason"] == "evaluation_failed"):
+        checks["unknown"] = (True, False)
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
     side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and ab_done
     # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
