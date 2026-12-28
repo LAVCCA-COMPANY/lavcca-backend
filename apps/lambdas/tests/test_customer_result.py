@@ -2032,12 +2032,25 @@ def test_keyword_check_tells_the_states_apart(missed, read, cov, scope, top, mon
             "partial": "일부 키워드를 확인하지 못했습니다.", "unknown": "키워드 검사 여부를 확인할 수 없습니다."}
     said = {**{k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in said.items()},
             "screen_partial": "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."}   # PM 84차
+    also = got.get("keyword_check", {}).pop("also", None)
     assert got.get("keyword_check") == ({"scope": scope, "message": said[scope]} if scope else None)
+    assert (also is not None) == (scope == "language" and cov is not NO_SCREEN and any("screen" in m for m in missed))   # PM 102차: 두 사유를 다 남긴다
     assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == (top, top == "complete") and "keyword_check" not in plain
     assert undecided in (None, "partial" if top == "partial" else "undecided")   # 모름이 더 분명한 상태를 덮지 않는다
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "keyword_check")}
     assert drop(got) == drop(plain) and got["check_summary"]["item_scopes"] == plain["check_summary"]["item_scopes"]   # 등급·히트·항목 범위 그대로
     assert "max_frames" not in json.dumps(got) and "screen_text" not in json.dumps(got)
+
+
+@pytest.mark.parametrize("missed,read,scope,message", [
+    (["language", "screen_text"], {"checked": 0, "unread": 3}, "screen_unread", "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다."),
+    (["language", "speech", "screen_text_limit"], {"checked": 8, "over_limit": 4}, "screen_partial",
+     "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."),
+    (["language", "screen_text"], None, "partial", "일부 키워드를 확인하지 못했습니다.")])
+def test_foreign_speech_and_unread_screen_text_are_both_told(missed, read, scope, message):   # PM 102차 3절 21항
+    got = cr._keyword_check({"rule_scan": {"unchecked": missed, "screen_read": read}})
+    assert got["scope"] == "language" and got["also"] == [{"scope": scope, "message": message}]
+    assert (got["message"] + message).count("검사하지 못한 항목이 안전하다는 뜻은 아닙니다.") == 1   # 같은 주의를 되풀이하지 않는다
 
 
 def test_a_result_without_any_keyword_record_is_unknown():   # 엔진 v2.4.2 처럼 칸이 없던 결과
@@ -2226,6 +2239,17 @@ def test_any_gap_is_told_to_the_customer_and_is_never_safe(reason):   # 무엇�
     out = cr.build(dict(_job("j1", status="partial"), error="NATAM 일부 미검사: x"), rep, jr)
     assert out["status"] == "partial" and {out["axes"][a]["level"] for a in "AB"} == {None}
     assert [n["kind"] for n in out["undecided_notes"]] == ["speech"] and "한도" not in json.dumps(out, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("gap,want", [("transcript_truncated/cut", True), ("transcript_truncated/failed", True), (None, False), *((s, False) for s in SUSPECTS)])
+def test_tier2_loss_with_a_risk_is_exempt_only_next_to_a_confirmed_gap(gap, want):   # PM 102차 3절 19항: 확정된 시스템 누락이 96차 6절(차감)보다 앞선다
+    rep, jr = _engine(items={**dict.fromkeys(RISK_ITEMS, READ_SAFE), "A05": _item(level="ALERT")})
+    rep["meta"].update(LOSS)
+    rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified"}]}
+    rep["risk_scoring"].update(_gaps(gap) if gap else {}, evaluation_status="partial" if gap else "ok")
+    job = dict(_job("j1", status="partial"), error=UNKNOWN_ERR)
+    out = cr.build(job, rep, jr)
+    assert cr.system_partial(job, out, jr, rep) is want and "ALERT" in {i["level"] for i in out["items"]}
 
 
 def test_measured_silence_is_not_a_gap():

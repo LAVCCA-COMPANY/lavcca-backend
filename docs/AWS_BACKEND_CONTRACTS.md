@@ -99,11 +99,13 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `scope` | 뜻(엔진 기록 `rule_scan`) | `check_summary.scope` |
 |---|---|---|
 | `failed` | 키워드 규칙이 없어 검사하지 못함(`rules`) | `partial` |
-| `language` | 말이 대부분 한국어가 아니라고 엔진이 적음(`language`)이고 `rules` 가 없을 때. 화면 글자·말 일부 누락이 겹쳐도 이 값 하나만 온다. 문장은 엔진 PDF·MD와 같다(PM 101차 2절 7항) | `partial` |
+| `language` | 말이 대부분 한국어가 아니라고 엔진이 적음(`language`)이고 `rules` 가 없을 때. 화면 글자도 못 봤으면 `also` 에 그 사유가 함께 온다(PM 102차 3절 21항). 말 일부 누락은 `undecided_notes` 가 알린다. 문장은 엔진 PDF·MD와 같다(PM 101차 2절 7항) | `partial` |
 | `screen_unread` | 화면 글자를 한 장면도 읽지 못함(읽은 장면 수가 0으로 적혀 있을 때만) | `partial` |
 | `screen_partial` | 화면 글자를 일부 장면에서만 읽음(읽은 장면이 1장 이상). 문장은 엔진 PDF·MD와 같다 | `partial` |
 | `partial` | 그 밖에 말이나 화면 글자의 일부를 못 봄. 화면 글자를 못 읽었는데 읽은 장면 수 기록이 없는 경우 포함 | `partial` |
 | `unknown` | 기록이 없는 옛 결과(v2.4.2 포함)이거나 형식이 틀림 | 다른 미완료가 없으면 `unknown`(`complete` 가 되지 않는다) |
+
+**`also`(선택, PM 102차, 후보 — 미배포):** `[{"scope": "screen_unread"|"screen_partial"|"partial", "message"}]`. `scope` 가 `language` 이고 화면 글자도 못 봤을 때만 있다. 웹은 위 문장 다음에 이 `message` 를 이어 쓴다. 같은 주의 문장이 두 번 나오지 않도록 뺀 문장이다. 이 칸을 모르는 웹은 외국어 사유만 보여 준다.
 
 장면 수로 짐작하지 않는다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 등급·히트·`item_scopes` 는 바꾸지 않는다. **배포 순서: 이 칸과 여섯 값을 아는 웹 → API.** 모르는 `scope` 를 받은 웹은 다른 문장을 지어내지 말고 받은 `message` 를 쓴다. 칸이 아예 없는 응답은 새 서버의 "다 확인함"과 이 칸을 모르는 옛 서버를 가를 수 없으므로, 칸이 없다고 "모두 확인함"이라고 쓰지 않는다.
 

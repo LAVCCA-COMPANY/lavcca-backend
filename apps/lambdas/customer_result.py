@@ -159,7 +159,8 @@ SCREEN_ABSENT_MSG = "이 파일에는 화면이 없어 말소리만 확인했습
 MUSIC_ABSENT_MSG = "이 파일에는 화면이 없고 음악 검사도 수행하지 않아 저작권 위험 여부를 확인하지 못했습니다. 저작권 문제가 없다는 뜻은 아닙니다."
 MUSIC_FAILED_MSG = "이 파일에는 화면이 없으며 음악 검사를 완료하지 못했습니다. 저작권 문제가 없다는 뜻은 아닙니다."
 # PM 83차 확정 문구. 서버가 기록으로 가른 상태에만 붙인다(프론트는 추측하지 않는다). 뒤에 공통 보조 문구가 붙는다
-KEYWORD_MSG = {k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in {
+KEYWORD_CAUTION = " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다."
+KEYWORD_MSG = {k: v + KEYWORD_CAUTION for k, v in {
     "screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.",
     "failed": "키워드 검사를 완료하지 못했습니다.",
     "partial": "일부 키워드를 확인하지 못했습니다.",
@@ -1111,7 +1112,7 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
 
 
 def _keyword_check(report) -> dict | None:
-    """키워드 확인(말·화면 글자)을 다 했다고 말할 수 없을 때만 {"scope", "message"}(PM 83차). 등급·히트는 바꾸지 않는다.
+    """키워드 확인(말·화면 글자)을 다 했다고 말할 수 없을 때만 {"scope", "message"}(PM 83차), 외국어와 화면 글자 누락이 겹치면 + "also"(PM 102차). 등급·히트는 바꾸지 않는다.
     장면 수로 짐작하지 않고 엔진이 적은 rule_scan.unchecked 만 본다. failed = 키워드 규칙이 없어 검사하지 못함, language = 외국어 말, screen_unread = 화면 글자를
     한 장면도 읽지 못함, screen_partial = 화면 글자를 일부 장면에서만 읽음(조건은 엔진 keyword_signal 과 같다. 말도 일부 못 들은 것은
     undecided_notes 가 따로 알린다), partial = 그 밖에 말이나 화면 글자의 일부를 못 봄, unknown = 기록이 없는 옛 결과이거나 형식이 틀림.
@@ -1131,7 +1132,11 @@ def _keyword_check(report) -> dict | None:
         if "rules" in missed:
             scope = "failed"
         elif "language" in missed:   # 말이 대부분 한국어가 아니라고 엔진이 적었을 때만
-            scope = "language"
+            out = {"scope": "language", "message": KEYWORD_MSG["language"]}
+            if text:   # 화면 글자도 못 봤으면 두 사유를 다 남긴다(PM 102차 3절 21항). 같은 주의 문장은 되풀이하지 않는다
+                also = "partial" if n is None else "screen_partial" if n > 0 else "screen_unread"
+                out["also"] = [{"scope": also, "message": KEYWORD_MSG[also].removesuffix(KEYWORD_CAUTION)}]
+            return out
         elif text and n is not None and n > 0:
             scope = "screen_partial"
         else:   # 말도 일부 못 들었으면 화면만의 문제가 아니다
