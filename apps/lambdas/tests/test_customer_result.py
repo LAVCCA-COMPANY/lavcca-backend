@@ -1611,6 +1611,29 @@ def test_check_notes_say_count_or_time_is_unknown_and_change_nothing_else():   #
     assert "check_notes" not in made(start=None, loc="title")   # 제목·설명에는 원래 시각이 없다
 
 
+@pytest.mark.parametrize("given,mark,scope", [
+    ({}, True, "complete"), ({**NO_CR}, True, "complete"), ({"cov": PART}, False, "partial"), ({"music": BROKEN}, True, "partial"),   # 다른 빈 곳은 그대로 알린다
+    ({"dropped": None}, None, "complete"), ({"dropped": []}, None, "complete"), ({"dropped": "A05L01"}, None, "complete"),             # 기록이 없거나 깨지면 제외라고 하지 않는다
+    ({"dropped": ["A05L01"], "code": "B03"}, None, "complete"),                                                                        # 저작권은 라벨이 아니라 탐지기로 본다
+    ({"dropped": ["A03L07"], "code": "A03", "unasked": ("A03L07",)}, None, "partial"),                                                 # 필수 라벨의 누락은 제외가 아니다
+])
+def test_checks_left_out_by_genre_are_told_apart_from_missed_ones(given, mark, scope):   # PM 110차 U-7
+    given = dict(given)
+    dropped, code = given.pop("dropped", ["A05L01"]), given.pop("code", "A05")
+    base = _summary(**given)
+    got = _summary(items={code: {**_item(), "out_of_set_labels": dropped}}, **given)
+    row = next(s for s in got["check_summary"]["item_scopes"] if s["item_id"] == cr.ITEM_ID[code])
+    line = {"check": "genre", "reason": "not_applicable", "message": "이번 영상의 장르에 적용하지 않는 검사는 제외했습니다."}
+    assert got["check_summary"]["scope"] == base["check_summary"]["scope"] == scope
+    assert (line in got["check_summary"]["not_covered"]) is (mark is not None)
+    assert (row.get("not_applicable_only"), row["message"] == line["message"]) == ((True, True) if mark else (None, False))
+    if mark:
+        assert row["scope"] == "partial" and got["check_summary"]["all_checked"] is False
+        assert got["check_summary"].get("message") == (line["message"] if scope == "complete" else None)
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(got) == drop(base) and "L01" not in json.dumps(got["check_summary"])   # 등급·상태는 그대로, 내부 코드 없음
+
+
 def test_fixed_sentences_of_pm_80():
     assert cr.CHECK_NOTE_MSG == {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
                                  "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}

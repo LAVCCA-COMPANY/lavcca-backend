@@ -61,6 +61,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 검사 실패 | `status: "failed"` (이 칸 없음) |
 | 정책상 제공하지 않는 검사 | `not_covered` 의 `reason: "not_provided"` — `check` 는 `music`, `media`(소리·썸네일 등 보지 않는 매체, PM 83차), `items`(제외 항목은 `coverage.excluded_items`) |
 | 고객이 요청하지 않은 검사 | `not_covered` 의 `{"check": "copyright", "reason": "not_requested"}` |
+| 장르에 적용하지 않는 검사(PM 110차 U-7, 미배포) | `not_covered` 의 `{"check": "genre", "reason": "not_applicable", "message"}`. 다른 빈 곳이 있어도 함께 실린다. 그것 말고 빈 곳이 없는 항목의 `item_scopes` 줄은 `{"scope": "partial", "not_applicable_only": true}` 이고 화면은 SAFE 를 붙이지 않는다. 이 사유만으로 `scope` 를 내리지 않는다. 근거는 엔진의 `out_of_set_labels` 뿐이며 기록이 없는 옛 결과에는 없다. 공통 필수 라벨의 누락은 제외가 아니라 `required_missing` 이다 |
 | 검사 범위를 알 수 없음 | `scope: "unknown"`, 또는 이 칸이 없음(옛 API) |
 
 - **"모두 검사를 마쳤습니다"는 `all_checked: true` 일 때만 쓴다.** 음악 검사가 꺼진 결과, 저작권을 요청하지 않은 결과, 범위를 모르는 옛 결과는 모두 `false` 다.
