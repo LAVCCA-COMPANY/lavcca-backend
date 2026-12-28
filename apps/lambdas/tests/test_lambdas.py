@@ -520,6 +520,18 @@ def test_dispatch_passes_customer_video_limit_to_worker(env, monkeypatch, user, 
     assert (cmd[-2:] == ["--max-video-sec", "900"]) is want and ("--max-video-sec" in cmd) is want
 
 
+def test_every_dispatcher_switch_is_in_the_template():
+    """dispatcher 가 "true" 로 켜는 스위치가 템플릿에 없으면 배포에서 켤 수 없다(고객 900초가 그랬다)."""
+    import pathlib, re
+    root = pathlib.Path(dispatcher.__file__).resolve().parents[2]
+    switches = set(re.findall(r'getenv\("([A-Z_]+)"\) [!=]= "true"', pathlib.Path(dispatcher.__file__).read_text(encoding="utf-8")))
+    template = (root / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    env_block = template.split("  DispatcherFunction:", 1)[1].split("  DispatcherQueueMapping:", 1)[0]
+    assert "CUSTOMER_WORKER_LIMIT_ENABLED" in switches
+    assert not {s for s in switches if not re.search(rf"^\s+{s}:", env_block, re.M)}
+    assert re.search(r'CustomerWorkerLimitEnabled:\n    Type: String\n    Default: "false"', template)   # 켜는 것은 PM 승인
+
+
 @pytest.mark.parametrize("bad", ["0", "1801", "abc"])
 def test_bad_customer_video_limit_rejects_batch_before_claim(env, monkeypatch, bad):
     """독립 검수 B-3: 값이 틀리면 작업을 running 으로 잡기 전에 배치 전체를 거부한다(태스크 없는 running 을 만들지 않는다)."""

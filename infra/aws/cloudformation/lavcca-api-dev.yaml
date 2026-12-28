@@ -96,6 +96,13 @@ Parameters:
     Description: >-
       Web origins allowed to call the customer API from a browser, comma separated, exact (no wildcard, no path). http:// only for localhost / 127.0.0.1 (local dev); any other host must be https://.
       Empty = no CORS (default). Dev web http://localhost:5173 only after PM approval (P0-04); production domain is a separate approval.
+  CustomerWorkerLimitEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Customer jobs - the dispatcher passes --max-video-sec 900 so the worker also rejects long files whose length the API cannot read (mkv, webm, avi, mp3, wav).
+      Required for beta. Turn on only when the deployed worker image knows --max-video-sec (60b0e85f and later do); an older image fails to start.
   CustomerCancelEnabled:
     Type: String
     Default: "false"
@@ -106,6 +113,7 @@ Parameters:
 
 Conditions:
   CustomerCancelOn: !Equals [!Ref CustomerCancelEnabled, "true"]
+  CustomerWorkerLimitOn: !Equals [!Ref CustomerWorkerLimitEnabled, "true"]
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
   PublicProxyOn: !Not [!Equals [!Ref PublicJobTokenSecretArn, ""]]
   HasSandbox: !Not [!Equals [!Ref SandboxQueueArn, ""]]
@@ -429,6 +437,7 @@ Resources:
           QUEUE_URL: !Ref JobsQueue
           MAX_RUNNING: !Ref MaxRunning
           MAX_RECEIVES: !Ref MaxReceives
+          CUSTOMER_WORKER_LIMIT_ENABLED: !If [CustomerWorkerLimitOn, "true", !Ref AWS::NoValue]
           QUEUED_MAX_SEC: "21600"             # reconciler 와 같은 값: 대기 한도(MAX_DEFERS 기본 = 이 값의 절반 ÷ DEFER)
           SUPABASE_SECRET_ARN: !Ref LambdaSecret
           PUBLIC_LLM_PROXY: !If [PublicProxyOn, "true", !Ref AWS::NoValue]          # AI-06: signer 토큰(공용 Proxy 경유)
