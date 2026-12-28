@@ -209,20 +209,21 @@ def test_sandbox_dispatch_unaffected_by_public_switch(env, monkeypatch):
 
 class SettleSupa:
     def __init__(self, base):
-        self.base, self.rpcs = base, []
+        self.base, self.rpcs, self.args = base, [], {}
 
     def __getattr__(self, n):
         return getattr(self.base, n)
 
     def rpc(self, fn, args):
         self.rpcs.append(fn)
+        self.args[fn] = args
         if fn in ("lavcca_public_settle", "lavcca_budget_settle"):
             return {"ok": True, "code": "SETTLED", "settled_usd": 0.01}
         return self.base.rpc(fn, args)
 
 
 @pytest.mark.parametrize("signer,fn", [(True, "lavcca_public_settle"), (False, "lavcca_budget_settle")])
-def test_public_settle_follows_how_attempt_was_launched(env, monkeypatch, signer, fn):
+def test_public_settle_follows_how_attempt_was_launched(env, monkeypatch, signer, fn):   # 워커 추정액은 Proxy 를 거친 시도의 정산에 섞이지 않는다(PM 99차 C15)
     _, sb = _world("public", {"j1": _job("public", status="running", attempt_id=ATT)}, monkeypatch)
     s = SettleSupa(sb)
     dispatcher._clients["supa"] = s
@@ -232,3 +233,4 @@ def test_public_settle_follows_how_attempt_was_launched(env, monkeypatch, signer
         ev["detail"]["overrides"]["containerOverrides"].append({"name": "signer", "environment": []})
     assert dispatcher.task_stopped(ev)["settle"]["code"] == "SETTLED"
     assert fn in s.rpcs and ({"lavcca_public_settle", "lavcca_budget_settle"} - {fn}).isdisjoint(s.rpcs)
+    assert ("p_llm_usd" in s.args[fn]) is not signer

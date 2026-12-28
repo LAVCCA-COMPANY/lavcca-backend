@@ -27,12 +27,12 @@ HTTP 코드: 엔진은 {429,500,502,503,504} 를 재시도한다(ai ca30843). �
   생각 토큰이 maxOutputTokens 안에 드는지 실측 전이라 기본 2배로 잡는다(P3-6 실측 뒤 PM 이 1 로). 응답이 오면 usageMetadata
   (후보 + 생각 토큰)로 실비, 응답을 못 받으면 최악값(failed).
   countTokens 남용 방지: 먼저 DB authorize(끝난 작업·중단·포화·출력분 최소 비용 > 남은 몫이면 호출 안 함) + 작업당 분당 상한(인스턴스별).
-  Google 이 HTTP 오류로 답한 호출은 과금되지 않으므로 0. Proxy 는 Gemini 를 스스로 재시도하지 않는다(중복 비용 방지).
+  Google 이 HTTP 오류로 답한 호출은 명확한 거절만 0, 5xx·분당 429·종류 불명 429 는 최악값(unbilled, PM 88차). Proxy 는 Gemini 를 스스로 재시도하지 않는다(중복 비용 방지).
 로그: 작업·call_id·코드·토큰 수·금액만. 본문·키·헤더는 남기지 않는다.
   R-4e 1단계: 엔진이 보낸 x-lavcca-request-id(uuid, 논리 호출)·x-lavcca-request-attempt(1~16)를 형식 검사 뒤 req·try 로만 남긴다
   (DB·gate 규칙 없음, 형식이 틀리면 없는 것으로 — 거부하지 않는다). 같은 req 의 call 들을 묶어 중복 시도를 사후 집계하기 위한 것이다.
-과금 분류(엔진 연동): Gemini 에 닿기 전 끝난 거부(authorize·gate·countTokens·DB·소유권)는 과금 없음. Google 이 HTTP 오류로 답한 호출은 0.
-  결과를 모르는 것은 UPSTREAM_ERROR(504, 이 Proxy)와 SIGNER_UPSTREAM(502, signer) 둘뿐 — 과금됐을 수 있다(최악값으로 셈, billing=unknown).
+과금 분류(엔진 연동): Gemini 에 닿기 전 끝난 거부(authorize·gate·countTokens·DB·소유권)는 과금 없음. Google 의 명확한 거절(400·403 등, 일일·월 한도 429)은 0.
+  과금을 모르는 것(최악값으로 셈, detail.billing=unknown): UPSTREAM_ERROR(504, 이 Proxy)·SIGNER_UPSTREAM(502, signer)·Google 의 5xx·분당 429·종류 불명 429·사용량 없는 200.
 시크릿: LLM_PROXY_SECRET_ARN(Gemini 키·DB 접속, Proxy 만) · JOB_TOKEN_SECRET_ARN(job_token_key, dispatcher 와 공유 — 발급/검증).
 공용 lane(AI-06, 0018): 같은 코드를 별도 함수로 PROXY_LANE=public 배포. lane 은 요청이 아니라 배포 설정이 정한다(요청 값은 보지 않음).
   호출자 = PUBLIC_TASK_ROLE 역할(기본 LavccaWorkerTaskRole)의 태스크 세션, DescribeTasks = PUBLIC_CLUSTER·PUBLIC_TASK_FAMILY,
@@ -70,7 +70,7 @@ VISION_KINDS = {("LOGO_DETECTION",): "logo", ("TEXT_DETECTION", "WEB_DETECTION")
 EMBED_MAX_BYTES = 32 * 1024         # 질의 글 상한(모델 입력 한도 8,192토큰 근처). 사례집 빌드는 이 경로를 쓰지 않는다
 GATE_HTTP = {"GRANTED": 200, "DUPLICATE": 409, "TOO_MANY_INFLIGHT": 429}   # 나머지 코드는 전부 403
 BUDGET_BUSY = "LLM_BUDGET_BUSY"   # 0014: 진행 중 예약이 끝나면 들어갈 몫(일시 부족). 실제 소진은 LLM_BUDGET_EXCEEDED
-BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED")
+BUDGET_CODES = (BUDGET_BUSY, "LLM_BUDGET_EXCEEDED", "BILLING_UNCLEAR")   # DB 가 준 scope 를 오류에 싣는 거절(0030: 앞 시도의 과금 불명)
 STAGES = ("transcribe", "refine", "ocr", "stage1", "tier2", "genre", "risk", "visual", "other")   # 0026 llm_calls_stage_check 와 같다(0026 전 DB 는 visual 을 other 로 적는다)
 VIDEO_SEC_MAX = 3600                # 0015 sandbox_job_video.video_sec 범위와 같다
 JOB_FIELDS = {"status", "finished_at", "error", "report_prefix", "llm_cost_usd"}   # + video_sec(단독, 0015)
@@ -585,6 +585,26 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
     return _call_and_record(ctx, call_id, model, "generateContent", req, price, tags, key, context)
 
 
+NOT_BILLED = {400, 401, 402, 403, 404, 413}   # 요청을 받아들이지 않은 답
+
+
+def unbilled(st: int, raw: bytes) -> bool:
+    """공급자 오류가 과금 없음이라고 볼 수 있나(PM 88차). 5xx·분당 429·종류를 읽지 못한 429 와 그 밖의 코드는 모름 = False.
+    429 는 구조 칸(QuotaFailure)에 적힌 한도가 모두 일일 한도인 것만 True. 월 지출 한도는 구조 칸이 없고 사람용 문구뿐이라 모름으로 둔다(PM 91차 C23)."""
+    if st != 429:
+        return st in NOT_BILLED
+    try:
+        body = json.loads(raw)
+        e = body["error"]
+        if "usageMetadata" in body or "usageMetadata" in e:   # 토큰을 썼다고 함께 적혀 있으면 과금 없음이 아니다
+            return False
+        hit = [str(v.get("quotaId") or v.get("quotaMetric") or "").lower() for d in e.get("details") or []
+               if str(d.get("@type", "")).endswith("QuotaFailure") for v in d.get("violations") or []]
+        return bool(hit) and all("perday" in h.replace("_", "") for h in hit)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _call_and_record(ctx: dict, call_id: str, model: str, method: str, req: dict, price: dict, tags: dict, key: str, context) -> dict:
     """예약된 호출 1회(재시도 없음) → 기록. 기록 실패는 pending 으로 남아 최악값으로 정산된다(과소 집계 없음)."""
     status, cost, usage = "failed", None, {}
@@ -605,9 +625,11 @@ def _call_and_record(ctx: dict, call_id: str, model: str, method: str, req: dict
             if usage:
                 status, cost = "done", round(_usd(usage["in"], price["in"]) + _usd(usage["out"], price["out"]), 6)
         else:
-            status, cost = "done", 0.0      # Google 이 오류로 답한 호출은 과금되지 않는다
+            if unbilled(st, raw):
+                status, cost = "done", 0.0
+                out["headers"]["x-lavcca-billing"] = "none"   # signer: 이 표시가 없는 공급자 오류 뒤에는 작업의 새 유료 요청을 멈춘다(PM 91차 C27)
     try:
-        rec = db().call(LANE_FN[ctx.get("lane", "sandbox")][2], call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
+        rec = db().call(LANE_FN[ctx.get("lane", "sandbox")][2], call_id, status, cost, usage.get("in"), usage.get("out"), {"http": out["statusCode"], **({"billing": "unknown"} if status == "failed" else {}), **{k: usage[k] for k in ("thinking", "cached", "total") if k in usage}})
         _log(job=ctx["job"], call=call_id, record=(rec or {}).get("code"), status=status, cost_usd=cost,
              over_max=(rec or {}).get("over_max"), **tags, **{k: usage[k] for k in ("in", "out") if k in usage})
     except (Unavailable, DbRejected) as e:
@@ -680,7 +702,7 @@ def vision(ctx: dict, body: bytes, headers: dict) -> dict:
     code = g.get("code") if isinstance(g, dict) else None
     _log(job=ctx["job"], call=call_id, vision=kind, gate=code, **({"sent": g.get("sent")} if code == "GRANTED" else {}))
     if code != "GRANTED":
-        return _err(GATE_HTTP.get(code, 403), str(code))
+        return _err(GATE_HTTP.get(code, 403), str(code), _budget_info(code, g) if code in BUDGET_CODES else None)
     http = urllib.request.Request(_env("VISION_BASE", "https://vision.googleapis.com") + VISION_PATH, data=json.dumps(req).encode(), method="POST",
                                   headers={"content-type": "application/json", "x-goog-api-key": key})
     st, done = None, False

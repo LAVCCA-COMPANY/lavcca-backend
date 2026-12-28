@@ -249,6 +249,13 @@ def test_transient_error():
     assert not worker.transient_error(errors.ClientError(400, body))[0]   # 잘못된 요청·키 → failed
 
 
+@pytest.mark.parametrize("rows,count,want", [([], 2, ["Tier2 판정 보류 2건"]), ([{"adjudication": "unverified"}], 3, ["Tier2 판정 보류 3건"]),
+                                             ([{"adjudication": "unverified"}], 1, ["Tier2 판정 보류 1건"]), ([], 0, []), ([], None, [])])
+def test_sentences_never_put_to_tier2_count_as_held(rows, count, want):   # PM 95차 C45: 한도를 넘어 묻지 못한 문장은 tier2_hold 에만 있다
+    report = {"meta": {"natam_evaluation_status": "ok"}, "two_tier": {"adjudicated": rows}, "risk_scoring": {"tier2_hold": {"count": count}}}
+    assert worker.quality_issues(report)[2] == want
+
+
 def test_quality_issues():
     report = {"meta": {"natam_evaluation_status": "ok"},
               "two_tier": {"adjudicated": [{"adjudication": "unverified"}, {"is_controversy": True}]}}
@@ -353,6 +360,17 @@ def test_run_ok(tmp_path, monkeypatch):
     assert res["quality"] == {"natam_evaluation_status": "ok", "tier2_unverified": 0, "tier2_transient": 0, "tier2_rejected_held": 0,
                                  "tier2_budget_held": 0, "llm_budget_exceeded": [], "llm_result_unknown": []}
     assert res["status_write_errors"] is None                     # 기록 꺼짐
+
+
+@pytest.mark.parametrize("value", [None, "", "aws", "AWS", "on"])
+def test_paid_aws_transcribe_stays_off_whatever_the_deployment_says(tmp_path, monkeypatch, value):
+    """설정이 빠졌거나 틀려도, 엔진이 읽기 전에 워커가 끈다(PM 89차)."""
+    seen = []
+    monkeypatch.setenv("TRANSCRIBE_FALLBACK", value or "")
+    if value is None:
+        monkeypatch.delenv("TRANSCRIBE_FALLBACK")
+    _fake_engine(monkeypatch, lambda out: seen.append(os.environ.get("TRANSCRIBE_FALLBACK")) or _report(out))
+    assert _run(tmp_path, monkeypatch)[1]["status"] == "ok" and seen == ["off"]
 
 
 def test_run_records_status_write_errors(tmp_path, monkeypatch, capsys):
@@ -733,6 +751,36 @@ def test_record_only_gap_keeps_its_marker_when_tier2_is_held(tmp_path, monkeypat
     assert res["error"].startswith("PARTIAL_RECORD_ONLY: ") and "Tier2 판정 보류 1건" in res["error"]
 
 
+@pytest.mark.parametrize("judged,item,want", [
+    (["A01"], {}, "partial"),                          # 장르만 실패, 기본 라벨 검사는 끝남 → 유효(PM 64차)
+    (["A01"], {"level": "SAFE"}, "partial"),
+    ([], {}, "failed"), (None, {}, "failed"),          # 유효 판정 0건 / 칸 없는 엔진은 전과 같음
+    (["C01"], {}, "failed"),                           # 참고 축은 필수 판정이 아니다
+    (["A01"], {"hold_count": 1}, "failed"),            # 보류 = 위험을 찾았을 수 있다
+    (["A01"], {"status": "NOT_CHECKED"}, "failed"),    # 항목 기록과 어긋나면 믿지 않는다
+    ("A01", {}, "failed"), ([["A01"]], {}, "failed"),  # 형식이 다름
+])
+def test_genre_failure_counts_finished_base_checks_as_valid(tmp_path, monkeypatch, judged, item, want):
+    unknown = {"status": "UNCERTAIN", "level": "UNKNOWN", "hold_count": 0}
+    scoring = {"genre_status": {"status": "failed", "reason": "evaluation_failed", "judged_items": judged},
+               "items": {"A01": {**unknown, **item}, "B01": dict(unknown, status="NOT_CHECKED"), "C01": dict(unknown)}}
+    code, res = _held_run(tmp_path, monkeypatch, [PERM], scoring, "partial")
+    assert (code, res["status"]) == (0 if want == "partial" else 1, want)
+    assert "SAFE" not in str(res.get("quality"))
+
+
+@pytest.mark.parametrize("item,want", [
+    ({"judged_level": "SAFE"}, "partial"),                          # 전사 누락으로 최종 등급만 거뒀다 — 들은 말의 판정은 했다(PM 105차 4항)
+    ({}, "failed"), ({"judged_level": "UNKNOWN"}, "failed"),
+    ({"judged_level": "SAFE", "status": "NOT_CHECKED"}, "failed"),
+    ({"judged_level": "SAFE", "status_reason": "copyright_detector"}, "failed"),
+])
+def test_a_safe_withdrawn_for_a_transcript_gap_is_still_a_valid_judgment(tmp_path, monkeypatch, item, want):
+    scoring = {"items": {"A01": {"status": "CHECKED", "level": "UNKNOWN", "hold_count": 0, **item}, "C01": {"status": "CHECKED", "level": "SAFE"}}}
+    code, res = _held_run(tmp_path, monkeypatch, [PERM], scoring, "partial")
+    assert (code, res["status"]) == (0 if want == "partial" else 1, want)
+
+
 def test_budget_hold_with_valid_judgment_is_partial_not_failed_nor_retry(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(HELD, HELD, {"is_controversy": True})))
     code, res = _run(tmp_path, monkeypatch)
@@ -854,6 +902,23 @@ def test_meta_result_unknown_with_transient_gap_is_partial_not_retry(tmp_path, m
     assert (code, res["status"]) == (0, "partial") and "retry_after_sec" not in res
     assert res["error"].startswith("LLM_RESULT_UNKNOWN: ") and "단계 risk" in res["error"] and "SAFE" in res["error"]
     assert res["quality"]["llm_result_unknown"] == ["risk"]
+
+
+@pytest.mark.parametrize("unknown", [None, UNK])
+@pytest.mark.parametrize("level,want", [("DANGER", "partial"), (None, "failed")])
+def test_screen_risk_survives_when_all_speech_judging_failed(tmp_path, monkeypatch, unknown, level, want):   # PM 89차 1절
+    """세 축의 말 판정이 모두 실패해도 화면에서 확정한 등급이 있으면 일부 결과로 올린다. 없으면 전체 실패."""
+    def analyze(out):
+        rep, p = _partial_report(out, bool(unknown), ["A", "B", "C"])
+        rep["meta"]["llm_result_unknown"] = unknown or []
+        lost = {"status": "NOT_CHECKED", "status_reason": "evaluation_failed", "level": None}
+        rep["risk_scoring"] = {"items": {"A01": lost, "B01": lost, "C01": lost,
+                                         "A03": {"status": "UNCERTAIN", "status_reason": "evaluation_failed", "level": level} if level else lost}}
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0 if want == "partial" else 1, want) and "SAFE 로 읽지 말 것" in res["error"]
+    assert "retry_after_sec" not in res and (want == "failed" or res["outputs"]["json"] and res["outputs"]["md"])
 
 
 def test_meta_result_unknown_with_all_required_failed_is_failed(tmp_path, monkeypatch):
@@ -1233,3 +1298,81 @@ def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answe
             return answer
     code, res = _copyright_run(tmp_path, monkeypatch, Old)
     assert (code, res["status"], res["copyright_fail_reason"]) == (0, status, None)   # 까닭을 모르면 추정하지 않는다
+
+
+@pytest.mark.parametrize("timeout, takes", [("1000", True), ("1000", False), ("0", True)])
+def test_engine_gets_the_job_end_time_only_when_it_takes_one(tmp_path, monkeypatch, timeout, takes):   # PM 80차 6절
+    import time
+    _fake_engine(monkeypatch, _report)
+    fake, seen = sys.modules["mvp_ver_1_9_3"], []
+    system, finalize = fake.mvp.CrisisConsultantSystem, fake.finalize_reports
+    if takes:
+        class Timed(system):
+            def __init__(self, report_dir, stop_at=None):
+                super().__init__(report_dir)
+                seen.append(stop_at)
+
+        def timed(report, json_path, copyright_results, include_copyright, report_dir, stop_at=None):
+            seen.append(stop_at)
+            return finalize(report, json_path, copyright_results, include_copyright, report_dir)
+        fake.mvp.CrisisConsultantSystem, fake.finalize_reports = Timed, timed
+    code, _ = _run(tmp_path, monkeypatch, "--timeout-sec", timeout)
+    assert code == 0 and len(seen) == (2 if takes else 0)
+    if takes:
+        assert seen == [None, None] if timeout == "0" else seen[0] == seen[1] and 970 < seen[0] - time.time() <= 1000   # 여유를 빼지 않은 값
+
+
+@pytest.mark.parametrize("when, takes, want", [("pdf", True, "ok"), ("pdf", False, "failed"), ("md", True, "failed")])
+def test_stop_after_json_and_md_keeps_the_result(tmp_path, monkeypatch, when, takes, want):   # PM 81차 6절
+    """JSON·MD 를 다 쓴 뒤의 중지 신호는 PDF 만 버린다. 그 전이거나 알려 주지 않는 엔진이면 전처럼 failed."""
+    import signal
+    _fake_engine(monkeypatch, _report)
+    fake = sys.modules["mvp_ver_1_9_3"]
+
+    def finalize(report, json_path, copyright_results, include_copyright, report_dir, on_saved=None):
+        md = Path(report_dir) / "FINAL.md"
+        md.write_text("# 쓰는 중")
+        if when == "md":
+            signal.raise_signal(signal.SIGTERM)
+        if on_saved:
+            on_saved(str(md))
+        signal.raise_signal(signal.SIGTERM)
+        raise AssertionError("중지 신호 뒤에도 계속 돌았음")
+
+    def old(report, json_path, copyright_results, include_copyright, report_dir):
+        return finalize(report, json_path, copyright_results, include_copyright, report_dir)
+    monkeypatch.setattr(fake, "finalize_reports", finalize if takes else old)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (res["status"], code) == (want, 0 if want == "ok" else 1) and bool(res["outputs"].get("md")) is (want == "ok")
+    assert res["outputs"].get("pdf") is None and res["llm_cost"]["est_usd"] == 0.01
+    if want == "ok":
+        assert res["pdf_ok"] is False and not res.get("error")
+
+
+@pytest.mark.parametrize("env,ok", [
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787"}, True),
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "VISION_API_URL": "http://127.0.0.1:8787/v1/images:annotate"}, True),
+    ({}, False), ({"GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com"}, False),
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "VISION_API_URL": "https://vision.googleapis.com/v1/images:annotate"}, False),
+    ({"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:8787", "GOOGLE_GENAI_USE_VERTEXAI": "True"}, False)])
+def test_managed_run_never_sends_paid_requests_around_the_proxy(tmp_path, monkeypatch, env, ok):   # PM 99차 C16·C41
+    for k in ("GOOGLE_GEMINI_BASE_URL", "VISION_API_URL", "GOOGLE_GENAI_USE_VERTEXAI"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    worker.require_proxy_route(None)                                    # 로컬 실행은 그대로
+    if ok:
+        return worker.require_proxy_route("a")
+    called = []
+    _fake_engine(monkeypatch, lambda out: called.append(1) or _report(out))
+    monkeypatch.setattr(worker, "check_vision_route", lambda engine: None)
+    args = worker.parse_args(["--job-id", "j1", "--input", str(_video(tmp_path)), "--output-dir", str(tmp_path / "out"), "--no-copyright",
+                              "--attempt-id", "00000000-0000-4000-8000-000000000001"])
+    result = worker.run_job(args)
+    assert result["status"] == "failed" and "Proxy" in result["error"] and not called and worker.settle_llm_usd(result) == 0.0
+
+
+def _video(tmp_path):
+    p = tmp_path / "v.mp4"
+    p.write_bytes(b"x")
+    return p

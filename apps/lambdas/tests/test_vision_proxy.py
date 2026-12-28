@@ -4,6 +4,7 @@ import json
 import socket
 import sys
 import threading
+import time
 import types
 import urllib.error
 from pathlib import Path
@@ -156,6 +157,22 @@ def test_signer_passes_vision_two_at_a_time(monkeypatch):
     one(pairs[0][0])
     assert len(codes) == 8 and peak[0] == 0
     [s.close() for p in pairs for s in p]
+
+
+def test_vision_yield_counts_from_arrival_not_from_the_slot(monkeypatch):
+    """엔진은 6건을 함께 보내는데 signer 자리는 2개다. 자리를 기다린 시간을 빼고 재면 뒤의 것은 양보를 두세 번 한다."""
+    slots, seen, start = threading.BoundedSemaphore(2), [], time.monotonic()
+    monkeypatch.setattr(sandbox_signer, "VISION_SLOTS", slots)
+    monkeypatch.setattr(sandbox_signer, "forward", lambda *a, **k: (200, {}, b"{}"))
+    monkeypatch.setattr(sandbox_signer, "LINE", types.SimpleNamespace(my_turn=lambda me: seen.append(me[0]) or True, refused=None, leave=lambda me: None))
+    slots.acquire(), slots.acquire()
+    a, b = socket.socketpair()
+    h = sandbox_signer.Handler.__new__(sandbox_signer.Handler)
+    h.path, h.headers, h.rfile, h.connection, h._reply = "/v1/images:annotate", {"content-length": "2"}, io.BytesIO(b"{}"), a, lambda *_: None
+    h.cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
+    t = threading.Thread(target=h._handle, args=("POST",))
+    t.start(), time.sleep(0.6), slots.release(), t.join(5), a.close(), b.close()
+    assert seen and seen[0] - start < sandbox_signer.VISION_YIELD_SEC + 0.5
 
 
 def test_worker_stops_when_engine_cannot_use_proxy(monkeypatch, tmp_path):

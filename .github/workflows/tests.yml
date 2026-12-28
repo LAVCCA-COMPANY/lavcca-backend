@@ -48,6 +48,11 @@ jobs:
       - name: Install
         run: pip install --require-hashes -r requirements-dev.txt
 
+      # 없으면 실제 영상 파일을 만드는 시험(test_duration_check)이 SKIP 된다. 설치 저장소가 멈춰도 나머지 시험은 돈다(그때는 SKIP 으로 보인다)
+      - name: Install ffmpeg
+        continue-on-error: true
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffmpeg -version | head -1
+
       # pm-gate (required check) policy and fail-closed tests: stdlib only, no network
       - name: pm-gate tests
         run: python -m unittest discover -s .github/pm-gate -p "test_*.py" -v
