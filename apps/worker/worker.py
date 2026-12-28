@@ -533,6 +533,7 @@ def has_valid_judgment(report: dict) -> bool:
     return isinstance(items, dict) and any(
         code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status_reason") != "copyright_detector"
         and (v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
+             or v.get("status") == "CHECKED" and v.get("judged_level") == "SAFE"   # 전사 누락으로 최종 등급만 거뒀다 — 들은 데까지의 판정은 했다(PM 105차 4항)
              or code in done and v.get("status") == "UNCERTAIN" and not v.get("hold_count"))
         for code, v in items.items())
 

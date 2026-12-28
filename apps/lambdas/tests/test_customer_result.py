@@ -2550,3 +2550,78 @@ def test_an_old_result_whose_hit_is_now_held_keeps_the_other_items_next_to_a_ref
         got.append(cr.build(job, rep, jr))
     assert _by(got[0], "A04")["check_status"] == "pending_review" and got[0]["axes"] == got[1]["axes"]
     assert got[0]["axes"]["B"]["level"] == "SAFE" and [i for i in got[0]["items"] if i["axis"] != "C"] == [i for i in got[1]["items"] if i["axis"] != "C"]
+
+
+# ── PM 105차 3항: A·B 항목 하나가 판정 불가여도 Tier2 유실이 나머지 항목의 판정을 거두지 않는다 ─────────────
+def _ab_gap(kind, meta, levels=None, items=("A04",), cov=FULL, marked=False, axes=None, gaps=()):
+    """items 를 kind 만큼 미완료로 만든 결과. meta 가 있으면 Tier2 유실이 겹친다. → (고객 결과, 한도 면제)"""
+    _, job, rep, jr = _half(levels, marked, cov, None, meta, **({"transcript_gaps": list(gaps)} if gaps else {}))
+    sc = rep["risk_scoring"]
+    for c in items:
+        sc["items"][c].update(C_GAP[kind])
+    left = {a: sorted(c for c, v in sc["items"].items() if cr.ITEMS[c][0] == a and v["level"] == "UNKNOWN") for a in "ABC"}
+    sc["axes"] = axes or {a: {"incomplete": bool(x), "incomplete_items": x} for a, x in left.items()}
+    sc["evaluation_status"] = "partial"
+    job.update(error="LLM_RESULT_UNKNOWN: x" if meta else "NATAM 일부 미검사: 판정 불가 항목 있음", status="partial")
+    before = json.dumps(rep, sort_keys=True)
+    out = cr.build(job, rep, jr)
+    assert json.dumps(rep, sort_keys=True) == before
+    return out, cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+
+
+@pytest.mark.parametrize("kind", C_GAP)
+@pytest.mark.parametrize("items", [("A04",), ("B02",), ("A04", "B02"), ("A04", "C01")], ids="·".join)
+@pytest.mark.parametrize("levels", [{}, {"A05": "ALERT"}, {"B01": "CARE"}])
+@pytest.mark.parametrize("cov,marked", [(FULL, False), (PART, False), (PART, True)], ids=["화면 전부", "화면 일부(옛 결과)", "화면 일부"])
+def test_a_tier2_loss_keeps_the_finished_items_next_to_an_undecided_one(kind, items, levels, cov, marked):
+    (alone, _), (out, exempt) = (_ab_gap(kind, m, levels, items, cov, marked) for m in ({}, LOST))
+    assert out["items"] == alone["items"] and out["axes"] == alone["axes"]
+    assert all(_by(out, c)["level"] is None for c in items) and any(i["level"] == "SAFE" for i in out["items"])
+    assert out["status"] == "partial" and out["check_summary"]["all_checked"] is False
+    assert exempt is True   # 고치기 전과 같다
+
+
+@pytest.mark.parametrize("axes", [
+    {"A": {"incomplete": True}, "B": {"incomplete": False}},                                          # 어느 항목인지 적지 않음
+    {"A": {"incomplete": True, "incomplete_items": []}, "B": {"incomplete": False}},
+    {"A": {"incomplete": True, "incomplete_items": ["A04", "A05"]}, "B": {"incomplete": False}},      # 고객 결과가 판정 불가로 두지 않은 항목을 가리킴
+    {"A": {"incomplete": True, "incomplete_items": ["A04"]}, "B": {"incomplete": True, "incomplete_items": []}},
+    {"A": {"incomplete": True, "incomplete_items": ["A04"]}},
+])
+def test_an_unexplained_gap_next_to_a_tier2_loss_still_withdraws_every_safe(axes):
+    out, _ = _ab_gap("판정 불가", LOST, axes=axes)
+    assert not any(i["level"] == "SAFE" for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"])
+
+
+@pytest.mark.parametrize("levels,want", [({}, True), ({"A05": "ALERT"}, True)])
+def test_a_partly_seen_screen_next_to_a_tier2_loss_keeps_the_old_quota_answer(levels, want):
+    """엔진이 화면 일부 미검사로 partial 이라 적은 결과 + Tier2 유실 + 위험: 등급은 되살아나도 면제는 그대로."""
+    assert _ab_gap("보류", LOST, levels, items=(), cov=PART, marked=True)[1] is want
+
+
+# ── PM 105차 4항: 전사 누락으로 엔진이 SAFE 를 거둔 항목(level UNKNOWN + judged_level SAFE) ───────────────
+@pytest.mark.parametrize("hold", [0, 1])
+@pytest.mark.parametrize("reason", ["transcript_truncated", "transcript_skipped", "audio_unreadable"])
+@pytest.mark.parametrize("meta", [{}, LOST])
+@pytest.mark.parametrize("levels", [{}, {"A05": "ALERT"}])
+def test_the_withdrawn_safe_of_a_transcript_gap_reads_like_the_old_form(hold, reason, meta, levels):
+    got = []
+    for new in (False, True):
+        _, job, rep, jr = _half(levels, False, FULL, "LLM_RESULT_UNKNOWN: x" if meta else "NATAM 일부 미검사: x", meta,
+                                transcript_gaps=[{"start": 1, "end": 60, "reason": reason}])
+        sc = rep["risk_scoring"]
+        sc["items"]["A04"]["hold_count"] = hold
+        for c, v in sc["items"].items():
+            if new and c != "B03" and v["status"] == "CHECKED" and v["level"] == "SAFE":
+                v.update(level="UNKNOWN", judged_level="SAFE")
+        out = cr.build(job, rep, jr)
+        got.append((out, cr.system_partial(job, out, jr, rep), cr.no_valid_judgment(job, out, rep)))
+    assert got[0] == got[1]
+    assert _by(got[1][0], "A04")["check_reason"] == "transcript_incomplete" and _by(got[1][0], "A04")["level"] is None
+
+
+def test_a_withdrawn_safe_without_a_transcript_gap_is_refused():
+    _, job, rep, jr = _half(marked=False, cov=FULL)
+    rep["risk_scoring"]["items"]["A04"].update(level="UNKNOWN", judged_level="SAFE")
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)

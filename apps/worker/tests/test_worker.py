@@ -769,6 +769,18 @@ def test_genre_failure_counts_finished_base_checks_as_valid(tmp_path, monkeypatc
     assert "SAFE" not in str(res.get("quality"))
 
 
+@pytest.mark.parametrize("item,want", [
+    ({"judged_level": "SAFE"}, "partial"),                          # 전사 누락으로 최종 등급만 거뒀다 — 들은 말의 판정은 했다(PM 105차 4항)
+    ({}, "failed"), ({"judged_level": "UNKNOWN"}, "failed"),
+    ({"judged_level": "SAFE", "status": "NOT_CHECKED"}, "failed"),
+    ({"judged_level": "SAFE", "status_reason": "copyright_detector"}, "failed"),
+])
+def test_a_safe_withdrawn_for_a_transcript_gap_is_still_a_valid_judgment(tmp_path, monkeypatch, item, want):
+    scoring = {"items": {"A01": {"status": "CHECKED", "level": "UNKNOWN", "hold_count": 0, **item}, "C01": {"status": "CHECKED", "level": "SAFE"}}}
+    code, res = _held_run(tmp_path, monkeypatch, [PERM], scoring, "partial")
+    assert (code, res["status"]) == (0 if want == "partial" else 1, want)
+
+
 def test_budget_hold_with_valid_judgment_is_partial_not_failed_nor_retry(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _budget_report(out, adjudicated=(HELD, HELD, {"is_controversy": True})))
     code, res = _run(tmp_path, monkeypatch)

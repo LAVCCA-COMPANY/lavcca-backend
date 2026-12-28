@@ -449,9 +449,10 @@ def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
     hold = v.get("hold_count") or 0
     if not isinstance(hold, int) or isinstance(hold, bool):
         raise ConversionError(f"{code}: hold_count 형식")
-    if v.get("level") == "UNKNOWN" and hold > 0:
+    cut = gaps and v.get("level") == "UNKNOWN" and v.get("judged_level") == "SAFE"   # 전사 누락 때문에 엔진이 SAFE 를 거둔 항목(PM 105차 4항). 옛 엔진은 level 을 SAFE 로 둔다
+    if v.get("level") == "UNKNOWN" and hold > 0 and not cut:
         return "pending_review", "pending_review"
-    if v.get("level") not in LEVELS and not (visual and v.get("level") == "UNKNOWN"):   # 화면을 못 봐 엔진이 SAFE 를 거둔 항목(PM 103차)은 아래에서 미완료로 낸다. 검사했다면서 등급이 없음 — SAFE·완전 분석으로 추정하지 않는다
+    if v.get("level") not in LEVELS and not cut and not (visual and v.get("level") == "UNKNOWN"):   # 화면을 못 봐 엔진이 SAFE 를 거둔 항목(PM 103차)은 아래에서 미완료로 낸다. 검사했다면서 등급이 없음 — SAFE·완전 분석으로 추정하지 않는다
         raise ConversionError(f"{code}: CHECKED 인데 등급 {v.get('level')!r}")
     if code == "B03" and why == "copyright_detector":
         if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
@@ -777,7 +778,7 @@ def _for_quota(out: dict, report: dict) -> dict:
 
     def was(c):
         lv = scoring["items"][c].get("level")
-        return lv if lv in LEVELS else "SAFE" if c in half else None
+        return lv if lv in LEVELS else "SAFE" if c in half or scoring["items"][c].get("judged_level") == "SAFE" else None
     return {**out, "coverage": cov, "items": [
         {**i, "check_status": "checked", "level": was(code[i["item_id"]])} if i["item_id"] in back else i for i in out["items"]]}
 
@@ -802,10 +803,10 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
         return False
     # PM 71차 3절: 필수 호출의 응답 유실은 워커 문구에 늘 남지는 않는다("NATAM 일부 미검사"로 끝나기도 한다) → 엔진의 단계 기록도 본다
     # PM 96차 6절: Tier2 응답만 잃었고, 필수 A·B 판정을 마쳐 확인한 위험을 준 결과는 차감한다. SAFE 만 있으면 면제 그대로.
-    # C 항목의 판정 불가가 겹치면 전처럼 면제한다(PM 104차: 등급 표시를 고쳐도 한도 판단은 바꾸지 않는다)
+    # 엔진이 다른 까닭(C 판정 불가, 화면 일부 미검사, 저작권 실패)으로도 partial 이라 적은 결과는 전처럼 면제한다(PM 104·105차: 등급 표시를 고쳐도 한도 판단은 바꾸지 않는다)
     scoring = report.get("risk_scoring") or {}
-    c_only = cov["reference_incomplete_items"] and scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps")
-    if not c_only and not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
+    more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps")
+    if not more and not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
             and any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"]):
         return False
     if err.startswith("LLM_RESULT_UNKNOWN") or meta.get("llm_result_unknown"):
@@ -906,7 +907,7 @@ def _hold_unverified(report: dict) -> dict:
         n = sum(1 for h, was in zip(hits, scoring["hits"]) if h is not was and h.get("item") == code)
         left = any(isinstance(h, dict) and h.get("item") == code and h.get("status") == "hit" and h.get("counted") is True
                    and h.get("level") in RISKY for h in hits)
-        items[code] = dict(v, hold_count=(v.get("hold_count") or 0) + n, **({} if left else {"level": "UNKNOWN"}))
+        items[code] = dict(v, hold_count=(v.get("hold_count") or 0) + n, **({} if left else {"level": "UNKNOWN", "judged_level": None}))
     return {**report, "risk_scoring": {**scoring, "hits": hits, "items": items}}
 
 
@@ -1020,10 +1021,15 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
                 side_call = True
                 continue
             checks[kind] = (st is not None and ("risk" in st) == marked, marked or "visual" in (st or ()))
-    # 엔진이 partial 이라 해도 C 항목이 미완료고 A·B 축은 마쳤다고 적었으면 A·B 판정은 끝난 것이다(PM 104차 1항)
-    axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
-    ab_done = scoring["evaluation_status"] == "ok" or bool(known_c) and all(
-        isinstance(axes.get(a), dict) and axes[a].get("incomplete") is False for a in AXIS_NAME)
+    # 엔진이 partial 이라 해도 A·B 축을 마쳤거나(PM 104차 1항), 못 마친 까닭이 이미 판정 불가로 둔 항목뿐이면(PM 105차 3항) 나머지 판정은 끝난 것이다.
+    # 엔진의 축 기록으로만 정한다 — 기록이 없거나 다른 항목을 가리키면 까닭 모르는 미완료(hidden) 그대로
+    axes, settled = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}, {i["code"] for i in known}
+
+    def explained(x):
+        rows = x.get("incomplete_items") if isinstance(x, dict) else None
+        return isinstance(x, dict) and (x.get("incomplete") is False or x.get("incomplete") is True and isinstance(rows, list)
+                                        and bool(rows or gaps) and settled.issuperset(c for c in rows if isinstance(c, str)))
+    ab_done = scoring["evaluation_status"] == "ok" or bool(known or known_c) and all(explained(axes.get(a)) for a in AXIS_NAME)
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
     side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and ab_done
     # G-05(PM 58차): Tier2 보류도 예산 소진과 같이 위험 항목 판정에 영향이 없다 → 등급 보존. 워커 기록과 리포트의 보류 기록이 둘 다 있을 때만
