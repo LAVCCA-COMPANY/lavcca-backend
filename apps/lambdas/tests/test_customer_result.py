@@ -2344,16 +2344,16 @@ def _merged_hit(level="DANGER", review=True, **extra):
 def test_original_judgments_kept_by_the_engine_never_reach_the_customer():
     one = {"segment_idx": 3, "segment_end_idx": 3, "start_sec": 1.0, "end_sec": 4.0, "evidence": "비밀-근거", "reason": "비밀-이유", "reason_internal": "비밀-내부", "score_note": "비밀-메모", "hit_grade": "indirect",
            "support_signal": "비밀-V07", "cm_llm": "CM5", "cm_evidence": "비밀-맥락", "cm_source": "llm", "m_factors": {"비밀-요건": True}, "quoted_speaker": "비밀-사람", "s": 0.8, "p": 0.6, "count": 7, "flags": ["비밀-표식"], "manual_review": True}
-    plain, kept = (_summary(items={"A05": _item(level="DANGER")}, hits=[_merged_hit(**x)]) for x in ({}, {"merged": 2, "merged_from": [one, dict(one, count=1)], "reason_internal": "비밀-내부"}))
-    assert {**kept, "generated_at": 0} == {**plain, "generated_at": 0} and "비밀-" not in json.dumps(kept, ensure_ascii=False)
+    plain, kept = (_summary(items={"A05": _item(level="DANGER")}, hits=[_merged_hit(**x)]) for x in ({}, {"merged": 2, "merged_from": [one, dict(one, count=1)], "reason_internal": "비밀-내부", "apart_count": 987654}))
+    assert {**kept, "generated_at": 0} == {**plain, "generated_at": 0} and not any(x in json.dumps(kept, ensure_ascii=False) for x in ("비밀-", "987654", "apart_count"))
 
 
 @pytest.mark.parametrize("level", ["ALERT", "DANGER"])
 @pytest.mark.parametrize("review", [True, False])
 def test_an_event_that_may_be_a_repeat_keeps_its_grade_and_asks_for_a_person(level, review):
-    out = _summary(items={"A05": _item(level=level)}, hits=[_merged_hit(level, review, flags=["same_event_unclear"])])
+    out = _summary(items={"A05": _item(level=level)}, hits=[_merged_hit(level, review, flags=["same_screen_merged", "danger_if_apart"])])
     assert (_item_of(out, "A05")["level"], out["axes"]["A"]["level"], out["hits"][0]["hit_level"]) == (level,) * 3
-    assert out["hits"][0]["needs_review"] is _item_of(out, "A05")["needs_review"] is review and "same_event_unclear" not in json.dumps(out)
+    assert out["hits"][0]["needs_review"] is _item_of(out, "A05")["needs_review"] is review and not any(x in json.dumps(out) for x in ("same_screen_merged", "danger_if_apart"))
 
 
 # ── PM 102차 7절 C19·C20: 확정 전의 B06~B13 결과를 조용히 흘리지 않는다 ─────────────────
