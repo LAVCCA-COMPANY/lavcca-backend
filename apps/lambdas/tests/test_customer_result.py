@@ -2536,3 +2536,17 @@ def test_without_the_engine_saying_the_final_axes_are_done_nothing_is_restored(a
     rep["risk_scoring"]["items"]["C01"].update(C_GAP["판정 불가"])
     out = cr.build(job, rep, jr)
     assert not any(i["level"] == "SAFE" for i in out["items"]) and out["axes"]["A"]["level"] is None
+
+
+def test_an_old_result_whose_hit_is_now_held_keeps_the_other_items_next_to_a_reference_gap():
+    """옛 엔진이 확정으로 낸 근거 없는 히트(여기서 보류로 읽음) + Tier2 유실: C01 의 판정 불가가 겹쳐도 A·B 는 같다."""
+    got = []
+    for gap in ({}, C_GAP["판정 불가"]):
+        _, job, rep, jr = _half({"A04": "ALERT"}, False, FULL, "LLM_RESULT_UNKNOWN: x", LOST)
+        sc = rep["risk_scoring"]
+        sc["hits"][0].update(status="hit", score_note="", evidence="자막에 없는 말", flags=["evidence_not_in_transcript"])
+        sc["items"]["C01"].update(gap)
+        sc.update(evaluation_status="partial" if gap else "ok", axes={a: {"incomplete": a == "C" and bool(gap)} for a in "ABC"})
+        got.append(cr.build(job, rep, jr))
+    assert _by(got[0], "A04")["check_status"] == "pending_review" and got[0]["axes"] == got[1]["axes"]
+    assert got[0]["axes"]["B"]["level"] == "SAFE" and [i for i in got[0]["items"] if i["axis"] != "C"] == [i for i in got[1]["items"] if i["axis"] != "C"]

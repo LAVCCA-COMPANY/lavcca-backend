@@ -1020,9 +1020,9 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
                 side_call = True
                 continue
             checks[kind] = (st is not None and ("risk" in st) == marked, marked or "visual" in (st or ()))
-    # 엔진이 partial 이라 해도 까닭이 C 항목뿐이고 A·B 축을 마쳤다고 적었으면 A·B 판정은 끝난 것이다(PM 104차 1항)
+    # 엔진이 partial 이라 해도 C 항목이 미완료고 A·B 축은 마쳤다고 적었으면 A·B 판정은 끝난 것이다(PM 104차 1항)
     axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
-    ab_done = scoring["evaluation_status"] == "ok" or bool(known_c) and not known and not gaps and all(
+    ab_done = scoring["evaluation_status"] == "ok" or bool(known_c) and all(
         isinstance(axes.get(a), dict) and axes[a].get("incomplete") is False for a in AXIS_NAME)
     # 교정·Tier2 단계에서만 멈춘 것이 기록으로 확인됨(예산 소진 또는 응답 불명확)
     side_only = (bool(checks) or side_call) and all(c == (True, False) for c in checks.values()) and ab_done
