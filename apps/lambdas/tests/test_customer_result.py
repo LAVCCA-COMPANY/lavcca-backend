@@ -57,6 +57,10 @@ def _job(jid, status="ok", requested=True, name="a.mp4", finished="2026-12-09T10
             "error": "RuntimeError: secret detail", "report_prefix": "s3://lake/ai-output/x/"}
 
 
+def _by(out, code):
+    return next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID[code])
+
+
 def _pick(out, codes):
     return [i for i in out["items"] if i["code"] in codes]
 
@@ -1106,6 +1110,50 @@ def test_tier2_hold_keeps_grades_and_is_partial():
     assert "Tier2" not in json.dumps(out, ensure_ascii=False) and "unverified" not in json.dumps(out)
 
 
+SPEECH_NOTE = [{"kind": "speech", "message": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다."}]
+
+
+@pytest.mark.parametrize("record,adjudicated,want", [
+    (None, UNVERIFIED, None),                                                            # 옛 엔진: 어느 항목인지 모른다
+    ({"count": 1, "items": None, "segments": [3]}, UNVERIFIED, None),
+    ({"count": 1, "items": ["A05"], "segments": [3]}, UNVERIFIED, {"A05"}),
+    ({"count": 1, "items": ["A05", "없는 항목"], "segments": [3]}, UNVERIFIED, None),        # 믿을 수 없는 목록
+    ({"count": 1, "items": [], "segments": []}, UNVERIFIED, None), ("깨짐", UNVERIFIED, None),
+    ({"count": 2, "items": None, "segments": [301, 302], "ranges": [{"start": 900.0, "end": 904.0}]}, [], None)])   # 한도를 넘어 묻지 못한 문장
+def test_tier2_hold_tells_the_customer_and_drops_the_all_checked_sentence(record, adjudicated, want):   # PM 95차 C45
+    kw = dict(version="risk-labels/v2.4.2", items={c: {**_item(), "checked_labels": [c + "L09"]} for c in cr.ITEMS if c != "B03"})
+    def go(held):
+        rep, jr = _engine(**kw)
+        rep["risk_scoring"]["scan_scope"] = {"speech": {"status": "checked"}, "frames": {"status": "checked"}}
+        rep["meta"]["screen_coverage"] = {"scope": "full", "max_gap_sec": 2.0}
+        rep["risk_scoring"]["visual"] = {"status": "ok"}
+        if held:
+            rep["two_tier"] = {"adjudicated": adjudicated}
+            if record is not None:
+                rep["risk_scoring"]["tier2_hold"] = record
+        return cr.build(dict(_job("e" * 32, status="partial" if held else "ok"), error=TIER2_ERR if held else None), rep, dict(jr, status="partial" if held else "ok"))
+    base, out = go(False), go(True)
+    assert (out["axes"], out["items"], out["hits"]) == (base["axes"], base["items"], base["hits"])      # 등급과 축은 그대로
+    assert "undecided_notes" not in base and out["undecided_notes"] == SPEECH_NOTE
+    before, after = ({s["item_id"]: s["scope"] for s in o["check_summary"]["item_scopes"]} for o in (base, out))
+    full = {i for i, s in before.items() if s == "full" and i != cr.ITEM_ID["B03"]}
+    touched = full if want is None else {cr.ITEM_ID[c] for c in want}
+    assert touched and touched <= full
+    assert {i for i in after if after[i] != before[i]} == touched and {after[i] for i in touched} == {"unknown" if want is None else "partial"}
+    assert out["check_summary"]["scope"] == "partial" and not out["check_summary"]["all_checked"]
+
+
+@pytest.mark.parametrize("cause", ["cut", "damaged", "failed", "not_sent", None])
+def test_every_kind_of_transcript_gap_keeps_the_risk_and_never_reads_safe(cause):   # PM 95차 C46
+    rep, jr = _engine(items={"A05": _item(level="CARE")}, hits=[_hit("A05L01", "A05", 50.0, "ALERT", 1.0, 2.0)])
+    rep["risk_scoring"]["transcript_gaps"] = [{"start": 5.0, "end": 9.0, "reason": "transcript_truncated", **({"cause": cause} if cause else {})}]
+    rep["risk_scoring"]["axes"] = {a: {"transcript_gaps": True} for a in "ABC"}
+    out = cr.build(dict(_job("e" * 32, status="partial"), error="NATAM 일부 미검사: 전사 못 한 구간"), rep, dict(jr, status="partial"))
+    assert out["status"] == "partial" and next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A05"])["level"] == "CARE" and len(out["hits"]) == 1
+    assert "SAFE" not in {i["level"] for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"]} and out["undecided_notes"] == SPEECH_NOTE
+    assert "full" not in {s["scope"] for s in out["check_summary"]["item_scopes"] if s["item_id"] != cr.ITEM_ID["B03"]}
+
+
 UNKNOWN_ERR = "LLM_RESULT_UNKNOWN: LLM 결과 불명확으로 일부 미판정(단계 tier2) — 자동 재실행 안 함, SAFE 로 읽지 말 것. Tier2 판정 보류 1건"
 
 
@@ -1235,6 +1283,7 @@ def test_music_checked_is_absent_without_a_copyright_result(requested):
 # ── PM 70차 6절: 새 엔진의 음악 검사 상태 ─────────────────────────────
 @pytest.mark.parametrize("check,told", [
     ({"status": "not_found", "incomplete": False}, True), ({"status": "found", "incomplete": False}, True),
+    ({"status": "not_applicable", "incomplete": False}, True), ({"status": "not_applicable", "incomplete": True}, False),   # 소리 없는 영상
     ({"status": "found", "incomplete": True}, False), ({"status": "found"}, False), ({"status": "provider_error", "incomplete": True}, False),
     ({"status": "response_error", "incomplete": True}, False), ({"status": "incomplete", "incomplete": True}, False),
     ({"status": "disabled", "incomplete": False}, False), ({}, False), (None, False), ("found", False)])
@@ -1319,6 +1368,21 @@ def test_partial_result_from_a_lost_provider_answer_can_skip_the_daily_limit(err
         assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is want
 
 
+@pytest.mark.parametrize("stages,change,want", [
+    (["tier2"], {"A05": _item(level="ALERT")}, False),                                                    # 필수 판정을 마쳤고 확인한 위험을 줬다 → 차감
+    (["tier2"], {}, True),                                                                                # SAFE 뿐이면 면제 그대로
+    (["tier2"], {"B03": _item(level="DANGER")}, True),                                                    # 저작권 위험은 A·B 판정이 아니다
+    (["tier2"], {"A05": _item(level="ALERT"), "A01": _item("NOT_CHECKED", "evaluation_failed", None)}, True),   # 필수 판정이 빠졌다
+    (["tier2", "risk"], {"A05": _item(level="ALERT")}, True), (["transcribe"], {"A05": _item(level="ALERT")}, True)])
+def test_only_a_tier2_loss_with_a_delivered_risk_counts_toward_the_daily_limit(stages, change, want):   # PM 96차 6절
+    rep, jr = _engine(items={c: v for c, v in change.items() if c != "B03"}, cr_level="HIGH" if "B03" in change else "SAFE")
+    rep["meta"] = {**(rep.get("meta") or {}), "llm_result_unknown": [{"stage": s, "reason": "UPSTREAM_ERROR"} for s in stages]}
+    rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified"}]}
+    job = dict(_job("j1", status="partial"), error=UNKNOWN_ERR)
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and cr.system_partial(job, out, jr, rep) is want
+
+
 def test_complete_result_never_skips_the_daily_limit():
     rep, jr = _engine()
     job = dict(_job("j1"), error=None)
@@ -1356,8 +1420,8 @@ def test_only_a_partial_without_any_valid_judgment_can_skip_the_daily_limit(chan
     assert _exempt({**dict.fromkeys(RISK_ITEMS, FAILED_ITEM), **change}, copyright_, **({"scan_scope": scan} if scan else {})) is want
 
 
-def _gaps(*reasons):
-    return {"transcript_gaps": [{"start": 0, "end": 9, "reason": r} for r in reasons], "axes": {"A": {"transcript_gaps": True}}}
+def _gaps(*reasons):   # "이유/cause" 도 받는다
+    return {"transcript_gaps": [{"start": 0, "end": 9, **dict(zip(("reason", "cause"), (r or "").split("/")))} if r else {"start": 0, "end": 9, "reason": r} for r in reasons], "axes": {"A": {"transcript_gaps": True}}}
 
 
 GENRE_DOWN = {"status": "failed", "reason": "evaluation_failed", "unchecked_labels": {c: ["G01L01"] for c in RISK_ITEMS}, "judged_items": RISK_ITEMS}
@@ -1532,6 +1596,8 @@ MUSIC = {"music_enabled": True, "music_check": {"status": "not_found", "incomple
 
 def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unasked=(), **engine):
     rep, jr = _engine(version="risk-labels/v2.4.2", **engine)
+    if isinstance(cov, dict) and cov["scope"] == "no_screen":   # 화면이 없는 파일을 엔진은 no_frames 로 적는다
+        status = "no_frames"
     rep["meta"].update({"screen_coverage": cov} if cov is not None else {})
     rep["risk_scoring"].update({"visual": {"status": status, **(change or {})}, **(scoring or {})})
     for c, v in rep["risk_scoring"]["items"].items():   # 필수 라벨을 다 물은 기록. unasked = 묻지 않은 것
@@ -1541,7 +1607,7 @@ def _summary(cov=FULL, status="ok", change=None, music=MUSIC, scoring=None, unas
     rep["risk_scoring"].setdefault("scan_scope", {"speech": {"status": "checked", "reason": None}, "frames": {"status": "checked" if status == "ok" else "failed", "reason": None}})
     rep.setdefault("rule_scan", {"hit": False, "unchecked": []})   # 키워드를 다 본 기록이 기본
     if status != "ok":
-        rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "evaluation_failed", "labels": ["A07L01"]}
+        rep["risk_scoring"]["items"]["A07"]["visual_unchecked"] = {"reason": "no_frames" if status == "no_frames" else "evaluation_failed", "labels": ["A07L01"]}
     if rep.get("copyright"):
         rep["copyright"].update(music or {})
     if engine.get("cr_level") == "HIGH":
@@ -1559,7 +1625,9 @@ BROKEN = {"music_enabled": True, "music_check": {"status": "provider_error", "in
     ({"change": UNSURE}, "undecided", []), ({"cov": PART, "change": UNSURE}, "partial", []), ({"cov": None, "change": UNSURE}, "undecided", []),
     ({"cov": None}, "unknown", []), ({"cov": "깨짐"}, "unknown", []), ({"music": None}, "unknown", []),    # 기록이 없던 옛 결과
     ({"music": {"music_enabled": True}}, "unknown", []),                                                 # 설정값만으로는 검사했다고 하지 않는다
-    ({"music": OFF}, "partial", [("music", "not_provided")]), ({"music": BROKEN}, "partial", []),        # 꺼 둔 것도 못 본 것이다(PM 110차 U-1c)
+    ({"music": OFF}, "partial", [("music", "not_provided")]), ({"music": BROKEN}, "partial", []),        # 꺼 둔 음악 검사도 완료가 아니다(PM 96차 3절)
+    ({"music": {"music_enabled": True, "music_check": {"status": "not_configured", "incomplete": True}}}, "partial", [("music", "not_provided")]),
+    ({"music": {"music_enabled": True, "music_check": {"status": "not_applicable", "incomplete": False}}}, "complete", []),   # 검사할 소리가 없다
     ({"music": OFF, "cov": None}, "partial", [("music", "not_provided")]),
     ({**NO_CR}, "complete", [("copyright", "not_requested")]),
     ({"cr_ok": False}, "partial", []), ({"cr_level": "HIGH"}, "partial", []),                            # 저작권 실패, 이미지 검색 미완료(≠ 판정 불가)
@@ -1611,6 +1679,55 @@ def test_check_notes_say_count_or_time_is_unknown_and_change_nothing_else():   #
     assert "check_notes" not in made(start=None, loc="title")   # 제목·설명에는 원래 시각이 없다
 
 
+def _item_of(out, code):
+    return next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID[code])
+
+
+@pytest.mark.parametrize("flag", ["evidence_missing", "reason_missing", "score_note_missing"])
+def test_a_confirmed_risk_with_a_missing_ground_keeps_its_grade_and_says_so(flag):   # PM 89차 1·2절
+    def made(level="DANGER", counted=True, flags=(flag,)):
+        h = dict(_hit("A03L07", "A03", 80.0 if level != "SAFE" else 5.0, level, 3.0, 4.0, "frame"), counted=counted, flags=list(flags), manual_review=True)
+        return _summary(items={"A03": _item(level=level)}, hits=[h])
+    got = made()
+    assert [(n["kind"], n["message"]) for n in got["check_notes"]] == [("evidence_missing", cr.CHECK_NOTE_MSG["evidence_missing"])]
+    assert _item_of(got, "A03")["level"] == "DANGER" and got["hits"][0]["needs_review"] is True
+    assert "check_notes" not in made(level="SAFE") and "check_notes" not in made(counted=False) and "check_notes" not in made(flags=())
+
+
+def _speech_lost(hits, items):
+    rep, jr = _engine(requested=False, version="risk-labels/v2.4.2", hits=hits,
+                      items={**{c: _item("NOT_CHECKED", "evaluation_failed", None, unchecked=()) for c in cr.ITEMS if c != "B03"}, **items})
+    rep["risk_scoring"].update(evaluation_status="partial", failed_axes=["A", "B", "C"], visual={"status": "ok", "uncertain": []},
+                               scan_scope={"speech": {"status": "failed", "reason": "evaluation_failed"}, "frames": {"status": "checked"}})
+    return rep, jr
+
+
+@pytest.mark.parametrize("error,meta", [("NATAM 일부 미검사: A·B·C축 판정 실패", {}), ("LLM_RESULT_UNKNOWN: LLM 결과 불명확", {"llm_result_unknown": [{"stage": "risk"}]})])
+def test_all_speech_lost_with_a_screen_risk_is_a_partial_result_and_is_charged(error, meta):   # PM 89차 1·2절
+    risk = _hit("A03L07", "A03", 80.0, "DANGER", 3.0, 4.0, "frame")
+    rep, jr = _speech_lost([risk], {"A03": _item("UNCERTAIN", "evaluation_failed", "DANGER")})
+    rep["meta"].update(meta)
+    job = dict(_job("j1", "partial", requested=False), error=error)
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and _item_of(out, "A03")["level"] == out["axes"]["A"]["level"] == "DANGER" and len(out["hits"]) == 1
+    assert "SAFE" not in {i["level"] for i in out["items"]} and out["axes"]["B"]["level"] is None and out["check_summary"]["scope"] == "partial"
+    assert out["undecided_notes"] == [{"kind": "speech_failed", "message": cr.UNDECIDED_MSG["speech_failed"]}]   # '일부 발화' 문장과 겹치지 않는다
+    assert not cr.system_partial(job, out, jr, rep) and not cr.no_valid_judgment(job, out, rep)
+    # 화면이 아닌 곳(제목)의 위험만 있거나 말을 일부라도 판정했으면 이 규칙이 아니라 응답 유실 예외(PM 87·92차)
+    for h in rep["risk_scoring"]["hits"]:
+        h.update(location="title", start_sec=None, end_sec=None)
+    title = cr.build(job, rep, jr)
+    assert _item_of(title, "A03")["level"] == "DANGER" and cr.system_partial(job, title, jr, rep) is bool(meta)
+    rep["risk_scoring"].update(failed_axes=["B"], scan_scope={"speech": {"status": "partial", "failed_axes": ["B"]}, "frames": {"status": "checked"}})
+    some = cr.build(job, rep, jr)
+    assert [n["kind"] for n in some["undecided_notes"]] == ["speech"] and cr.system_partial(job, some, jr, rep) is bool(meta)
+
+
+@pytest.mark.parametrize("scan", [None, "깨짐", {"speech": None}, {"speech": "failed"}, {"speech": {"status": "checked"}}])
+def test_all_speech_lost_needs_the_engine_record(scan):
+    assert cr._speech_failed({"scan_scope": scan}) is False and cr._speech_failed({}) is False
+
+
 @pytest.mark.parametrize("given,mark,scope", [
     ({}, True, "complete"), ({**NO_CR}, True, "complete"), ({"cov": PART}, False, "partial"), ({"music": BROKEN}, True, "partial"),   # 다른 빈 곳은 그대로 알린다
     ({"dropped": None}, None, "complete"), ({"dropped": []}, None, "complete"), ({"dropped": "A05L01"}, None, "complete"),             # 기록이 없거나 깨지면 제외라고 하지 않는다
@@ -1636,7 +1753,9 @@ def test_checks_left_out_by_genre_are_told_apart_from_missed_ones(given, mark, s
 
 def test_fixed_sentences_of_pm_80():
     assert cr.CHECK_NOTE_MSG == {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
-                                 "time_unknown": "정확한 발생 시각을 확인하지 못했습니다."}
+                                 "time_unknown": "정확한 발생 시각을 확인하지 못했습니다.",
+                                 "evidence_missing": "확인된 위험이 있으나 일부 판정 근거를 확인하지 못했습니다. 추가 검토가 필요합니다."}   # PM 89차 2절
+    assert cr.UNDECIDED_MSG["speech_failed"] == "영상 속 말을 판정하지 못했습니다. 확인하지 못한 말이 안전하다는 뜻은 아닙니다."
     assert cr.MUSIC_OFF_MSG == "음악 저작권 검사는 현재 제공되지 않습니다. 배경음악·삽입곡의 저작권 위험은 이 결과에 포함되지 않습니다."
     assert cr.REQUESTED_DONE_MSG == "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
 
@@ -1675,6 +1794,7 @@ def test_item_scopes_tell_safe_from_not_checked_and_changes_nothing_else(monkeyp
     assert (a03["level"], a03["check_status"]) == ("SAFE", "checked")   # 원본 등급은 그대로, 뜻은 item_scopes 가 가른다
     assert scope(_summary(items={"A03": dict(_item(), checked_labels=None)}), "A03") == "unknown"
     assert scope(_summary(**NO_CR), "B03") == "none"
+    assert scope(_summary(cr_level="HIGH"), "B03") == "partial"   # 검색을 다 못 했고 찾은 위험은 있다: 판정 불가가 아니라 일부 검사
     monkeypatch.setattr(cr, "_item_scope", lambda *a: "full")
     strip = lambda o: {k: v for k, v in o.items() if k != "generated_at"} | {"check_summary": {k: v for k, v in o["check_summary"].items() if k != "item_scopes"}}
     assert strip(got) == strip(_summary(**given))
@@ -1705,14 +1825,16 @@ def _left(scan=OFFERED, code="A05", labels=("A05L07",), checked=("A05L01",), **g
     ({"scan": {**OFFERED, "speech": {"status": "partial", "reason": "transcript_gaps"}}}, "partial"),
     ({"scan": {"speech": "깨짐"}}, "partial"), ({"checked": ()}, "unknown"),                  # 기록이 없거나 깨짐, 본 라벨이 없음
     ({"code": "A03", "labels": ("A03L07",), "checked": ("A03L01", "A03L06", "A03L08")}, "partial"),   # 필수 라벨이 남았다
-    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
-    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
+    ({"code": "A03", "labels": ("A03L07", "A03L08"), "checked": ("A03L01", "A03L06"), "cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "full"),   # 화면이 없으면 적용되지 않는 라벨
+    ({"code": "A03", "labels": ("A03L06", "A03L07", "A03L08"), "checked": ("A03L01",), "cov": {"scope": "no_screen"}, "scan": {"speech": SEEN}}, "partial"),   # 적용되는 필수 라벨이 남았다(PM 84차)
     ({"cov": PART}, "partial"), ({"cov": None}, "unknown"),                                   # 화면을 일부만 봄 / 어디까지 봤는지 기록 없음
 ])
 def test_an_item_is_done_only_when_what_is_left_is_not_offered(given, scope):   # PM 83차 3절
     out, code = _left(**given), cr.ITEM_ID[given.get("code", "A05")]
     got, item = next(i for i in out["check_summary"]["item_scopes"] if i["item_id"] == code), next(i for i in out["items"] if i["item_id"] == code)
-    assert got["scope"] == scope and (item["level"], item["check_status"], item["check_reason"]) == ("SAFE", "partially_checked", "media_not_supported")
+    held = scope != "full" and (given.get("cov") or {}).get("scope") == "no_screen"   # 화면이 없는 파일은 필수 검사가 남으면 SAFE 도 거둔다(PM 87차 4절)
+    assert got["scope"] == scope and (item["level"], item["check_status"], item["check_reason"]) \
+        == ((None, "undetermined", "undetermined") if held else ("SAFE", "partially_checked", "media_not_supported"))
     told = {"check": "media", "reason": "not_provided"} in out["check_summary"]["not_covered"]
     assert told is (scope == "full")
     if scope == "full":   # 보지 않는 매체가 있으므로 "모두 검사했다"고 하지 않는다
@@ -1737,8 +1859,10 @@ def test_an_item_with_nothing_left_still_needs_the_record_of_what_was_seen(mediu
     assert base["check_summary"]["scope"] == "complete"
     if scope != "full":
         assert out["check_summary"]["scope"] == scope and out["check_summary"]["all_checked"] is False and "message" not in out["check_summary"]
-    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "undecided_notes")}
     assert drop(out) == drop(base)   # 등급·히트·상태는 그대로
+    lost = medium == "speech" and rec == {"status": "failed"}   # 말 판정이 모두 실패했다는 기록만 안내를 붙인다(PM 89차 2절)
+    assert [n["kind"] for n in out.get("undecided_notes", [])] == ["speech_failed"] * lost and "undecided_notes" not in base
 
 
 def test_no_scan_record_at_all_is_unknown_and_a_file_without_a_screen_needs_only_speech():
@@ -1776,6 +1900,150 @@ def test_the_top_sentence_and_the_items_never_disagree():   # PM 83차 3절
     assert n == 8 * 5 * 4 * 3 * 2 * 3
 
 
+@pytest.mark.parametrize("cov,seen", [({"scope": "no_screen"}, True), ({"scope": "none"}, False), ("깨짐", False),
+                                      (None, False)])   # None = v2.4.2(12/28 E2E 엔진): 범위 기록이 없어 결과가 그대로다
+def test_sound_only_file_is_not_a_failed_screen_check(cov, seen, monkeypatch):   # PM 84차 2절. 실제 엔진은 소리만 있는 파일도 no_frames 로 적는다
+    real, scan = cr.build, {"speech": {"status": "checked"}, "frames": {"status": "not_checked", "reason": "no_frames"}}
+    def build(job, rep, jr):
+        rs = rep["risk_scoring"]
+        rs["visual"], rs["scan_scope"] = {"status": "no_frames"}, {**rs.get("scan_scope", {}), **scan}
+        rs["items"]["A07"].update(unchecked_labels=["A07L07"], visual_unchecked={"reason": "no_frames", "labels": ["A07L07"]})
+        return real(job, rep, jr)
+    monkeypatch.setattr(cr, "build", build)
+    item = _summary(cov=cov)["items"][list(cr.ITEMS).index("A07")]
+    assert (item["level"], item["check_reason"]) == (("SAFE", "media_not_supported") if seen else (None, "visual_incomplete"))
+
+
+SOUND = {"scope": "no_screen"}
+SOUND_MSG = "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다."   # PM 87차 5절 확정
+
+
+def _a03(status="CHECKED", why=None, level="SAFE", checked=("A03L01", "A03L06"), left=("A03L07", "A03L08"), hold=0):
+    return {"A03": {**_item(status, why, level, unchecked=left), "checked_labels": list(checked), "hold_count": hold}}
+
+
+@pytest.mark.parametrize("given,scope,level,axis", [
+    ({"items": _a03()}, "full", "SAFE", "SAFE"),                                                       # 화면만 보는 A03L07·A03L08 은 적용되지 않는다
+    ({"items": _a03(checked=("A03L01",))}, "required_missing", None, None),                            # 장르 라벨에 없어 묻지 않은 필수 라벨
+    ({"items": _a03(checked=("A03L01",), left=("A03L06", "A03L07"))}, "partial", None, None),
+    ({"items": _a03("NOT_CHECKED", "no_checkable_media", None, (), ())}, "required_missing", None, None),   # 장르 라벨이 화면뿐인 항목
+    ({"items": _a03(hold=1)}, "undecided", None, None),
+    ({"items": _a03(checked=("A03L01",), level="ALERT"), "hits": [_hit("A03L01", "A03", 70, "ALERT", 1.0, 2.0)]}, "required_missing", "ALERT", "ALERT"),   # 찾은 위험은 남긴다
+])
+def test_sound_only_file_is_safe_only_when_every_check_that_applies_is_done(given, scope, level, axis):   # PM 87차 4·5절
+    out = _summary(cov=SOUND, scoring={"hits": given["hits"]} if "hits" in given else None, items=given["items"])
+    item = out["items"][list(cr.ITEMS).index("A03")]
+    assert (item["level"], out["axes"]["A"]["level"], out["axes"]["B"]["level"]) == (level, axis, "SAFE")   # 다른 축은 그대로
+    assert next(s["scope"] for s in out["check_summary"]["item_scopes"] if s["item_id"] == item["item_id"]) == scope
+    assert out["status"] == ("ok" if scope == "full" else "partial") and out["screen_coverage"] == {"scope": "no_screen", "message": SOUND_MSG}
+    assert out["check_summary"]["scope"] == {"full": "complete", "undecided": "undecided"}.get(scope, "partial")
+
+
+def test_sound_only_and_tier2_hold_together_keep_both_reasons():   # PM 87차 4절 + 95차 C45: 거둔 까닭은 그대로, 나머지는 "모두 확인"만 거둔다
+    scopes = lambda **more: {s["item_id"]: s["scope"] for s in _summary(cov=SOUND, items=_a03(checked=("A03L01",)), **more)["check_summary"]["item_scopes"]}
+    before, after = scopes(), scopes(scoring={"tier2_hold": {"count": 1, "items": None}})
+    assert before[cr.ITEM_ID["A03"]] == after[cr.ITEM_ID["A03"]] == "required_missing" and "full" in before.values()
+    assert all(after[i] == ("unknown" if s == "full" and i != cr.ITEM_ID["B03"] else s) for i, s in before.items())
+
+
+@pytest.mark.parametrize("status", ["ok", "failed", "budget_exceeded"])
+def test_a_screen_record_beats_the_no_screen_mark(status):   # 화면을 봤거나 보다가 실패한 기록이 있으면 소리 전용이 아니다
+    assert "screen_coverage" not in _screen(SOUND, status) and "screen_coverage" not in _summary(cov=None)
+
+
+def test_sound_only_gaps_keep_both_notices_and_are_not_exempt():   # 말도 다 못 들었으면 그 안내를 따로 단다. 필수 누락은 시스템 실패가 아니다(차감)
+    gaps = {"transcript_gaps": [{"start": 1.0, "end": 9.0, "reason": "audio_unreadable"}], "axes": {"A": {"transcript_gaps": True}}}
+    out = _summary(cov=SOUND, scoring=gaps)
+    assert out["screen_coverage"]["message"] == SOUND_MSG and [n["kind"] for n in out["undecided_notes"]] == ["speech"]
+    assert out["axes"]["A"]["level"] is None and out["check_summary"]["scope"] == "partial"
+    rep, jr = _engine(version="risk-labels/v2.4.2")
+    rep["meta"]["screen_coverage"] = SOUND   # 필수 라벨을 물었는지 기록이 없다 → 필수 라벨이 있는 항목의 SAFE 를 거둔다
+    job = dict(_job("j1"), error=None)
+    held = cr.build(job, rep, jr)
+    assert held["status"] == "partial" and not cr.no_valid_judgment(job, held, rep) and not cr.system_partial(job, held, jr, rep)
+
+
+DONE = {"status": "not_found", "incomplete": False}
+
+
+@pytest.mark.parametrize("music,want", [
+    ({"music_enabled": False}, "MUSIC_ABSENT_MSG"), ({"music_enabled": True, "music_check": {"status": "disabled", "incomplete": False}}, "MUSIC_ABSENT_MSG"),
+    *[({"music_enabled": True, "music_check": {"status": s, "incomplete": True}}, "MUSIC_FAILED_MSG") for s in ("provider_error", "response_error", "incomplete", "found", "failed")],
+    ({"music_enabled": True, "music_check": {"status": "not_configured", "incomplete": True}}, "MUSIC_ABSENT_MSG"),   # 엔진 int90: 키가 없어 수행하지 않음
+    ({"music_enabled": True, "music_check": {"status": "not_applicable", "incomplete": False}}, "MUSIC_FAILED_MSG"),   # 화면도 소리도 없으면 본 것이 없다
+    ({"music_enabled": True}, "MUSIC_FAILED_MSG"), ({}, "MUSIC_FAILED_MSG"), ({"music_check": "깨짐"}, "MUSIC_FAILED_MSG"),   # 했는지 모른다
+    ({"music_enabled": True, "music_check": DONE}, None)])
+def test_sound_only_copyright_says_why_it_could_not_be_checked(music, want):   # PM 89차 4절 확정 문장
+    rep, jr = _engine(cr_level="SAFE")
+    rep["copyright"].update(music)
+    assert "message" not in cr.build(_job("j1"), rep, jr)["copyright"]        # 화면이 있는 파일은 그대로
+    rep["meta"]["screen_coverage"] = SOUND
+    out = cr.build(_job("j1"), rep, jr)
+    assert out["copyright"].get("message") == (want and getattr(cr, want))
+    assert out["copyright"]["status"] == ("failed" if want else "ok") and (not want or out["status"] == "partial")
+
+
+def test_sound_only_copyright_message_when_the_whole_check_failed_or_was_not_asked():
+    rep, jr = _engine(items={"B03": _item("NOT_CHECKED", "copyright_failed", None, unchecked=())})
+    rep["meta"]["screen_coverage"], rep["copyright"], jr["copyright_ok"] = SOUND, None, False
+    assert cr.build(_job("j1", "partial"), rep, jr)["copyright"]["message"] == cr.MUSIC_FAILED_MSG
+    rep, jr = _engine(requested=False)
+    rep["meta"]["screen_coverage"] = SOUND
+    assert "message" not in cr.build(_job("j1", requested=False), rep, jr)["copyright"]
+
+
+@pytest.mark.parametrize("visual", ["깨짐", ["ok"], 7])
+def test_broken_visual_record_on_a_sound_file_is_a_conversion_error(visual):
+    rep, jr = _engine()
+    rep["meta"]["screen_coverage"], rep["risk_scoring"]["visual"] = SOUND, visual
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)
+
+
+@pytest.mark.parametrize("raw,music,level", [
+    ("SAFE", {"music_enabled": False}, None),                                                             # 음악 검사를 껐다
+    ("SAFE", {"music_enabled": True}, None),                                                              # 켰다는 설정뿐 — 엔진은 실패해도 이렇게 적는다
+    ("SAFE", {"music_enabled": True, "music_check": {"status": "failed", "incomplete": True}}, None),
+    ("SAFE", {"music_enabled": True, "music_check": {**DONE, "incomplete": True}}, None),
+    ("SAFE", {"music_enabled": True, "music_check": DONE}, "SAFE"),
+    ("HIGH", {"music_enabled": True}, "DANGER"),                                                          # 찾은 위험은 남긴다
+])
+@pytest.mark.parametrize("why", [None, "provider"])
+@pytest.mark.parametrize("told", [False, True])   # 엔진이 B03 만 실패로 적은 경우(요약은 SAFE)
+def test_sound_only_copyright_is_safe_only_when_the_music_check_finished(raw, music, level, why, told):   # PM 87차 4절
+    rep, jr = _engine(cr_level=raw)
+    rep["copyright"].update(music)
+    if told and level is None:
+        rep["risk_scoring"]["items"]["B03"] = _item("NOT_CHECKED", "copyright_failed", None, unchecked=())
+    on_screen = copy.deepcopy(rep)
+    rep["meta"]["screen_coverage"] = SOUND
+    jr["copyright_fail_reason"] = why
+    job = dict(_job("j1"), error=None)
+    out = cr.build(job, rep, jr)
+    b03 = _by(out, "B03")
+    assert (out["copyright"]["level"], b03["level"]) == (level, level)
+    assert (out["copyright"]["status"], b03["check_status"]) == (("ok", "checked") if level else ("failed", "failed"))
+    assert cr.copyright_checked(job, rep, {**jr, "job_id": job["id"]}) is bool(level) and not cr.system_partial(job, out, jr, rep)   # 면제로 바뀌지 않는다
+    if level is None:
+        assert cr.system_partial({**job, "error": "LLM_RESULT_UNKNOWN"}, out, jr, rep)   # 승인된 응답 유실 면제는 그대로
+    if level is None:
+        assert out["axes"]["B"]["level"] is None and out["status"] == "partial" and out["check_summary"]["scope"] == "partial"
+        if not told:
+            seen = cr.build(job, on_screen, jr)   # 화면이 있으면 음악 검사가 실패했을 때만 종합 SAFE 를 거둔다(PM 96차 3절)
+            assert seen["copyright"]["level"] == _by(seen, "B03")["level"] == (None if "music_check" in music else "SAFE")
+            assert "message" not in seen["copyright"]   # "화면이 없습니다" 문장은 소리 전용 파일에만 쓴다
+
+
+@pytest.mark.parametrize("seen", [{"rule_scan": {"hit": False, "unchecked": [], "screen_read": {"checked": 2, "unread": 0}}}, "scan"])
+def test_a_file_whose_screen_was_read_is_not_sound_only(seen):
+    rep, _ = _engine()
+    rep["meta"]["screen_coverage"] = SOUND
+    assert cr._sound_only(rep)
+    rep["risk_scoring"]["scan_scope"] = {"frames": {"status": "checked"}} if seen == "scan" else None
+    rep.update({} if seen == "scan" else seen)
+    assert not cr._sound_only(rep)
+
+
 LIMIT, NONE_READ = {"suspected": 12, "checked": 8, "over_limit": 4, "limit_reason": "max_frames"}, {"checked": 0, "unread": 3}
 NO_SCREEN = {"scope": "no_screen"}
 
@@ -1789,6 +2057,9 @@ NO_SCREEN = {"scope": "no_screen"}
     (["screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"), (["screen_text"], {"checked": 2, "unread": 1}, FULL, "screen_partial", "partial"),
     (["speech", "screen_text_limit"], LIMIT, FULL, "screen_partial", "partial"),   # 엔진 PDF·MD 와 같은 조건
     (["screen_text_limit"], None, FULL, "partial", "partial"), (["speech"], LIMIT, FULL, "partial", "partial"),
+    # 외국어(PM 100차 C43): 전용 문장은 PM 확정 전이고 웹은 모르는 값을 "확인할 수 없음"으로 읽는다 → 확정될 때까지 partial
+    (["language"], None, FULL, "language", "partial"), (["language", "speech"], NONE_READ, FULL, "language", "partial"),
+    (["language", "screen_text_limit"], LIMIT, FULL, "language", "partial"), (["language", "screen_text"], NONE_READ, NO_SCREEN, "language", "partial"), (["rules", "language"], None, FULL, "failed", "partial"),
     (["screen_text"], NONE_READ, NO_SCREEN, None, "complete"), (["speech", "screen_text"], NONE_READ, NO_SCREEN, "partial", "partial"),   # 화면 없는 파일
     (["rules"], LIMIT, FULL, "failed", "partial"), (["rules", "screen_text"], NONE_READ, FULL, "failed", "partial"),
     (None, LIMIT, FULL, "unknown", "unknown"), ("깨짐", LIMIT, FULL, "unknown", "unknown"), ([1], LIMIT, FULL, "unknown", "unknown")])   # 옛 결과·형식 틀림
@@ -1801,15 +2072,29 @@ def test_keyword_check_tells_the_states_apart(missed, read, cov, scope, top, mon
     monkeypatch.setattr(cr, "build", real)
     plain = _summary(cov=cov)
     said = {"screen_unread": "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다.", "failed": "키워드 검사를 완료하지 못했습니다.",
+            "language": "영상 속 발화의 언어 특성으로 인해 한국어 기준 키워드 검사를 완료하지 못했습니다.",   # PM 101차
             "partial": "일부 키워드를 확인하지 못했습니다.", "unknown": "키워드 검사 여부를 확인할 수 없습니다."}
     said = {**{k: v + " 검사하지 못한 항목이 안전하다는 뜻은 아닙니다." for k, v in said.items()},
             "screen_partial": "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."}   # PM 84차
+    also = got.get("keyword_check", {}).pop("also", None)
     assert got.get("keyword_check") == ({"scope": scope, "message": said[scope]} if scope else None)
+    assert (also is not None) == (scope == "language" and cov is not NO_SCREEN and any("screen" in m for m in missed))   # PM 102차: 두 사유를 다 남긴다
     assert (got["check_summary"]["scope"], got["check_summary"]["all_checked"]) == (top, top == "complete") and "keyword_check" not in plain
     assert undecided in (None, "partial" if top == "partial" else "undecided")   # 모름이 더 분명한 상태를 덮지 않는다
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "keyword_check")}
     assert drop(got) == drop(plain) and got["check_summary"]["item_scopes"] == plain["check_summary"]["item_scopes"]   # 등급·히트·항목 범위 그대로
     assert "max_frames" not in json.dumps(got) and "screen_text" not in json.dumps(got)
+
+
+@pytest.mark.parametrize("missed,read,scope,message", [
+    (["language", "screen_text"], {"checked": 0, "unread": 3}, "screen_unread", "화면의 글자를 확인하지 못해 관련 키워드 검사를 수행하지 못했습니다."),
+    (["language", "speech", "screen_text_limit"], {"checked": 8, "over_limit": 4}, "screen_partial",
+     "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."),
+    (["language", "screen_text"], None, "partial", "일부 키워드를 확인하지 못했습니다.")])
+def test_foreign_speech_and_unread_screen_text_are_both_told(missed, read, scope, message):   # PM 102차 3절 21항
+    got = cr._keyword_check({"rule_scan": {"unchecked": missed, "screen_read": read}})
+    assert got["scope"] == "language" and got["also"] == [{"scope": scope, "message": message}]
+    assert (got["message"] + message).count("검사하지 못한 항목이 안전하다는 뜻은 아닙니다.") == 1   # 같은 주의를 되풀이하지 않는다
 
 
 def test_a_result_without_any_keyword_record_is_unknown():   # 엔진 v2.4.2 처럼 칸이 없던 결과
@@ -1896,3 +2181,184 @@ def test_a_broken_copyright_item_is_a_conversion_error(b03):
     rep["risk_scoring"]["items"]["B03"] = b03
     with pytest.raises(cr.ConversionError):
         cr.build(_job("j1", requested=True), rep, jr)
+
+
+# ── PM 12/27 4차 6절: 근거 칸도 인용도 확인되지 않은 히트는 보류(엔진과 같은 계약) ──
+NO_PROOF = [({"evidence": ""}, "no_quote"), ({"flags": ["evidence_missing"]}, "missing"),
+          ({"flags": ["evidence_not_in_transcript"]}, "not_in_transcript"), ({"flags": ["evidence_not_in_meta"]}, "not_in_meta")]
+
+
+@pytest.mark.parametrize("note", [None, "", "  ", 3])
+@pytest.mark.parametrize("bad", [b for b, _ in NO_PROOF], ids=[n for _, n in NO_PROOF])
+def test_unverifiable_hit_is_held_not_shown_and_not_safe(note, bad):
+    h = {**_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0), "score_note": note, **bad}
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[h])
+    before = json.dumps(rep, ensure_ascii=False, sort_keys=True)
+    out = cr.build(_job("j1"), rep, jr)
+    a01, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A01"]]
+    assert (a01["check_status"], a01["level"], a01["needs_review"], a01["hit_count"]) == ("pending_review", None, True, 0)
+    assert not out["hits"] and out["axes"]["A"]["level"] != "SAFE" and out["check_summary"]["all_checked"] is False
+    assert json.dumps(rep, ensure_ascii=False, sort_keys=True) == before          # 저장된 원본은 바꾸지 않는다
+
+
+def test_a_verified_risk_on_the_same_item_keeps_its_grade_and_evidence():
+    bad = {**_hit("A01L02", "A01", 90.0, "ALERT", 1.0, 2.0), "score_note": "", "flags": ["evidence_not_in_transcript"]}
+    good = _hit("A01L01", "A01", 60.0, "ALERT", 3.0, 4.0)
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[bad, good])
+    out = cr.build(_job("j1"), rep, jr)
+    a01, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A01"]]
+    assert (a01["level"], a01["needs_review"], a01["hit_count"]) == ("ALERT", True, 1) and out["axes"]["A"]["level"] == "ALERT"
+    assert [h["evidence"]["quote"] for h in out["hits"]] == ["(인용)"]
+
+
+@pytest.mark.parametrize("change", [{}, {"score_note": ""}, {"flags": ["evidence_not_in_transcript"]}, {"evidence": ""}],
+                         ids=["plain", "note_only", "quote_only", "empty_quote_with_note"])
+def test_only_one_missing_side_still_keeps_the_hit(change):
+    """근거 칸만 비었거나 인용만 확인 못 한 히트는 등급과 증거가 남는다(사람 확인은 전처럼)."""
+    h = {**_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0), **change}
+    rep, jr = _engine(items={"A01": _item(level="ALERT")}, hits=[h])
+    out = cr.build(_job("j1"), rep, jr)
+    assert [x["hit_level"] for x in out["hits"]] == ["ALERT"] and out["axes"]["A"]["level"] == "ALERT"
+
+
+# ── PM 99차 C01~C06: 화면 위험의 보류(15번 계약) ──
+def _screen_hit(**over):
+    return {**_hit("A03L07", "A03", 60.0, "ALERT", 5.0, 6.0, loc="frame"), "evidence_media": "frames", **over}
+
+
+@pytest.mark.parametrize("over,flag", [({"score_note": ""}, "score_note_missing"), ({"evidence": ""}, "evidence_missing")], ids=["근거만 빔", "인용만 빔"])
+def test_a_screen_risk_missing_only_one_side_keeps_its_grade(over, flag):
+    rep, jr = _engine(items={"A03": _item(level="ALERT")}, hits=[_screen_hit(**over, flags=[flag])], version="risk-labels/v2.4.2")
+    rep["risk_scoring"]["visual"] = {"status": "ok"}
+    out = cr.build(_job("j1"), rep, jr)
+    a03, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A03"]]
+    assert (a03["level"], a03["needs_review"], a03["hit_count"], out["axes"]["A"]["level"]) == ("ALERT", True, 1, "ALERT")
+
+
+@pytest.mark.parametrize("others", ["없음", "같은 항목의 확인된 위험", "다른 항목의 확인된 위험"])
+def test_a_screen_risk_with_neither_side_is_undecided_not_safe(others):
+    held = _screen_hit(score_note="", evidence="", flags=["evidence_missing"])
+    good = {"없음": [], "같은 항목의 확인된 위험": [_hit("A03L01", "A03", 60.0, "ALERT", 1.0, 2.0)], "다른 항목의 확인된 위험": [_hit("A01L01", "A01", 60.0, "ALERT", 1.0, 2.0)]}[others]
+    rep, jr = _engine(items={"A03": _item(level="ALERT"), **({"A01": _item(level="ALERT")} if others.startswith("다른") else {})}, hits=[held, *good], version="risk-labels/v2.4.2")
+    rep["risk_scoring"]["visual"] = {"status": "ok"}
+    before = json.dumps(rep, ensure_ascii=False, sort_keys=True)
+    out = cr.build(_job("j1"), rep, jr)
+    a03, = [i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A03"]]
+    assert json.dumps(rep, ensure_ascii=False, sort_keys=True) == before and a03["needs_review"] is True
+    assert a03["level"] == ("ALERT" if others.startswith("같은") else None) and len(out["hits"]) == len(good)
+    assert out["axes"]["A"]["level"] == ("ALERT" if good else None)          # 남은 위험은 그대로, 없으면 SAFE 가 아니라 등급 없음
+    assert out["check_summary"]["all_checked"] is False and out["check_summary"]["risk_found"] is bool(good)
+    if not good:
+        assert (out["status"], a03["check_status"], out["check_summary"]["scope"]) == ("partial", "pending_review", "undecided")
+
+
+# ── PM 100차 C01~C05: 누락 의심은 한도 판단을 어느 쪽으로도 바꾸지 않는다. 이웃 조각만 근거인 누락도 의심이다(PM 101차 2절 4항) ─────────────────
+SUSPECTS = ["transcript_skipped", "transcript_skipped/neighbor_heard", "transcript_truncated/neighbor_heard"]   # 마지막은 엔진 5fa9d61 이 적던 모양
+
+
+@pytest.mark.parametrize("suspect", SUSPECTS)
+@pytest.mark.parametrize("item,given,want", [
+    (_item(), {}, False),                                                                  # 의심뿐이다: 의심이 없던 때(끝난 분석)와 같이 센다 — 면제의 근거가 아니다
+    (FAILED_ITEM, {}, True), (UNSURE_ITEM, {"failed_axes": ["A", "B"]}, True),             # 확인된 시스템 실패 → 의심이 붙어도 면제 후보 그대로
+    (UNSURE_ITEM, {"genre_status": GENRE_DOWN}, True), (UNSURE_ITEM, {}, False),
+    (FAILED_ITEM, {"meta": {"llm_budget_exceeded": [{"stage": "refine"}]}}, False)])
+def test_a_suspected_gap_neither_charges_nor_exempts(item, given, want, suspect):
+    items = dict.fromkeys(RISK_ITEMS, item)
+    assert _exempt(items, **{**given, **_gaps(suspect)}) is want
+    if item != _item():                                                                    # 의심을 뺀 같은 결과와 판단이 같다(_item() 만이면 끝난 분석이라 비교 대상이 아니다)
+        assert _exempt(items, **given) is want
+
+
+@pytest.mark.parametrize("suspect", SUSPECTS)
+@pytest.mark.parametrize("also,want", [("transcript_truncated", True), ("transcript_truncated/cut", True), ("audio_unreadable", False)])
+def test_a_confirmed_gap_decides_even_next_to_a_suspected_one(also, want, suspect):   # 응답이 잘림 = 공급자, 소리를 못 읽음 = 입력
+    for order in ((also, suspect), (suspect, also)):
+        assert _exempt(dict.fromkeys(RISK_ITEMS, _item()), **_gaps(*order)) is want
+
+
+@pytest.mark.parametrize("reason", SUSPECTS + ["transcript_truncated", "audio_unreadable"])
+def test_any_gap_is_told_to_the_customer_and_is_never_safe(reason):   # 무엇이 원인이든 '끝난 분석'으로 보이지 않는다. 안내에 한도 이야기를 섞지 않는다
+    rep, jr = _engine()
+    rep["risk_scoring"].update(_gaps(reason))
+    out = cr.build(dict(_job("j1", status="partial"), error="NATAM 일부 미검사: x"), rep, jr)
+    assert out["status"] == "partial" and {out["axes"][a]["level"] for a in "AB"} == {None}
+    assert [n["kind"] for n in out["undecided_notes"]] == ["speech"] and "한도" not in json.dumps(out, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("gap,want", [("transcript_truncated/cut", True), ("transcript_truncated/failed", True), (None, False), *((s, False) for s in SUSPECTS)])
+def test_tier2_loss_with_a_risk_is_exempt_only_next_to_a_confirmed_gap(gap, want):   # PM 102차 3절 19항: 확정된 시스템 누락이 96차 6절(차감)보다 앞선다
+    rep, jr = _engine(items={**dict.fromkeys(RISK_ITEMS, READ_SAFE), "A05": _item(level="ALERT")})
+    rep["meta"].update(LOSS)
+    rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified"}]}
+    rep["risk_scoring"].update(_gaps(gap) if gap else {}, evaluation_status="partial" if gap else "ok")
+    job = dict(_job("j1", status="partial"), error=UNKNOWN_ERR)
+    out = cr.build(job, rep, jr)
+    assert cr.system_partial(job, out, jr, rep) is want and "ALERT" in {i["level"] for i in out["items"]}
+
+
+def test_measured_silence_is_not_a_gap():
+    """정상 무음은 내부 기록(meta)일 뿐이다 — 결과·한도·안내가 그 기록이 없을 때와 같다."""
+    rep, jr = _engine()
+    job = dict(_job("j1"), error=None)
+    plain = cr.build(job, rep, jr)
+    rep["meta"].update(transcript_silence=[[10.0, 200.0]], transcript_no_speech=[[10.0, None]], transcript_language="korean")
+    out = cr.build(job, rep, jr)
+    assert {k: v for k, v in out.items() if k != "generated_at"} == {k: v for k, v in plain.items() if k != "generated_at"}
+    assert not cr.no_valid_judgment(job, out, rep) and not cr.system_partial(job, out, jr, rep)
+
+
+LOSS = {"llm_result_unknown": [{"stage": "tier2", "reason": "UPSTREAM_ERROR"}]}
+READ_SAFE = {**_item(), "checked_labels": ["A01L01"]}
+
+
+@pytest.mark.parametrize("meta,error", [
+    ({}, None), (LOSS, UNKNOWN_ERR), ({"llm_result_unknown": [{"stage": "risk"}]}, UNKNOWN_ERR), ({"llm_budget_exceeded": [{"stage": "refine"}]}, "LLM_BUDGET_EXCEEDED: x")],
+    ids=["기록 없음", "Tier2 유실", "필수 유실", "예산"])
+@pytest.mark.parametrize("base", [READ_SAFE, {**_item(), "checked_labels": []}, FAILED_ITEM, UNSURE_ITEM], ids=["본 SAFE", "안 본 SAFE", "판정 실패", "판정 불가"])
+@pytest.mark.parametrize("one", [None, _item(level="ALERT"), FAILED_ITEM, UNSURE_ITEM], ids=["-", "+위험", "+실패", "+불가"])
+@pytest.mark.parametrize("lost_copyright", [False, True])
+def test_a_suspected_gap_never_changes_the_daily_limit_answer(meta, error, base, one, lost_copyright):
+    """같은 작업에 의심 구간만 더해도 한도 답이 같다(세션 A 가 찾은 경우: Tier2 만 유실 + 위험 제공 = 차감이 면제로 바뀜)."""
+    def exempt(gap):
+        rep, jr = _engine(items={**dict.fromkeys(RISK_ITEMS, base), **({"A05": one} if one else {})}, requested=lost_copyright, cr_ok=not lost_copyright)
+        jr.update(copyright_fail_reason="timeout" if lost_copyright else None)
+        rep["meta"].update(meta)
+        rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified"}] if meta is LOSS else []}
+        rep["risk_scoring"].update(gap, evaluation_status="partial" if gap or base in (FAILED_ITEM, UNSURE_ITEM) or one in (FAILED_ITEM, UNSURE_ITEM) else "ok")
+        partial = bool(gap or error or base in (FAILED_ITEM, UNSURE_ITEM) or one in (FAILED_ITEM, UNSURE_ITEM) or lost_copyright)
+        job = dict(_job("j1", status="partial" if partial else "ok", requested=lost_copyright), error=error or ("NATAM 일부 미검사: x" if partial else None))
+        try:
+            out = cr.build(job, rep, jr)
+        except cr.NoJudgment:
+            pytest.skip("전부 미판정은 failed 로 끝나 이 판단까지 오지 않는다")
+        return cr.system_partial(job, out, jr, rep), cr.no_valid_judgment(job, out, rep)
+    plain = exempt({})
+    assert [exempt(_gaps(s)) for s in SUSPECTS] == [plain] * 3
+
+
+# ── PM 102차 3절 7·9·10항: 엔진이 합친 히트에 원래 판정을 남기고, 같은 사건인지 모르면 사람 확인으로 돌린다 ─────────────────
+def _merged_hit(level="DANGER", review=True, **extra):
+    return dict(_hit("A05L01", "A05", 90.0 if level == "DANGER" else 60.0, level, 1.0, 9.0, review=review), **extra)
+
+
+def test_original_judgments_kept_by_the_engine_never_reach_the_customer():
+    one = {"segment_idx": 3, "segment_end_idx": 3, "start_sec": 1.0, "end_sec": 4.0, "evidence": "비밀-근거", "reason": "비밀-이유", "reason_internal": "비밀-내부", "score_note": "비밀-메모", "hit_grade": "indirect",
+           "support_signal": "비밀-V07", "cm_llm": "CM5", "cm_evidence": "비밀-맥락", "cm_source": "llm", "m_factors": {"비밀-요건": True}, "quoted_speaker": "비밀-사람", "s": 0.8, "p": 0.6, "count": 7, "flags": ["비밀-표식"], "manual_review": True}
+    plain, kept = (_summary(items={"A05": _item(level="DANGER")}, hits=[_merged_hit(**x)]) for x in ({}, {"merged": 2, "merged_from": [one, dict(one, count=1)], "reason_internal": "비밀-내부", "apart_count": 987654}))
+    assert {**kept, "generated_at": 0} == {**plain, "generated_at": 0} and not any(x in json.dumps(kept, ensure_ascii=False) for x in ("비밀-", "987654", "apart_count"))
+
+
+@pytest.mark.parametrize("level", ["ALERT", "DANGER"])
+@pytest.mark.parametrize("review", [True, False])
+def test_an_event_that_may_be_a_repeat_keeps_its_grade_and_asks_for_a_person(level, review):
+    out = _summary(items={"A05": _item(level=level)}, hits=[_merged_hit(level, review, flags=["same_screen_merged", "danger_if_apart"])])
+    assert (_item_of(out, "A05")["level"], out["axes"]["A"]["level"], out["hits"][0]["hit_level"]) == (level,) * 3
+    assert out["hits"][0]["needs_review"] is _item_of(out, "A05")["needs_review"] is review and not any(x in json.dumps(out) for x in ("same_screen_merged", "danger_if_apart"))
+
+
+# ── PM 102차 7절 C19·C20: 확정 전의 B06~B13 결과를 조용히 흘리지 않는다 ─────────────────
+@pytest.mark.parametrize("extra", [["B06"], [f"B{n:02d}" for n in range(6, 14)]])
+def test_items_outside_the_contract_are_refused_not_dropped(extra):
+    rep, jr = _engine(items={c: _item() for c in extra})
+    with pytest.raises(cr.ConversionError):
+        cr.build(_job("j1"), rep, jr)

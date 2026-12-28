@@ -74,6 +74,7 @@ for _stream in (sys.stdout, sys.stderr):
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
+FINAL_WRITE_SEC = 60       # 강제 종료 전에 최종 상태를 쓸 시간(3번 × 10초 + 대기 6초보다 길다)
 FINAL_WRITE_TRIES = 3
 # 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·429·502·503·504 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
@@ -247,6 +248,33 @@ def upload_outputs(out_dir: Path, uri: str, outputs: dict, s3=None, only: set | 
     if errors:
         raise errors[0]
     return len(pairs)
+
+
+class UploadStalled(Exception):
+    pass
+
+
+def upload_or_give_up(deadline, *a, **k) -> int:
+    """업로드가 끝까지 멈추면 강제 종료(_hard_exit) 직전에 기다리기만 그만둔다 — 전에는 실패 기록도 실제 비용도 없이 죽어 예약 전액이 정산됐다.
+    다시 올리지 않고 종료 시각도 늘리지 않는다. 남은 업로드 스레드는 프로세스와 함께 끝난다(__main__ 의 os._exit)."""
+    if not deadline.ends:
+        return upload_outputs(*a, **k)
+    box = {}
+
+    def work():
+        try:
+            box["n"] = upload_outputs(*a, **k)
+        except BaseException as e:   # noqa: BLE001 — 부른 쪽으로 그대로 올린다
+            box["e"] = e
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(max(0, deadline.ends + HARD_GRACE_SEC - FINAL_WRITE_SEC - time.time()))
+    if t.is_alive():
+        deadline.interrupted = True
+        raise UploadStalled("제한 시간 안에 끝나지 않음")
+    if "e" in box:
+        raise box["e"]
+    return box["n"]
 
 
 # ── Supabase 상태 기록 (선택) ─────────────────────────────────────────
@@ -454,7 +482,10 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     unverified = [a for a in adjudicated if tier2_held_entry(a)]
     budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
     transient_n = sum(1 for a in unverified if a.get("transient"))
-    permanent_n = len(unverified) - transient_n - budget_n
+    # 한 번에 물을 수 있는 수를 넘어 Tier2 에 묻지도 못한 문장은 adjudicated 에 없고 risk_scoring.tier2_hold.count 에만 있다(PM 95차 C45)
+    n = ((report.get("risk_scoring") or {}).get("tier2_hold") or {}).get("count")
+    unasked = max(0, n - len(unverified)) if type(n) is int else 0
+    permanent_n = len(unverified) - transient_n - budget_n + unasked
     _, bad_budget = split_optional(meta, "llm_budget_exceeded")
     _, bad_unknown = split_optional(meta, "llm_result_unknown")
     retry, fail = [], []
@@ -490,14 +521,19 @@ RISKY_LEVELS = ("CARE", "ALERT", "DANGER", "CRITICAL")
 
 def has_valid_judgment(report: dict) -> bool:
     """A·B 축에 유효한 판정이 하나라도 있나 — 검사 완료 + 등급('위험 없음'도 유효), 또는 일부 구간을 못 봤어도(UNCERTAIN) 확정 히트로 나온 CARE 이상 등급.
-    C 축 기록과 저작권 결과(B03 = copyright_detector)는 필수 판정이 아니므로 세지 않는다. 항목 정보가 없으면 False(추정하지 않는다)."""
+    C 축 기록과 저작권 결과(B03 = copyright_detector)는 필수 판정이 아니므로 세지 않는다. 항목 정보가 없으면 False(추정하지 않는다).
+    PM 64차: 장르 분류만 실패하면 항목은 판정 불가(UNCERTAIN)로 적히지만 기본 라벨 검사는 끝났다 — 엔진이 genre_status.judged_items 에 적은 항목은 유효하다."""
     if (report.get("meta") or {}).get("natam_evaluation_status") not in ("ok", "partial"):
         return False
     scoring = report.get("risk_scoring")
     items = scoring.get("items") if isinstance(scoring, dict) else None
+    genre = scoring.get("genre_status") if isinstance(scoring, dict) else None
+    done = genre.get("judged_items") if isinstance(genre, dict) else None
+    done = [c for c in done if isinstance(c, str)] if isinstance(done, list) else []
     return isinstance(items, dict) and any(
         code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status_reason") != "copyright_detector"
-        and v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
+        and (v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
+             or code in done and v.get("status") == "UNCERTAIN" and not v.get("hold_count"))
         for code, v in items.items())
 
 
@@ -681,6 +717,11 @@ class Deadline:
             self._hard.cancel()
 
 
+def engine_stop(fn, deadline: Deadline | None) -> dict:
+    """작업 종료 시각(epoch 초, 여유를 빼지 않은 값)을 받는 엔진에만 넘긴다 — 엔진이 자기 시계로 다시 재면 내려받기에 쓴 만큼 늦게 끝난다."""
+    return {"stop_at": deadline.ends} if deadline and deadline.ends and "stop_at" in inspect.signature(fn).parameters else {}
+
+
 def copyright_runner(v193, job_id: str, deadline: Deadline | None):
     """저작권 검사는 제한 시간 전에 리포트를 쓰고 올릴 시간(HARD_GRACE_SEC)을 남기고 끝낸다 — 전에는 검사가 늦으면 제한 시간에 걸려
     이미 끝난 위험 분석까지 버렸다(PM 70차 3절). stop_at 을 받지 않는 엔진은 전처럼 끝까지 기다린다."""
@@ -708,6 +749,17 @@ def check_vision_route(engine: Path) -> None:
         src = engine / "copyright_detector/utils/google_vision_searcher.py"
         if 'getenv("VISION_API_URL"' not in src.read_text(encoding="utf-8"):
             raise RuntimeError("엔진이 VISION_API_URL 을 읽지 않음 — Vision Proxy 를 끄거나 엔진을 바꾼다")
+
+
+def require_proxy_route(attempt_id: str | None) -> None:
+    """관리형 실행(dispatcher 가 --attempt-id 를 준다)의 유료 요청은 signer → Proxy 로만 나간다(PM 99차 C16·C41).
+    직접 보내면 원장에 남지 않고, 정산이 엔진 추정액이라 포기한 호출의 비용이 빠진다. 로컬 실행은 그대로."""
+    if not attempt_id:
+        return
+    vision = os.getenv("VISION_API_URL", "").strip()
+    if not _is_loopback(os.getenv("GOOGLE_GEMINI_BASE_URL", "")) or vision and not _is_loopback(vision) \
+            or os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true"):   # SDK 가 이 값을 보면 위 주소를 쓰지 않는다
+        raise RuntimeError("유료 요청이 Proxy 를 거치지 않는 설정 — PublicLlmProxy 를 켜고 배포한다")
 
 
 def scope_transcribe_prefix(job_id: str) -> str:
@@ -788,12 +840,15 @@ def run_job(args) -> dict:
     try:
         for k in CASEDB_ENV:   # 물려받은 값이 이번 결과로 읽히지 않게
             os.environ.pop(k, None)
+        # 유료 AWS 전사는 원장 밖이다 → 배포 설정이 빠졌거나 틀려도 켜지지 않게 여기서 끈다(PM 89차). 엔진은 "aws" 일 때만 쓴다
+        os.environ["TRANSCRIBE_FALLBACK"] = "off"
         # 엔진이 import 시점에 읽으므로 그 전에: Transcribe 임시 오디오를 transcribe-tmp/{job_id}/ 아래로
         scope_transcribe_prefix(args.job_id)
         # 무거운 import(whisper·torch·faiss·cv2)는 인자 검사 뒤에
         import mvp_ver_1_9_3 as v193
         mvp = v193.mvp
         check_vision_route(Path(__file__).resolve().parent)   # 이미지의 /app = 엔진 루트 + worker.py
+        require_proxy_route(args.attempt_id)   # .env 로드 뒤
         require_env(REQUIRED_ENV)   # .env 로드(엔진 import) 뒤, 다운로드·분석 전
         result["similar_cases_index"] = "not configured"
         set_casedb_download(result, "not_configured")   # 엔진 import(.env 로드) 뒤, 엔진 생성 전
@@ -824,18 +879,15 @@ def run_job(args) -> dict:
         if isinstance(video, str):   # s3://
             tmp = Path(tempfile.mkdtemp(prefix="natam_in_"))
             video = steps.run("download", download_input, video, tmp)
-        try:   # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed
-            # 작업별 상한(고객 900초, PM S-7)은 환경 상한을 낮출 수만 있다
-            limit = min(max_video_sec(), getattr(args, "max_video_sec", None) or MAX_VIDEO_SEC_CAP)
-            result["duration_sec"] = steps.run("duration_check", check_duration, video, limit)
-            if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
-                args.report_video_sec(result["duration_sec"])
-        except VideoRejected:
-            result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 거부"}
-            raise
+        # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed. 작업별 상한(고객 900초, PM S-7)은 환경 상한을 낮출 수만 있다
+        limit = min(max_video_sec(), getattr(args, "max_video_sec", None) or MAX_VIDEO_SEC_CAP)
+        result["duration_sec"] = steps.run("duration_check", check_duration, video, limit)
+        if getattr(args, "report_video_sec", None):   # Sandbox 만(_main 이 signer 경유일 때 넣는다)
+            args.report_video_sec(result["duration_sec"])
 
         engine_started = True
-        system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out))
+        system = steps.run("load", mvp.CrisisConsultantSystem, report_dir=str(out),
+                           **engine_stop(mvp.CrisisConsultantSystem, _last_deadline))
 
         runner = copyright_runner(v193, args.job_id, _last_deadline) if do_copyright else None
         report, json_path = steps.run(
@@ -857,9 +909,17 @@ def run_job(args) -> dict:
         # MD·PDF 도 저작권 제한 시간 초과를 말할 수 있게 까닭을 넘긴다(이 인자가 없는 옛 엔진에는 넘기지 않는다)
         why = ({"copyright_fail_reason": result["copyright_fail_reason"]} if result.get("copyright_fail_reason")
                and "copyright_fail_reason" in inspect.signature(v193.finalize_reports).parameters else {})
-        md_path, pdf_path = steps.run(
-            "finalize", v193.finalize_reports, report, json_path, copyright_results,
-            include_copyright=do_copyright, report_dir=str(out), **why)
+        saved = []   # 엔진이 JSON·MD 를 다 쓴 뒤 MD 경로를 알린다(on_saved 를 받는 엔진만). 그 뒤의 중지·시간 초과는 PDF 만 포기한다
+        tell = {"on_saved": saved.append} if "on_saved" in inspect.signature(v193.finalize_reports).parameters else {}
+        try:
+            md_path, pdf_path = steps.run(
+                "finalize", v193.finalize_reports, report, json_path, copyright_results,
+                include_copyright=do_copyright, report_dir=str(out), **why, **tell, **engine_stop(v193.finalize_reports, _last_deadline))
+        except WorkerInterrupted as e:
+            if not saved:
+                raise
+            print(f"⚠️ {e.reason} — JSON·MD 는 이미 끝나 PDF 만 포기하고 결과를 올림")
+            md_path, pdf_path = saved[0], None
 
         # PM 59차: PDF 는 MD 를 옮긴 사본이다 — 없거나 비어 있어도 분석 상태를 바꾸지 않는다. 빈 파일은 report.pdf 로 올리지 않는다
         result["pdf_ok"] = bool(pdf_path and os.path.isfile(pdf_path) and os.path.getsize(pdf_path))
@@ -964,6 +1024,8 @@ def run_job(args) -> dict:
         if resource is not None:
             result["maxrss_mb"] = {"self": _maxrss_mb(resource.RUSAGE_SELF),
                                    "children": _maxrss_mb(resource.RUSAGE_CHILDREN)}
+        if not engine_started:   # 보낸 유료 요청이 없다 → 모름(예약 전액)이 아니라 0
+            result["llm_cost"] = {"est_usd": 0.0, "note": "엔진 실행 전 중단"}
         if system is not None:
             result["llm_cost"] = system.cost.summary()   # 저작권 감지기 비용은 미포함
             unknown = unknown_llm_calls(system)
@@ -1079,7 +1141,7 @@ def _main(args, deadline: Deadline) -> int:
     _write()
     if args.output_s3:
         try:
-            n = upload_outputs(args.output_dir, args.output_s3, result["outputs"])
+            n = upload_or_give_up(deadline, args.output_dir, args.output_s3, result["outputs"])
             result["outputs"]["s3_prefix"] = args.output_s3
             print(f"☁️  S3 업로드 {n}개 → {args.output_s3}")
         except Exception as e:
@@ -1088,7 +1150,8 @@ def _main(args, deadline: Deadline) -> int:
             result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"[:500]
             _write()
             try:
-                upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
+                if not isinstance(e, UploadStalled):   # 멈춘 저장소에 또 보내면 최종 상태를 쓸 시간까지 쓴다
+                    upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
             except Exception as e2:
                 print(f"⚠️ job_result.json 재업로드 실패: {type(e2).__name__}")
 

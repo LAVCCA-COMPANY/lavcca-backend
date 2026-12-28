@@ -58,6 +58,9 @@ class Check:
         named = re.findall(r"[0-9a-f]{40}", json.dumps([s.get("parameters") for s in self.c["stacks"].values()]))
         if set(named) - set(commits.values()):   # 코드 키에 든 커밋은 commits 에 적힌 것이어야 한다
             raise SystemExit("중단: 입력값에 든 커밋이 계약의 commits 에 없다")
+        worker = self.c["stacks"].get("lavcca-worker-dev")
+        if worker is not None and worker["parameters"].get("PublicLlmProxy") != "true":   # 새 워커는 Proxy 없이는 분석 전에 멈춘다(PM 99차 C16)
+            raise SystemExit("중단: 워커 스택은 PublicLlmProxy=true 인 계약으로만 배포한다")
         account = self.aws("sts", "get-caller-identity")["Account"]
         if hashlib.sha256(account.encode()).hexdigest() != self.c["environment"]["account_sha256"]:
             raise SystemExit("중단: 지금 AWS 계정이 계약의 환경과 다르다")
