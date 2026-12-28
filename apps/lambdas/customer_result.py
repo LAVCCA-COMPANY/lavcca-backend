@@ -938,7 +938,8 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     vis_status, vis_items, visual_unscoped = _visual(scoring, version)
-    vis_items |= _half_seen(report)
+    late = _half_seen(report) - vis_items   # 엔진이 미완료로 적지 않은 옛 결과의 화면 일부 미검사 — 아래에서 다른 미완료의 까닭으로 치지 않는다
+    vis_items |= late
     sound_only = _sound_only(report)
     if sound_only:
         vis_items, visual_unscoped = set(), False   # 원래 화면이 없는 파일이다 — 화면을 못 본 실패가 아니다(PM 84차 2절). 기록이 없으면 실패로 둔다
@@ -989,7 +990,9 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     meta = report.get("meta") if isinstance(report.get("meta"), dict) else {}
     # 워커 기록: 기록용 항목만 판정 불가(PARTIAL_RECORD_ONLY), 또는 C 축 판정만 실패(엔진 meta.natam_failed_axes == ["C"])
     c_only_record = err.startswith("PARTIAL_RECORD_ONLY") or (err.startswith("NATAM 일부 미검사") and meta.get("natam_failed_axes") == ["C"])
-    reference_only = bool(reference) and not incomplete and not gaps and c_only_record
+    late = {i["code"] for i in items if i["code"] in late and i["check_reason"] == "visual_incomplete"}
+    known, known_c = ([i for i in rows if i["code"] not in late] for rows in (incomplete, reference))
+    reference_only = bool(known_c) and not known and not gaps and c_only_record
     # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
     # PM 2026-12-21: 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다 → 등급·항목 보존, 상태는 partial.
     # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
@@ -1019,9 +1022,10 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     held_only = err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and tier2_unsure
     hidden = (not side_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not side_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
-    status = "partial" if (incomplete or reference or gaps or job["status"] == "partial"
-                           or scoring["evaluation_status"] == "partial" or checks or side_call or visual_unscoped) else "ok"
-    unexplained = status == "partial" and (hidden or (not incomplete and not reference_only and not side_only and not held_only and not scoped))
+    cut = bool(known or known_c or gaps or job["status"] == "partial"
+               or scoring["evaluation_status"] == "partial" or checks or side_call or visual_unscoped)
+    status = "partial" if cut or late else "ok"
+    unexplained = cut and (hidden or (not known and not reference_only and not side_only and not held_only and not scoped))
     if unexplained:
         # PM 2026-12-21(5차): 영향 범위를 모르면 축뿐 아니라 항목도 SAFE·검사 완료로 내지 않는다. 탐지된 위험 등급과 히트는 남긴다.
         # B03 은 저작권 탐지기 결과(위에서 저작권 status=ok 와 맞춰 봄) — 판정 단계와 별개로 끝난 것이 확인된 항목이라 그대로

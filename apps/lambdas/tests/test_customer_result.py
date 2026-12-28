@@ -2443,6 +2443,21 @@ def test_unknown_without_a_screen_mark_is_still_refused():
         cr.build(job, rep, jr)
 
 
+@pytest.mark.parametrize("error", ["까닭을 모르는 미완료", "NATAM 일부 미검사: 판정 불가 항목 있음", "LLM_RESULT_UNKNOWN: x"])
+def test_an_unseen_part_does_not_explain_another_gap(error):
+    """표시 없는 옛 결과: 까닭을 모르는 미완료가 있으면 화면을 다 본 결과처럼 모든 SAFE 를 거둔다."""
+    whole, half = (_half(marked=False, cov=c, error=error)[0] for c in (FULL, PART))
+    assert not any(i["level"] == "SAFE" for o in (whole, half) for i in o["items"])
+    assert [o["axes"][a]["level"] for o in (whole, half) for a in "AB"] == [None] * 4
+
+
+def test_a_reference_only_gap_keeps_the_spoken_items_when_the_screen_was_partly_seen():
+    _, job, rep, jr = _half(marked=False, error="PARTIAL_RECORD_ONLY: C01")
+    rep["risk_scoring"]["items"]["C01"].update(status="UNCERTAIN", level="UNKNOWN")
+    out = cr.build(job, rep, jr)
+    assert _by(out, "A04")["level"] == "SAFE" and _by(out, "A03")["level"] is None and _by(out, "C01")["level"] is None
+
+
 LOST = {"llm_result_unknown": [{"stage": "tier2"}]}
 
 
