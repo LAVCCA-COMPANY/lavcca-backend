@@ -94,7 +94,7 @@ def test_example_6_1_ok_with_risk():
                                  {"start_sec": 250.0, "end_sec": 252.4, "location": None}]
     assert h1["suggestion"] == {"action": "rephrase", "text": "표현 수정을 권장합니다"} and h1["needs_review"] is False
     assert (h2["label_code"], h2["item_code"], h2["axis"], h2["hit_score"]) == ("A05L01", "A05", "A", 50.0)
-    assert out["copyright"] == {"requested": True, "status": "ok", "level": "SAFE", "suggestion": None}
+    assert out["copyright"] == {"music_check": {"scope": "unknown"}, "requested": True, "status": "ok", "level": "SAFE", "suggestion": None}
     assert len(out["items"]) == 15
 
 
@@ -177,7 +177,7 @@ def test_example_6_6_copyright_failed_and_undetermined():
     assert (b03["check_status"], b03["check_reason"]) == ("failed", "copyright_failed")
     assert out["hits"][0]["occurrences"] == [{"start_sec": None, "end_sec": None, "location": "title"}]
     assert out["hits"][0]["suggestion"] == {"action": "rephrase", "text": "사람 확인 후 맥락상 오해 소지가 없는지 검토하세요"}
-    assert out["copyright"] == {"requested": True, "status": "failed", "level": None, "suggestion": None}
+    assert out["copyright"] == {"music_check": {"scope": "unknown"}, "requested": True, "status": "failed", "level": None, "suggestion": None}
     assert out["error"]["code"] == "ANALYSIS_INCOMPLETE"
     assert out["error_details"] == [{"code": "COPYRIGHT_FAILED", "items": ["B03"]}]
 
@@ -208,7 +208,7 @@ def test_suggestion_rules(item, level, loc, review, want):
 def test_copyright_suggestion_for_risky_level():
     rep, jr = _engine(cr_level="HIGH")
     out = cr.build_internal(_job("j1"), rep, jr)
-    assert out["copyright"] == {"requested": True, "status": "ok", "level": "DANGER", "suggestion":
+    assert out["copyright"] == {"music_check": {"scope": "unknown"}, "requested": True, "status": "ok", "level": "DANGER", "suggestion":
                                 {"action": "mute_or_replace", "text": "해당 음원·영상을 삭제하거나 사용 권한이 있는 소재로 바꾸세요"}}
     assert _pick(out, ("B03",))[0]["level"] == "DANGER" and out["axes"]["B"]["driving_items"] == ["B03"]
 
@@ -1261,6 +1261,7 @@ def test_music_not_checked_is_told_without_changing_anything_else(cr_level):
     out = cr.build(_job("j1"), rep, jr)
     assert "music_checked" not in before["copyright"]                     # 기록이 없는 기존 결과는 그대로
     assert out["copyright"].pop("music_checked") is False
+    assert (before["copyright"].pop("music_check"), out["copyright"].pop("music_check")) == ({"scope": "unknown"}, {"scope": "off"})
     assert out["check_summary"]["all_checked"] is False
     assert {**out, "generated_at": None, "check_summary": 0} == {**before, "generated_at": None, "check_summary": 0}
 
@@ -1292,7 +1293,19 @@ def test_music_that_did_not_finish_is_told_as_not_checked(check, told):
     rep["copyright"].update(music_enabled=True, music_check=check)
     out = cr.build(_job("j1"), rep, jr)
     assert out["copyright"].pop("music_checked", None) is (None if told else False)   # 끝났어도 "검사함"이라고는 하지 않는다(기존 계약)
+    before["copyright"].pop("music_check")
+    st = check.get("status") if isinstance(check, dict) else None
+    assert out["copyright"].pop("music_check") == {"scope": ("no_audio" if st == "not_applicable" else "done") if told else "off" if st == "disabled" else "failed"}
     assert {**out, "generated_at": None, "check_summary": 0} == {**before, "generated_at": None, "check_summary": 0}   # 등급·상태는 그대로
+
+
+def test_music_check_is_not_done_when_the_copyright_check_failed_or_was_not_requested():
+    done = {"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}
+    rep, jr = _engine(cr_ok=False)
+    rep["copyright"] = {**(rep.get("copyright") or {}), **done}
+    assert cr.build(_job("j1"), rep, jr)["copyright"]["music_check"] == {"scope": "unknown"}
+    rep, jr = _engine(requested=False)
+    assert "music_check" not in cr.build(dict(_job("j1"), include_copyright=False), rep, jr)["copyright"]
 
 
 # ── PM 70차 3절: 저작권 검사만 시스템 원인으로 못 끝낸 부분 분석 ─────────────────────────────
@@ -1636,6 +1649,14 @@ def test_check_summary_tells_the_seven_states_apart(given, scope, not_covered, m
     assert drop(out) == drop(plain)   # 등급·상태·다른 칸 그대로
 
 
+def test_music_that_is_off_leaves_the_copyright_item_partial_and_keeps_its_grade():   # PM 110차 U-1c
+    done, off = _summary(), _summary(music=OFF)
+    b03 = lambda o: next(s["scope"] for s in o["check_summary"]["item_scopes"] if s["item_id"] == cr.ITEM_ID["B03"])
+    assert (b03(done), b03(off)) == ("full", "partial")
+    drop = lambda o: {**{k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}, "copyright": o["copyright"]["level"]}
+    assert drop(done) == drop(off)
+
+
 def test_failed_job_has_no_summary():
     assert "check_summary" not in cr.build_failed(_job("j1", "failed"), {"code": "ANALYSIS_INCOMPLETE", "message": "x", "retryable": False, "fault": "system"})
 
@@ -1705,6 +1726,29 @@ def test_all_speech_lost_with_a_screen_risk_is_a_partial_result_and_is_charged(e
 @pytest.mark.parametrize("scan", [None, "깨짐", {"speech": None}, {"speech": "failed"}, {"speech": {"status": "checked"}}])
 def test_all_speech_lost_needs_the_engine_record(scan):
     assert cr._speech_failed({"scan_scope": scan}) is False and cr._speech_failed({}) is False
+
+
+@pytest.mark.parametrize("given,mark,scope", [
+    ({}, True, "complete"), ({**NO_CR}, True, "complete"), ({"cov": PART}, False, "partial"), ({"music": BROKEN}, True, "partial"),   # 다른 빈 곳은 그대로 알린다
+    ({"dropped": None}, None, "complete"), ({"dropped": []}, None, "complete"), ({"dropped": "A05L01"}, None, "complete"),             # 기록이 없거나 깨지면 제외라고 하지 않는다
+    ({"dropped": ["A05L01"], "code": "B03"}, None, "complete"),                                                                        # 저작권은 라벨이 아니라 탐지기로 본다
+    ({"dropped": ["A03L07"], "code": "A03", "unasked": ("A03L07",)}, None, "partial"),                                                 # 필수 라벨의 누락은 제외가 아니다
+])
+def test_checks_left_out_by_genre_are_told_apart_from_missed_ones(given, mark, scope):   # PM 110차 U-7
+    given = dict(given)
+    dropped, code = given.pop("dropped", ["A05L01"]), given.pop("code", "A05")
+    base = _summary(**given)
+    got = _summary(items={code: {**_item(), "out_of_set_labels": dropped}}, **given)
+    row = next(s for s in got["check_summary"]["item_scopes"] if s["item_id"] == cr.ITEM_ID[code])
+    line = {"check": "genre", "reason": "not_applicable", "message": "이번 영상의 장르에 적용하지 않는 검사는 제외했습니다."}
+    assert got["check_summary"]["scope"] == base["check_summary"]["scope"] == scope
+    assert (line in got["check_summary"]["not_covered"]) is (mark is not None)
+    assert (row.get("not_applicable_only"), row["message"] == line["message"]) == ((True, True) if mark else (None, False))
+    if mark:
+        assert row["scope"] == "partial" and got["check_summary"]["all_checked"] is False
+        assert got["check_summary"].get("message") == (line["message"] if scope == "complete" else None)
+    drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary")}
+    assert drop(got) == drop(base) and "L01" not in json.dumps(got["check_summary"])   # 등급·상태는 그대로, 내부 코드 없음
 
 
 def test_fixed_sentences_of_pm_80():

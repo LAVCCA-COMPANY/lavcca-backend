@@ -121,7 +121,7 @@ def test_examples_hold_the_contract_invariants():
     assert ex["failed_retry_later_upstream"]["error"]["retryable"] is False
     done, count, when, unasked = (ex[k] for k in ("ok_requested_checks_done", "ok_count_unknown", "ok_time_unknown", "ok_required_label_not_asked"))
     assert done["check_summary"]["message"] == cr.REQUESTED_DONE_MSG and count["check_summary"]["not_covered"][0]["message"] == cr.MUSIC_OFF_MSG
-    assert count["check_summary"]["scope"] == "partial" and "message" not in count["check_summary"]   # 음악을 보지 않은 결과는 일부 검사(PM 96차)
+    assert count["check_summary"]["scope"] == "partial" and "message" not in count["check_summary"]   # 음악을 보지 않은 결과는 일부 검사(PM 96차·110차)
     assert "check_notes" not in done and [n["kind"] for n in count["check_notes"]] == ["count_unknown"]
     assert [n["kind"] for n in when["check_notes"]] == ["time_unknown"] and when["low_notes"][0]["occurrences"][0]["start_sec"] is None
     assert done["screen_coverage"] == {"scope": "no_screen", "message": cr.SCREEN_ABSENT_MSG} and unasked["screen_coverage"]["scope"] == "full"

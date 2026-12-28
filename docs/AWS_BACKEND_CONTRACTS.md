@@ -28,6 +28,8 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - 과거 작업은 DB 상태가 `partial` 인 채로 조회 때만 실패로 읽는다. 목록은 `partial` 행의 원본을 읽어 판단하며 확인 전체 시간 상한은 3초다 — 저장소가 느려 확인하지 못한 행은 `finished` 로 보일 수 있다(상세는 항상 `failed`). S-8 "목록은 S3 를 읽지 않는다"의 임시 예외(PM 56차 §3).
 - **선택 칸 `copyright.check_status`(PM 57차 결정):** 실패 결과에만, 저작권을 요청했고 저장된 원본으로 검사 성패를 아는 경우에만 실린다. 값은 `"checked"`(검사는 유효하게 끝났고 결과는 제공하지 않음)·`"failed"`(검사 실패). 지금은 과거 `partial` 작업을 조회 때 실패로 읽는 경우에만 실리고, DB 상태가 `failed` 인 작업은 원본을 읽지 않으므로 칸이 없다. `status`·`level`·`suggestion` 과 그 허용 값은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
 - **선택 칸 `copyright.music_checked`(PM 62차 결정):** 저작권 검사가 끝난 결과(`status: "ok"`)에서 엔진이 음악 분석을 끈 채 검사했다고 기록한 경우에만 `false` 로 실린다. 뜻은 "영상 속 음악은 검사하지 않았다"이며, 이때 `level: "SAFE"` 를 음악까지 안전하다는 뜻으로 표시하면 안 된다. **`true` 는 보내지 않는다** — 엔진의 `music_enabled: true` 는 설정값이고 음악 분석기가 실패해도 true 라서 검사 완료의 증거가 아니다. 칸이 없으면 "모름"이다(기록이 없는 과거 결과 포함). `status`·`level`·`suggestion` 은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
+- **선택 칸 `copyright.music_check`(PM 110차 U-5 채택, 미배포):** `{"scope": "done"|"no_audio"|"off"|"failed"|"unknown"}`. 저작권을 요청한 결과에만 실린다. `done` 은 엔진이 음악 검사를 끝냈다고 적었고 저작권 검사도 유효할 때만이며 "음악이 안전하다"는 뜻이 아니다. `no_audio` 는 검사할 소리가 없음, `off` 는 꺼 둠·설정 없음, `failed` 는 켰지만 끝내지 못함, `unknown` 은 기록 없음(옛 엔진)이거나 저작권 검사 전체가 실패함. 칸이 없거나 모르는 값이면 화면은 `unknown` 으로 읽는다. `music_checked` 는 그대로 두며, 둘이 어긋나면 완료로 읽지 않는다.
+  - 음악 검사가 `off`·`failed` 이면 저작권 항목의 `item_scopes` 와 `check_summary.scope` 는 `partial` 이고 완료 문장을 싣지 않는다(PM 110차 U-1c). 저작권 등급과 위험 구간은 그대로다.
 - **음악 검사와 종합 저작권(PM 96차 3절, 후보 — 미배포):** 음악을 검사하지 못한 결과의 `level: "SAFE"` 는 화면만 본 등급이다. 종합 저작권 SAFE 나 검사 완료의 근거로 쓰지 않는다.
   - 꺼 둠·설정 없음(`music_enabled: false`, `music_check.status: disabled·not_configured`): `level` 은 호환용으로 남고 `music_checked: false`, `check_summary.scope: "partial"`, `not_covered` 에 음악 줄과 문장이 실린다. 80차의 "요청하신 검사를 완료했습니다"는 이 경우 쓰지 않는다.
   - 켰는데 마치지 못함(그 밖의 상태, `incomplete: true`): `SAFE` 대신 `copyright.status: "failed"`, `level: null`. 찾은 위험 등급은 그대로 준다.
@@ -66,6 +68,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 검사 실패 | `status: "failed"` (이 칸 없음) |
 | 정책상 제공하지 않는 검사 | `not_covered` 의 `reason: "not_provided"` — `check` 는 `music`, `media`(소리·썸네일 등 보지 않는 매체, PM 83차), `items`(제외 항목은 `coverage.excluded_items`) |
 | 고객이 요청하지 않은 검사 | `not_covered` 의 `{"check": "copyright", "reason": "not_requested"}` |
+| 장르에 적용하지 않는 검사(PM 110차 U-7, 미배포) | `not_covered` 의 `{"check": "genre", "reason": "not_applicable", "message"}`. 다른 빈 곳이 있어도 함께 실린다. 그것 말고 빈 곳이 없는 항목의 `item_scopes` 줄은 `{"scope": "partial", "not_applicable_only": true}` 이고 화면은 SAFE 를 붙이지 않는다. 이 사유만으로 `scope` 를 내리지 않는다. 근거는 엔진의 `out_of_set_labels` 뿐이며 기록이 없는 옛 결과에는 없다. 공통 필수 라벨의 누락은 제외가 아니라 `required_missing` 이다 |
 | 검사 범위를 알 수 없음 | `scope: "unknown"`, 또는 이 칸이 없음(옛 API) |
 
 - **"모두 검사를 마쳤습니다"는 `all_checked: true` 일 때만 쓴다.** 음악 검사가 꺼진 결과, 저작권을 요청하지 않은 결과, 범위를 모르는 옛 결과는 모두 `false` 다.

@@ -309,6 +309,9 @@
     "suggestion": {
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
+    },
+    "music_check": {
+     "scope": "unknown"
     }
    },
    "error": null,
@@ -964,7 +967,10 @@
     "requested": true,
     "status": "ok",
     "level": "SAFE",
-    "suggestion": null
+    "suggestion": null,
+    "music_check": {
+     "scope": "unknown"
+    }
    },
    "error": {
     "code": "ANALYSIS_INCOMPLETE",
@@ -1280,7 +1286,10 @@
     "requested": true,
     "status": "failed",
     "level": null,
-    "suggestion": null
+    "suggestion": null,
+    "music_check": {
+     "scope": "unknown"
+    }
    },
    "error": {
     "code": "COPYRIGHT_FAILED",
@@ -1596,7 +1605,10 @@
     "requested": true,
     "status": "ok",
     "level": "SAFE",
-    "suggestion": null
+    "suggestion": null,
+    "music_check": {
+     "scope": "unknown"
+    }
    },
    "error": {
     "code": "REFERENCE_INCOMPLETE",
@@ -1972,7 +1984,10 @@
     "requested": true,
     "status": "ok",
     "level": "SAFE",
-    "suggestion": null
+    "suggestion": null,
+    "music_check": {
+     "scope": "unknown"
+    }
    },
    "error": {
     "code": "ANALYSIS_INCOMPLETE",
@@ -2332,7 +2347,10 @@
     "requested": true,
     "status": "ok",
     "level": "SAFE",
-    "suggestion": null
+    "suggestion": null,
+    "music_check": {
+     "scope": "unknown"
+    }
    },
    "error": {
     "code": "ANALYSIS_INCOMPLETE",
@@ -3447,6 +3465,9 @@
     "suggestion": {
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
+    },
+    "music_check": {
+     "scope": "unknown"
     }
    },
    "error": {
@@ -3860,7 +3881,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -4274,7 +4298,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -4688,7 +4715,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -5102,7 +5132,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -5516,7 +5549,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -5936,7 +5972,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -6349,6 +6388,9 @@
     "suggestion": {
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
+    },
+    "music_check": {
+     "scope": "done"
     }
    },
    "error": null,
@@ -6755,7 +6797,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -7179,7 +7224,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
@@ -7617,7 +7665,10 @@
      "action": "mute_or_replace",
      "text": "출처 표기와 사용 범위를 확인하세요"
     },
-    "music_checked": false
+    "music_checked": false,
+    "music_check": {
+     "scope": "off"
+    }
    },
    "error": null,
    "error_details": [],
