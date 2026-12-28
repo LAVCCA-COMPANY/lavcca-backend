@@ -758,8 +758,9 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
 
 def _suspected(gap) -> bool:
     """확인되지 않은 전사 누락인가: 소리는 있는데 받은 말이 오래 없음(transcript_skipped), 또는 이웃 조각의 전사만 근거인 누락(neighbor_heard).
-    이웃 조각만으로는 면제하지 않는다(PM 101차 2절 4항). 엔진 5fa9d61 은 이것을 transcript_truncated 로 적으므로 cause 도 본다."""
-    return isinstance(gap, dict) and (gap.get("reason") == "transcript_skipped" or gap.get("cause") == "neighbor_heard")
+    이웃 조각만으로는 면제하지 않는다(PM 101차 2절 4항). 엔진 5fa9d61 은 이것을 transcript_truncated 로 적으므로 cause 도 본다.
+    파일이 끊겨 그 뒤에 말이 있었는지 모르는 것(file_cut)도 같다 — 파일 손상만으로는 면제하지 않는다(PM 105차 5항). 빠진 길이를 아는 누락에는 엔진이 이 표시를 붙이지 않는다."""
+    return isinstance(gap, dict) and (gap.get("reason") == "transcript_skipped" or gap.get("cause") in ("neighbor_heard", "file_cut"))
 
 
 def _for_quota(out: dict, report: dict) -> dict:

@@ -2625,3 +2625,25 @@ def test_a_withdrawn_safe_without_a_transcript_gap_is_refused():
     rep["risk_scoring"]["items"]["A04"].update(level="UNKNOWN", judged_level="SAFE")
     with pytest.raises(cr.ConversionError):
         cr.build(job, rep, jr)
+
+
+# ── PM 105차 5항: 파일 손상만으로는 한도를 면제하지 않는다 ────────────────────────────────
+CUT = {"start": 40, "end": None, "reason": "audio_unreadable", "cause": "file_cut"}
+KNOWN = {"start": 40, "end": 60, "reason": "audio_unreadable"}
+
+
+@pytest.mark.parametrize("gaps,levels,meta,want", [
+    ([], {"A05": "ALERT"}, LOST, False), ([CUT], {"A05": "ALERT"}, LOST, False),            # Tier2 만 유실 + 위험 = 차감. 파일이 끊긴 것은 더하지도 빼지도 않는다
+    ([KNOWN], {"A05": "ALERT"}, LOST, True), ([CUT, KNOWN], {"A05": "ALERT"}, LOST, True),  # 실제로 빠진 말이 확인되면 기존 면제
+    ([], {}, LOST, True), ([CUT], {}, LOST, True),                                          # 위험 없이 응답만 유실 = 기존 면제
+    ([CUT], {}, {}, False), ([CUT], {"A05": "ALERT"}, {}, False), ([KNOWN], {}, {}, False), # 파일 쪽 까닭뿐이면 차감
+])
+def test_a_cut_file_alone_never_exempts(gaps, levels, meta, want):
+    out, job, rep, jr = _half(levels, False, FULL, "LLM_RESULT_UNKNOWN: x" if meta else "NATAM 일부 미검사: x" if gaps else None, meta, transcript_gaps=gaps)
+    for c, v in rep["risk_scoring"]["items"].items():
+        if gaps and c != "B03" and v["level"] == "SAFE":
+            v.update(level="UNKNOWN", judged_level="SAFE")
+    rep["risk_scoring"]["evaluation_status"] = "partial" if gaps else "ok"
+    out = cr.build(job, rep, jr)
+    assert (cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)) is want
+    assert not gaps or not any(i["level"] == "SAFE" for i in out["items"] if i["item_id"] != cr.ITEM_ID["B03"])
