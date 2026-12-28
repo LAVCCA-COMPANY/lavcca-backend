@@ -784,6 +784,17 @@ def _for_quota(out: dict, report: dict) -> dict:
         {**i, "check_status": "checked", "level": was(code[i["item_id"]])} if i["item_id"] in back else i for i in out["items"]]}
 
 
+def _lost_only_c(report: dict) -> bool:
+    """잃은 응답이 기록용 C축의 판정(또는 거기에 Tier2 까지)뿐이라고 엔진이 적었나(PM 108차). 하나라도 축을 모르거나 다른 단계면 False."""
+    meta = report["meta"] if isinstance(report.get("meta"), dict) else {}
+    events = meta.get("llm_result_unknown")
+    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        return False
+    rest = [e for e in events if (e.get("stage"), e.get("axis")) != ("risk", "C")]
+    return len(rest) < len(events) and (not rest or _proven_stages(
+        {**report, "meta": {**meta, "llm_result_unknown": rest}}, "llm_result_unknown", False, False) == {"tier2"})
+
+
 def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 미완료인가 — 공급자 응답 유실, 또는 저작권 검사만 시스템 원인으로 못 끝냄.
     저작권만 못 끝냈을 때는 유효한 A·B 판정이 하나라도 있으면 False(PM 92차). 응답 유실 예외는 그대로다(87차) — 말을 모두 못 봤고 화면 위험만 준 결과는 뺀다(91차 C25).
@@ -810,7 +821,9 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     c_only = bool(cov["reference_incomplete_items"]) and not missing and not _half_seen(report) \
         and all(isinstance(axes.get(a), dict) and axes[a].get("incomplete") is False for a in AXIS_NAME)
     more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps") and not c_only
-    if not more and not set(missing) - {ITEM_ID["B03"]} and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} \
+    # 잃은 응답이 기록용 C축인 것도 같다(PM 108차) — 엔진이 어느 축인지 적었을 때만. 축 기록이 없으면(옛 엔진) 면제 그대로
+    if not more and not set(missing) - {ITEM_ID["B03"]} \
+            and (_proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} or c_only and _lost_only_c(report)) \
             and any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"]):
         return False
     if err.startswith("LLM_RESULT_UNKNOWN") or meta.get("llm_result_unknown"):

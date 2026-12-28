@@ -2698,3 +2698,50 @@ def test_a_failed_axis_without_a_matching_record_still_hides_everything(change):
     by, _, exempt = _axis_down("B", change)
     risk_lost = {"stage": "risk"} in change.get("llm_result_unknown", [])   # 판정 단계의 유실은 사유가 붙은 항목까지만 영향을 준다(기존 규칙)
     assert exempt and ((by["A05"]["level"] == "SAFE") is risk_lost)
+
+
+# ── PM 108차: 기록용 C축의 답만 잃은 결과의 한도 ─────────────────────────────────────
+C_LOST, T2_LOST = {"stage": "risk", "reason": "CLIENT_TIMEOUT", "axis": "C"}, {"stage": "tier2"}
+
+
+def _c_lost(levels, events, change=None):
+    """C축 호출이 응답 유실로 통째 실패한 결과(엔진 9bbf79b 의 모양). → 한도 면제 여부"""
+    _, job, rep, jr = _half(levels, False, FULL, "LLM_RESULT_UNKNOWN: x", {"llm_result_unknown": events, "natam_failed_axes": ["C"]})
+    sc, down = rep["risk_scoring"], [c for c in cr.ITEMS if cr.ITEMS[c][0] == "C"]
+    for c in down:
+        sc["items"][c].update(status="NOT_CHECKED", status_reason="evaluation_failed", level="UNKNOWN", checked_labels=[])
+    sc.update(evaluation_status="partial", axes={a: {"incomplete": a == "C", "incomplete_items": down if a == "C" else []} for a in "ABC"})
+    (change or (lambda *_: None))(sc, job, jr, rep)
+    out = cr.build(job, rep, jr)
+    assert out["status"] == "partial" and not any(i["level"] for i in out["items"] if i["axis"] == "C")
+    return cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+
+
+@pytest.mark.parametrize("events,exempt", [
+    ([C_LOST], False), ([C_LOST, C_LOST], False), ([C_LOST, T2_LOST], False),
+    ([{**C_LOST, "axis": "A"}], True), ([{**C_LOST, "axis": "visual"}], True), ([{**C_LOST, "axis": "c"}], True), ([{**C_LOST, "axis": ["C"]}], True),
+    ([{"stage": "risk"}], True), ([C_LOST, {"stage": "risk"}], True), ([C_LOST, {**C_LOST, "axis": "B"}], True),
+    ([C_LOST, {"stage": "genre"}], True), ([{**C_LOST, "stage": "transcribe"}], True)])
+def test_losing_only_the_reference_axis_is_charged_when_a_valid_risk_was_given(events, exempt):
+    """A·B 위험을 준 결과만 차감. 어느 축인지 모르거나 다른 것도 잃었거나 위험이 없으면 면제 그대로."""
+    assert _c_lost({"A05": "ALERT"}, events) is exempt and _c_lost({}, events) is True
+
+
+@pytest.mark.parametrize("change", [
+    lambda sc, job, jr, rep: sc["axes"]["B"].update(incomplete=True),
+    lambda sc, job, jr, rep: sc.pop("axes"),
+    lambda sc, job, jr, rep: rep["meta"].update(screen_coverage=PART),
+    lambda sc, job, jr, rep: sc.update(transcript_gaps=[KNOWN], axes={a: {**v, "incomplete": True, "transcript_gaps": True} for a, v in sc["axes"].items()}),
+    lambda sc, job, jr, rep: sc["items"]["A04"].update(status="UNCERTAIN", level="UNKNOWN"),
+], ids=["B 미완료", "축 기록 없음", "화면 일부", "전사 누락", "A 항목 판정 불가"])
+def test_losing_the_reference_axis_next_to_a_required_gap_stays_exempt(change):
+    assert _c_lost({"A05": "ALERT"}, [C_LOST], change) is True
+
+
+def test_losing_the_reference_axis_with_a_system_copyright_failure_stays_exempt():
+    def no_copyright(sc, job, jr, rep):
+        job["include_copyright"] = True
+        jr.update({k: v for k, v in _engine(cr_ok=False)[1].items() if k.startswith("copyright")}, copyright_fail_reason="timeout")
+        rep["copyright"] = {"status": "failed"}
+        sc["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_failed", level="UNKNOWN")
+    assert _c_lost({"A05": "ALERT"}, [C_LOST], no_copyright) is True
