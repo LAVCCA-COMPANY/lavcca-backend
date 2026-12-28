@@ -1,4 +1,5 @@
 """같은 분석 요청은 공급자에 한 번만(PM 88차). signer 의 실제 처리 함수를 쓰고 Proxy 는 가짜다 — 외부 연결·과금 없음."""
+import http.client
 import io
 import json
 import sys
@@ -50,7 +51,7 @@ OK = (200, {}, b'{"candidates":[]}')
 
 
 @pytest.mark.parametrize("first", [OK, GOOGLE[400], GOOGLE[429], GOOGLE[500], GOOGLE[503], refusal("UPSTREAM_ERROR", 504), (502, {}, b"Internal Server Error"),
-                                   (200, {}, b""), TimeoutError("t"), ConnectionResetError()], ids=str)
+                                   (200, {}, b""), TimeoutError("t"), ConnectionResetError(), http.client.IncompleteRead(b"x", 9)], ids=str)
 def test_a_request_that_may_have_reached_the_provider_is_never_sent_again(signer, first):
     signer(first)
     code, body = signer(OK)
@@ -106,7 +107,8 @@ def refused_reason(got):
 
 
 @pytest.mark.parametrize("path", [GEN, EMBED, VISION])
-@pytest.mark.parametrize("bad", [GOOGLE[429], GOOGLE[500], GOOGLE[503], refusal("UPSTREAM_ERROR", 504), (502, {}, b"Internal Server Error"), TimeoutError("t")], ids=str)
+@pytest.mark.parametrize("bad", [GOOGLE[429], GOOGLE[500], GOOGLE[503], refusal("UPSTREAM_ERROR", 504), (502, {}, b"Internal Server Error"), TimeoutError("t"),
+                                 http.client.IncompleteRead(b"x", 9)], ids=str)
 def test_unclear_billing_stops_every_new_paid_request_of_the_job(signer, path, bad):
     """PM 95차 C44: LLM·임베딩에서 나면 유료 요청을 모두, Vision 에서 나면 Vision 만 멈춘다. 상태 기록은 계속 나간다."""
     signer(bad, path=path)

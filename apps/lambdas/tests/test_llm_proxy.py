@@ -4,6 +4,7 @@ PM 요구: 작업 소유권 검증(4겹), Proxy 우회 방지(키 헤더 미전�
 (gate 결과를 HTTP 로 정확히 — 예산·중단은 403 으로 엔진 재시도를 막는다), 공용 격리(상태 기록은 sandbox·그 작업·그 시도만).
 DB 쪽 의미(잠금·상한·중복·정산)는 infra/supabase/tests/0012_test.sql·run_isolated_0012.sh.
 """
+import http.client
 import base64
 import io
 import json
@@ -412,7 +413,7 @@ def test_unknown_billing_keeps_the_reservation(w, st, body):
     assert "x-lavcca-billing" not in r["headers"]
 
 
-@pytest.mark.parametrize("exc", [TimeoutError("t"), urllib.error.URLError("down"), ConnectionResetError()])
+@pytest.mark.parametrize("exc", [TimeoutError("t"), urllib.error.URLError("down"), ConnectionResetError(), http.client.IncompleteRead(b"x", 9)])
 def test_no_response_records_failed_max(w, exc):
     w.gem.raise_on_gen = exc
     r = llm_proxy.handler(ev())

@@ -50,6 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 
 import jobtoken
 from jobmsg import ATTEMPT_ID_RE, JOB_ID_RE
@@ -563,7 +564,7 @@ def generate(ctx: dict, model: str, body: bytes, headers: dict, context=None) ->
         st, raw = _gemini(model, "countTokens", ct, timeout=30, key=key)
         d = json.loads(raw) if st == 200 else None
         n_in = d.get("totalTokens") if isinstance(d, dict) else None
-    except (OSError, ValueError):
+    except (OSError, HTTPException, ValueError):
         st, n_in = 0, None
     if not isinstance(n_in, int) or n_in < 0:
         _log(job=ctx["job"], call=call_id, code="COUNT_TOKENS_FAILED", http=st)
@@ -610,7 +611,7 @@ def _call_and_record(ctx: dict, call_id: str, model: str, method: str, req: dict
     status, cost, usage = "failed", None, {}
     try:
         st, raw = _gemini(model, method, req, timeout=max(5.0, min(600.0, _remaining_sec(context) - 20)), key=key)
-    except (OSError, ValueError) as e:    # 타임아웃·연결 끊김: 과금 여부 모름 → failed(최악값)
+    except (OSError, HTTPException, ValueError) as e:    # 타임아웃·연결 끊김(본문 중간 포함): 과금 여부 모름 → failed(최악값)
         _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__, billing="unknown", **tags)
         st, out = None, _err(504, "UPSTREAM_ERROR")
     if st is not None:
@@ -714,7 +715,7 @@ def vision(ctx: dict, body: bytes, headers: dict) -> dict:
         out = {"statusCode": st, "headers": {"content-type": "application/json"}, "body": raw.decode("utf-8", "replace")}
     except urllib.error.HTTPError as e:
         st, out = e.code, _err(e.code if e.code in REASONS else 502, "VISION_HTTP_ERROR")
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+    except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError) as e:
         out = _err(504, "UPSTREAM_ERROR")
         _log(job=ctx["job"], call=call_id, code="UPSTREAM_ERROR", err=type(e).__name__, billing="unknown")
     try:

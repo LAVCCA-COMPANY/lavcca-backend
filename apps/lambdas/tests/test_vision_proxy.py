@@ -1,4 +1,5 @@
 """공용 Proxy 의 Vision 경로(0024)와 signer·워커 연결. Google·AWS·Supabase 호출 없음(전부 가짜). 횟수·예약의 의미는 run_isolated_0024.sh."""
+import http.client
 import io
 import json
 import socket
@@ -85,7 +86,8 @@ def test_ledger_down_before_send_is_never_sent(vw, monkeypatch):
     ((503, {}), None, 503, 503), ((403, {}), None, 403, 403), ((418, {}), None, 502, 418),
     ((200, {"responses": [{"error": {"code": 14}}]}), None, 200, 200),   # 200 이어도 그림별 오류
     ((200, b"not json"), None, 504, 200), ((200, {"responses": []}), None, 504, 200),
-    (None, TimeoutError("t"), 504, None), (None, urllib.error.URLError("reset"), 504, None)])
+    (None, TimeoutError("t"), 504, None), (None, urllib.error.URLError("reset"), 504, None),
+    (None, http.client.IncompleteRead(b"x", 9), 504, None)])
 def test_error_or_lost_answer_is_unknown_and_sent_once(vw, reply, exc, http, recorded):
     vw.reply, vw.exc = reply, exc
     assert go()["statusCode"] == http and len(vw.sent) == 1

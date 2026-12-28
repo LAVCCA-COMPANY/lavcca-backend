@@ -22,6 +22,7 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 """
 import contextlib
 import hashlib
+import http.client
 import http.server
 import itertools
 import json
@@ -225,7 +226,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         LINE.refused(me)
                 finally:
                     LINE.leave(me)
-        except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
+        except (OSError, http.client.HTTPException) as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃, 본문이 중간에 끊김 IncompleteRead 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
             kind = "SIGNER_UPSTREAM" if paid else "db"
             if paid:

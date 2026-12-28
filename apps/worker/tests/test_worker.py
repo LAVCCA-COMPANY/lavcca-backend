@@ -549,7 +549,7 @@ def test_sigterm_before_engine_start_can_be_rerun(tmp_path, monkeypatch):
     assert (code, res["status"]) == (75, "retry_later")
 
 
-def test_run_interrupted_by_sigterm(tmp_path, monkeypatch):
+def test_run_interrupted_by_sigterm(tmp_path, monkeypatch, capsys):
     import signal
 
     def analyze(out):
@@ -559,6 +559,7 @@ def test_run_interrupted_by_sigterm(tmp_path, monkeypatch):
     before = signal.getsignal(signal.SIGTERM)
     code, res = _run(tmp_path, monkeypatch)
     assert (code, res["status"]) == (1, "failed") and res["error"].startswith("태스크 중지 요청(SIGTERM)")   # PM 61차: 과금 여부 모름
+    assert "→ retry_later" not in capsys.readouterr().out   # 실패로 끝났는데 RetryLater 알람이 울리지 않는다
     assert worker._last_deadline.interrupted
     assert signal.getsignal(signal.SIGTERM) == before      # 처리기는 원래대로
     assert worker._last_deadline._hard.finished.is_set()    # 강제 종료 타이머 취소

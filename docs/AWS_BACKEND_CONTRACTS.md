@@ -479,7 +479,7 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 |---|---|---|---|
 | `lavcca-llm-proxy-upstream-error` | `LlmUpstreamError` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용 Proxy) · `"UPSTREAM_ERROR"` — 사건당 로그 1줄(`code=UPSTREAM_ERROR`) | 5분 합 > 0 |
 | `lavcca-llm-signer-upstream` | `LlmSignerUpstream` | `/lavcca/dev/sandbox-worker` 의 signer 스트림 · `"signer upstream SIGNER_UPSTREAM"` — LLM 경로만(상태 기록 실패는 `signer upstream db`, 안 셈) | 5분 합 > 0 |
-| `lavcca-llm-proxy-db-unavailable` | `DbUnavailable` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용) · `{ $.proxy.err = "db *" }` — DB 연결 실패·끊김·시간 초과 | 5분 합 > 0 |
+| `lavcca-llm-proxy-db-unavailable` | `DbUnavailable` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox), `PublicLlmProxy=true`면 `lavcca-dev-public-llm-proxy`도 · `{ $.proxy.err = "db *" }` — DB 연결 실패·끊김·시간 초과 | 5분 합 > 0 |
 
 #### DB 연결 실패 알람 운영 절차 (`lavcca-llm-proxy-db-unavailable`, PM 56차 D56-06 — 코드만, 적용은 별도 승인)
 

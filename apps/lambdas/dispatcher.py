@@ -64,6 +64,7 @@ Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sa
 import json
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -365,13 +366,18 @@ def _release(job_id: str, reason: str) -> None:
 
 
 def _bind(job_id: str, attempt_id: str) -> None:
-    """태스크가 떴거나 떴을 수 있다 — 예약을 이 시도에 묶는다. 실패는 로그만: 정산이 늦게 묶고, 그것도 없으면 sweep 이 전액 정산."""
-    try:
-        r = supabase().rpc("lavcca_budget_bind", {"p_job_id": job_id, "p_attempt_id": attempt_id})
-        if not (isinstance(r, dict) and r.get("ok")):
-            print(f"예약 묶기 거부: {job_id} {r}")
-    except Exception as e:
-        print(f"예약 묶기 실패(정산·sweep 이 처리): {job_id} {type(e).__name__}")
+    """태스크가 떴거나 떴을 수 있다 — 예약을 이 시도에 묶는다. 실패는 로그만: 정산이 늦게 묶고, 그것도 없으면 sweep 이 전액 정산.
+    오류면 한 번 더 부른다: 묶이지 않으면 Proxy 가 워커의 모든 요청을 거부해 작업이 실패한다. 이미 묶였으면 DB 가 ALREADY_BOUND 로 답한다."""
+    for last in (False, True):
+        try:
+            r = supabase().rpc("lavcca_budget_bind", {"p_job_id": job_id, "p_attempt_id": attempt_id})
+            if not (isinstance(r, dict) and r.get("ok")):
+                print(f"예약 묶기 거부: {job_id} {r}")
+            return
+        except Exception as e:
+            print(f"예약 묶기 실패({'정산·sweep 이 처리' if last else '한 번 더'}): {job_id} {type(e).__name__}")
+            if not last:
+                time.sleep(1)
 
 
 def _try_bind_last_run(job: dict) -> bool | None:
@@ -434,6 +440,7 @@ def dispatch(event, context=None):
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
+            before = claimed[0].get("error")   # 잡기 전 값(재투입 표시 등) — RunTask 가 거부되면 되돌린다
             # S-7(PM 2026-12-21): 고객 작업은 워커에서도 900초. 옛 워커 이미지는 이 인자를 몰라 시작에 실패한다 →
             # 워커 이미지가 바뀐 뒤에만 켠다(장르 스위치와 같은 방식). 꺼져 있어도 API 제출 검사(900초)는 동작한다
             if claimed[0].get("user_id") and customer_limit:
@@ -488,7 +495,8 @@ def dispatch(event, context=None):
                 if _jobs(job_id, "eq.running", _failed(f"워커 시작 실패: {type(e).__name__}"[:500]), attempt_id):
                     _release(job_id, f"dispatch_failed:{type(e).__name__}")
             else:
-                _jobs(job_id, "eq.running", {"status": "queued"}, attempt_id)   # 다음 재시도가 다시 잡을 수 있게
+                # 다음 재시도가 다시 잡을 수 있게. 뜨지 않은 것이 확실하므로 LAUNCH_MARK 를 잡기 전 값으로 되돌린다 — 남으면 reconcile 이 뜬 작업으로 보고 예약을 전액으로 닫는다
+                _jobs(job_id, "eq.running", {"status": "queued", "error": before}, attempt_id)
             print(f"RunTask 실패({'마지막, failed' if last else '재시도'}): {job_id} {type(e).__name__}: {e}")
             if not swapped:   # 바꿔 잡은 작업은 자기 메시지가 다시 시도한다
                 failures.append({"itemIdentifier": rec["messageId"]})

@@ -993,9 +993,9 @@ def run_job(args) -> dict:
                 what = "Tier2 판정 보류: " + ", ".join(held_reasons) + " — 자동 재실행 안 함"
                 result["error"] = (f"{result['error']}. {what}" if result.get("error") else what)[:500]
     except WorkerInterrupted as e:
-        print(f"⛔ {e.reason} → {e.status}")
         # PM 61차 3절: 엔진이 시작된 뒤 중지되면 보낸 호출의 과금 여부를 모른다 → 다시 돌리지 않는다
         result["status"] = "failed" if engine_started else e.status
+        print(f"⛔ {e.reason} → {result['status']}")   # 알람(RetryLater)이 이 문구를 센다 — 실제로 남는 상태를 찍는다
         result["error"] = e.reason
     except Exception as e:
         traceback.print_exc()
