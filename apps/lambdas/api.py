@@ -72,7 +72,7 @@ VIDEO_EXTS = set(MIME)
 CUSTOMER_FILES = ()
 INTERNAL_FILES = ("report.pdf", "report.md", "_internal/report.json")   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
 JOB_PATH_RE = re.compile(r"^/jobs/([A-Za-z0-9_-]{1,64})(?:/(submit|files|cancel|result))?\Z")
-CUSTOMER_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error,report_prefix"
+CUSTOMER_JOB_FIELDS = "id,status,input_name,include_copyright,created_at,submitted_at,started_at,finished_at,error,report_prefix,input_bytes"
 DISPLAY_STATUS = {"uploading": "waiting_upload", "queued": "queued", "running": "analyzing", "ok": "done",
                   "partial": "done_partial", "failed": "failed", "retry_later": "failed",
                   "canceled": "canceled"}   # 계약 r3.4 §2-1 + canceled(M3, PM 2026-12-21)
@@ -636,6 +636,7 @@ def job_status(user, job_id):
     error, display = customer_result.job_error(st, job.get("error")), DISPLAY_STATUS[st]
     if st == "retry_later":   # M2(PM 2026-12-21 4차): 고객 작업은 다시 돌지 않는다 — 최종 실패. /result 와 같은 뜻(DB 는 그대로)
         st = "failed"
+    size, seconds = job.get("input_bytes"), None   # 확인된 값만(PM 133차). 크기 = 제출 때 서버가 잰 값, 길이 = 만들어진 결과의 값. 모르거나 비정상이면 null
     if st in ("ok", "partial"):
         _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 상태 조회도 거부(500)
         try:
@@ -649,6 +650,7 @@ def job_status(user, job_id):
                 return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
             out = customer_result.build(job, report, jr)
             st, error, display = out["status"], out["error"], DISPLAY_STATUS[out["status"]]   # R2: 작업 상태 = 결과 상태
+            seconds = out["video"]["duration_sec"]
         except customer_result.LegacyResult:
             # D6: 구 엔진 작업은 끝난 상태 유지(PM 2026-12-21). 이전 형식 안내는 /result 409 LEGACY_RESULT
             if st == "partial":   # 부분 분석은 error 없이 보이지 않는다(§2-1)
@@ -663,6 +665,8 @@ def job_status(user, job_id):
                        "input_name": job.get("input_name"), "source_id": None,
                        "include_copyright": job["include_copyright"],
                        **{k: job.get(k) for k in ("created_at", "submitted_at", "started_at", "finished_at")},
+                       "size_bytes": size if type(size) is int and size > 0 else None,
+                       "duration_sec": seconds if seconds is not None and seconds > 0 else None,
                        "risk_model": None,   # ai#49: 엔진·라벨 버전은 고객에게 내보내지 않는다(운영 기록 = _internal/report.json). 웹 검증 때문에 키는 남긴다
                        "error": error})
 
