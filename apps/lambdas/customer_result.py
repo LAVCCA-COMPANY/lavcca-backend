@@ -348,6 +348,27 @@ def _num(v) -> bool:
     return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and math.isfinite(v))
 
 
+def _music_gap(cr) -> str | None:
+    """음악 검사를 마치지 못했나: "off" 꺼 둠·설정 없음, "failed" 켰는데 끝내지 못함, "unknown" 기록 없음(옛 엔진), None 마쳤거나 검사할 소리가 없음."""
+    if not isinstance(cr, dict):
+        return "unknown"
+    mc = cr.get("music_check")
+    if cr.get("music_enabled") is False or isinstance(mc, dict) and mc.get("status") in ("disabled", "not_configured"):
+        return "off"
+    if "music_check" not in cr:
+        return "unknown"
+    done = isinstance(mc, dict) and mc.get("status") in ("found", "not_found", "not_applicable") and mc.get("incomplete") is False
+    return None if done else "failed"
+
+
+def _music_scope(cr, status) -> str:
+    """고객 응답 copyright.music_check.scope: done·no_audio·off·failed·unknown. done 은 엔진이 끝냈다고 적은 때만이고 "음악이 안전하다"는 뜻이 아니다."""
+    gap = _music_gap(cr)
+    if gap is None and status != "ok":
+        return "unknown"   # 저작권 검사 전체가 실패한 결과에서 음악만 끝냈다고 알리지 않는다
+    return gap or ("no_audio" if cr["music_check"]["status"] == "not_applicable" else "done")
+
+
 def _copyright(job, report, job_result) -> dict:
     """§3-5 ①~③ 순서."""
     requested = job.get("include_copyright")
@@ -372,11 +393,12 @@ def _copyright(job, report, job_result) -> dict:
            "suggestion": _suggest(COPYRIGHT_SUGGESTION, level, None, False) if level in RISKY else None}
     # B18 분리(PM 62차): 음악 검사를 끈 채 나온 결과를 음악까지 안전하다고 읽지 않게 한다. false 만 싣는다 —
     # 엔진의 music_enabled=true 는 설정값이라 검사가 끝났다는 증거가 아니다(음악 분석기가 실패해도 true). 칸이 없으면 모름
-    # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다
-    mc = cr.get("music_check", {"status": "found", "incomplete": False}) if status == "ok" else None
-    if status == "ok" and (cr.get("music_enabled") is False or not isinstance(mc, dict)
-                           or mc.get("status") not in ("found", "not_found") or mc.get("incomplete") is not False):
+    # PM 70차 6절: 새 엔진은 검사 상태(music_check.status)를 적는다 — 켰어도 끝까지 검사한 것(found·not_found)이 아니면 검사하지 않은 것이다.
+    # not_applicable = 소리가 없어 검사할 음악이 없음 → 못 한 검사가 아니다
+    if status == "ok" and _music_gap(cr) in ("off", "failed"):
         out["music_checked"] = False
+    if requested:
+        out["music_check"] = {"scope": _music_scope(cr, status)}
     return out
 
 
@@ -1113,9 +1135,9 @@ def _check_summary(out, report, unexplained=False) -> dict:
     todo = [i for i in out["items"] if i["check_status"] in INCOMPLETE]   # B03 의 미완료는 늘 저작권 검사를 다 못 한 것이다
     screen, rec = (out.get("screen_coverage") or {}).get("scope"), (report.get("meta") or {}).get("screen_coverage")
     copyright_, raw = out["copyright"], report.get("copyright") or {}
-    music_off = copyright_["status"] == "ok" and raw.get("music_enabled") is False
-    music_left = copyright_.get("music_checked") is False and not music_off
-    music_unknown = copyright_["status"] == "ok" and not music_off and "music_check" not in raw   # 음악 검사를 마쳤는지 적지 않던 엔진
+    gap = _music_gap(raw) if copyright_["status"] == "ok" else None
+    music_off, music_unknown = gap == "off", gap == "unknown"
+    music_left = gap in ("off", "failed")   # 꺼 둔 음악 검사도 못 본 것이다 — 완료로 요약하지 않는다(PM 96차 3절·110차 U-1c, 80차의 "요청하신 검사 완료" 대체)
     no_screen = isinstance(rec, dict) and rec.get("scope") == "no_screen"
     unasked, eng = _required_missing(report["risk_scoring"]), report["risk_scoring"]["items"]
     scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),
