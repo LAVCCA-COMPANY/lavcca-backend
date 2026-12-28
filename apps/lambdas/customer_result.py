@@ -187,6 +187,8 @@ GENRE_EXCLUDED_MSG = "이번 영상의 장르에 적용하지 않는 검사는 �
 REQUESTED_DONE_MSG = "요청하신 검사를 완료했습니다. 제공되지 않거나 요청하지 않은 검사 항목은 결과에 포함되지 않습니다."
 # 모든 장르에서 물어야 하는 공통 라벨(PM 12-23 11개 + PM 80차 A03L07·A03L08). 엔진 목록과 같아야 한다
 REQUIRED_LABELS = ("A02L02", "A02L07", "A03L01", "A03L06", "A03L07", "A03L08", "B01L02", "B01L03", "B01L05", "B02L01", "B02L03", "B02L05", "B04L04")
+SCREEN_LABELS = frozenset("""A01L08 A02L08 A03L07 A03L08 A06L02 A06L05 A06L06 A06L07 B01L06 B01L08 B02L07 B02L08 B04L07 B05L05 C02L06
+G01L01 G01L02 G02L05 G05L04 G08L02 G11L01 G11L03 G12L02""".split())   # 화면으로만 보는 라벨 전부. 엔진 risk_labels.visual_only 와 같아야 한다
 REQUIRED_SCREEN_LABELS = {"A03L07", "A03L08"}   # 그중 화면(M03)만 보는 것. 화면이 없는 파일에는 적용되지 않는다
 
 COVERAGE_KEYS = {"status", "incomplete_items", "reference_incomplete_items", "excluded_items"}
@@ -448,7 +450,7 @@ def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
         raise ConversionError(f"{code}: hold_count 형식")
     if v.get("level") == "UNKNOWN" and hold > 0:
         return "pending_review", "pending_review"
-    if v.get("level") not in LEVELS:   # 검사했다면서 등급이 없음 — SAFE·완전 분석으로 추정하지 않는다
+    if v.get("level") not in LEVELS and not (visual and v.get("level") == "UNKNOWN"):   # 화면을 못 봐 엔진이 SAFE 를 거둔 항목(PM 103차)은 아래에서 미완료로 낸다. 검사했다면서 등급이 없음 — SAFE·완전 분석으로 추정하지 않는다
         raise ConversionError(f"{code}: CHECKED 인데 등급 {v.get('level')!r}")
     if code == "B03" and why == "copyright_detector":
         if copyright_status != "ok":   # ⑦ 예외: 데이터 불일치 — 정상 검사·SAFE 로 내보내지 않는다
@@ -563,7 +565,7 @@ def _visual(scoring, version) -> tuple:
     status = visual.get("status") if isinstance(visual, dict) else None
     if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
         raise ConversionError("visual 형식")
-    expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames"}.get(status)
+    expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames", "ok": "screen_not_read"}.get(status)
     items = set()
     for code, v in scoring["items"].items():
         vu = v.get("visual_unchecked") if isinstance(v, dict) else None
@@ -587,6 +589,21 @@ def _visual(scoring, version) -> tuple:
         else:
             unscoped = True
     return status, items, unscoped
+
+
+def _half_seen(report) -> set:
+    """화면을 판정했지만 일부 구간은 보지 못한 결과에서, 화면으로만 보는 라벨이 있는 항목(PM 103차 2절). 나머지 항목은 그대로 둔다.
+    엔진의 항목 표시(visual_unchecked)가 없는 옛 결과도 범위 기록과 물어본 라벨로 찾는다."""
+    scoring, meta = report["risk_scoring"], report.get("meta")
+    vis, scan, cov = scoring.get("visual"), scoring.get("scan_scope"), meta.get("screen_coverage") if isinstance(meta, dict) else None
+    if not isinstance(vis, dict) or vis.get("status") != "ok":
+        return set()
+    frames, items = scan.get("frames") if isinstance(scan, dict) else None, scoring["items"]
+    marked = {c for c, v in items.items() if isinstance(v, dict) and v.get("visual_unchecked")}
+    cut, gap = isinstance(cov, dict) and cov.get("scope") == "partial", isinstance(frames, dict) and frames.get("status") == "partial"
+    asked = {c: v.get("checked_labels") for c, v in items.items() if isinstance(v, dict) and (cut or gap and _media_scope(scan, "frames", c[0]) == "partial")}
+    return marked | {c for c, x in asked.items() if (any(isinstance(y, str) and y in SCREEN_LABELS for y in x) if isinstance(x, list)
+                                                     else c in {y[:3] for y in SCREEN_LABELS})}   # 물어본 기록이 없으면 물었다고 본다
 
 
 def _axis(axis, items, unexplained=False) -> dict:
@@ -743,19 +760,25 @@ def _suspected(gap) -> bool:
     return isinstance(gap, dict) and (gap.get("reason") == "transcript_skipped" or gap.get("cause") == "neighbor_heard")
 
 
-def _without_suspicion(out: dict, report: dict) -> dict:
-    """한도를 판단할 때만 쓰는 결과: 누락 의심(_suspected) 때문에 못 끝낸 것으로 둔 항목을 의심이 없을 때의 상태로 되돌린다.
-    의심은 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다. 고객에게 보이는 결과는 바꾸지 않는다."""
+def _for_quota(out: dict, report: dict) -> dict:
+    """한도를 판단할 때만 쓰는 결과: 아래 까닭만으로 못 끝낸 것으로 둔 항목을 그 까닭이 없을 때의 상태로 되돌린다. 고객에게 보이는 결과는 바꾸지 않는다.
+    - 누락 의심(_suspected): 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다.
+    - 화면 일부 미검사(_half_seen): 등급 표시만 바꾼 것이라 한도는 전과 같다(PM 103차)."""
     scoring = report.get("risk_scoring") or {}
-    gaps = scoring.get("transcript_gaps") or []
-    if not gaps or not all(map(_suspected, gaps)):
+    gaps, code = scoring.get("transcript_gaps") or [], {v: k for k, v in ITEM_ID.items()}
+    unsure = {u["item"] for u in (scoring.get("visual") or {}).get("uncertain") or [] if isinstance(u.get("item"), str)}
+    half = _half_seen(report) - unsure   # 모델이 판정 불가로 답한 항목은 화면을 다 봤어도 미완료다
+    back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete" and gaps and all(map(_suspected, gaps))
+            or i["check_reason"] == "visual_incomplete" and code[i["item_id"]] in half}
+    if not back:
         return out
-    code = {v: k for k, v in ITEM_ID.items()}
-    back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete"}
     cov = {k: [r for r in v if r["item_id"] not in back] if isinstance(v, list) else v for k, v in out["coverage"].items()}
+
+    def was(c):
+        lv = scoring["items"][c].get("level")
+        return lv if lv in LEVELS else "SAFE" if c in half else None
     return {**out, "coverage": cov, "items": [
-        {**i, "check_status": "checked", "level": lv if (lv := scoring["items"][code[i["item_id"]]].get("level")) in LEVELS else None}
-        if i["item_id"] in back else i for i in out["items"]]}
+        {**i, "check_status": "checked", "level": was(code[i["item_id"]])} if i["item_id"] in back else i for i in out["items"]]}
 
 
 def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool:
@@ -764,7 +787,7 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     한도 도달과 입력 문제가 섞였거나, 못 끝낸 까닭을 모르면 False(보통의 부분 분석 — 차감)."""
     if out["status"] != "partial":
         return False
-    out = _without_suspicion(out, report)
+    out = _for_quota(out, report)
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
     # PM 91차 C25: 말 판정이 모두 실패했어도 화면에서 확인한 위험을 준 결과는 차감한다(응답 유실이 겹쳐도)
     if _speech_failed(report.get("risk_scoring") or {}) and any(h["axis"] in AXIS_NAME and h["item_id"] != ITEM_ID["B03"]
@@ -814,7 +837,7 @@ def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 입력 문제(전사 응답 잘림이 아닌 빈 구간)·모델의 판정 불가·
     실행 중 한도 도달(PM 결정 전)·원인 기록 없음이 섞이면 전처럼 차감한다. 공급자 응답 유실은 system_partial 이 다룬다.
     저작권 등급만 나온 결과도 면제 후보다(PM 84차, 86차의 '기존 정책 유지' 대체)."""
-    out = _without_suspicion(out, report)
+    out = _for_quota(out, report)
     if out["status"] != "partial" or _valid_ab(out, report):
         return False
     scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
@@ -915,6 +938,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     copyright_ = _copyright(job, report, job_result)
     # E-4: 화면을 못 봤다는 기록은 있는데 어느 항목인지 모른다 — 영향 범위를 모르면 전 축 보수 판정(hidden)
     vis_status, vis_items, visual_unscoped = _visual(scoring, version)
+    vis_items |= _half_seen(report)
     sound_only = _sound_only(report)
     if sound_only:
         vis_items, visual_unscoped = set(), False   # 원래 화면이 없는 파일이다 — 화면을 못 본 실패가 아니다(PM 84차 2절). 기록이 없으면 실패로 둔다
@@ -1288,6 +1312,8 @@ def _check_summary(out, report, unexplained=False, withheld=None) -> dict:
     scopes = {i["code"]: _item_scope(i, eng[i["code"]], unasked, report["risk_scoring"].get("scan_scope"),
                                      "no_screen" if no_screen else "partial" if screen in ("partial", "none") else screen or "unknown",
                                      "partial" if music_left else "unknown" if music_unknown else "full") for i in out["items"]}
+    half = _half_seen(report)
+    scopes.update({i["code"]: "partial" for i in out["items"] if i["code"] in half and i["check_reason"] == "visual_incomplete"})   # 판단을 못 한 것이 아니라 일부를 못 본 것이다
     scopes.update(withheld or {})
     offered = dict(scopes)
     held, touched = _tier2_unsure(report)

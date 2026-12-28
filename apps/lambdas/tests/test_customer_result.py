@@ -1466,6 +1466,9 @@ def _screen(cov, status="ok", stage=None, key="llm_result_unknown", unchecked=("
     return cr.build(dict(_job("j1"), error=None), rep, jr)
 
 
+SCREEN_ITEM_IDS = {cr.ITEM_ID[c] for c in ("A01", "A02", "A03", "A06", "B01", "B02", "B04", "B05", "C02")}   # 물어본 라벨 기록이 없을 때
+
+
 @pytest.mark.parametrize("cov,status,want", [
     ({"scope": "full", "max_gap_sec": 6.2, "last_checked_sec": 280}, "ok",
      ("full", "영상 전체 시간 범위에서 화면을 최대 약 7초 간격으로 확인했습니다. 검사 간격보다 짧게 나타난 장면은 확인하지 못했을 수 있습니다.")),
@@ -1485,6 +1488,10 @@ def test_screen_coverage_says_only_what_the_engine_recorded(cov, status, want):
     assert out.get("screen_coverage") == (None if want is None else {"scope": want[0], "message": want[1]})
     assert set(out) - {"screen_coverage", "check_summary", "keyword_check"} == cr.PUBLIC_TOP_KEYS
     plain = _screen(None, status)
+    if status == "ok" and isinstance(cov, dict) and cov["scope"] == "partial":   # 일부만 봤다: 화면으로 보는 항목만 미판정이다(PM 103차). 마지막 시각을 몰라도 같다
+        same = [i["item_id"] for i, was in zip(out["items"], plain["items"]) if i == was]
+        assert set(cr.ITEM_ID.values()) - set(same) == SCREEN_ITEM_IDS and all(i["level"] is None for i in out["items"] if i["item_id"] not in same)
+        return
     assert {k: v for k, v in out.items() if k not in ("screen_coverage", "check_summary", "generated_at")} == {k: v for k, v in plain.items() if k not in ("check_summary", "generated_at")}   # 등급·상태는 그대로
 
 
@@ -1860,6 +1867,10 @@ def test_an_item_with_nothing_left_still_needs_the_record_of_what_was_seen(mediu
     if scope != "full":
         assert out["check_summary"]["scope"] == scope and out["check_summary"]["all_checked"] is False and "message" not in out["check_summary"]
     drop = lambda o: {k: v for k, v in o.items() if k not in ("generated_at", "check_summary", "undecided_notes")}
+    if medium == "frames" and isinstance(rec, dict) and rec.get("status") == "partial":   # 화면 라벨(A03)을 물은 항목만 미판정(PM 103차). A05 는 그대로
+        half = [i["item_id"] for i, was in zip(out["items"], base["items"]) if i != was]
+        assert half == ([] if scope == "full" else [cr.ITEM_ID["A03"]])
+        return
     assert drop(out) == drop(base)   # 등급·히트·상태는 그대로
     lost = medium == "speech" and rec == {"status": "failed"}   # 말 판정이 모두 실패했다는 기록만 안내를 붙인다(PM 89차 2절)
     assert [n["kind"] for n in out.get("undecided_notes", [])] == ["speech_failed"] * lost and "undecided_notes" not in base
@@ -2362,3 +2373,87 @@ def test_items_outside_the_contract_are_refused_not_dropped(extra):
     rep, jr = _engine(items={c: _item() for c in extra})
     with pytest.raises(cr.ConversionError):
         cr.build(_job("j1"), rep, jr)
+
+
+# ── PM 103차 2절: 화면을 일부만 봤으면 화면으로 보는 항목만 미판정 ─────────────────────────
+NOT_READ = {"status": "partial", "reason": "screen_not_read", "unchecked": [{"start": 10.0, "end": 90.0}]}
+
+
+def _half(levels=None, marked=True, cov=PART, error=None, meta=None, change=None, **extra):
+    """A03·B02·C02 만 화면 라벨을 물은 결과. marked = 새 엔진(항목 표시 + UNKNOWN), 아니면 옛 엔진(SAFE 그대로). → (고객 결과, 작업, 리포트, 작업 결과)"""
+    rep, jr = _engine(version="risk-labels/v2.4.2", requested=False, items={c: _item(level=lv) for c, lv in (levels or {}).items()},
+                      hits=[_hit(c + "L01", c, {"CARE": 40, "ALERT": 60, "DANGER": 90}[lv], lv, 1.0, 2.0) for c, lv in (levels or {}).items()])
+    sc, rep["rule_scan"] = rep["risk_scoring"], {"hit": False, "unchecked": []}
+    rep["meta"].update({"screen_coverage": cov}, **(meta or {}))
+    if {"stage": "tier2"} in (meta or {}).get("llm_result_unknown", []):   # 응답을 잃어 보류된 문장의 기록
+        rep["two_tier"] = {"adjudicated": [{"adjudication": "unverified", "severity": "WARNING"}]}
+    sc.update(visual={"status": "ok", **(change or {})}, scan_scope={"speech": SEEN, "frames": NOT_READ if marked else SEEN}, **extra)
+    if sc["transcript_gaps"]:
+        sc["axes"] = {x: {"transcript_gaps": True} for x in "ABC"}
+    for c, v in sc["items"].items():
+        v["checked_labels"], v["unchecked_labels"] = [c + "L01"] + [x for x in cr.REQUIRED_LABELS if x[:3] == c], []
+        if c in ("A03", "B02", "C02"):
+            v["checked_labels"].append({"A03": "A03L07", "B02": "B02L07", "C02": "C02L06"}[c])
+            if marked and cov is not FULL:
+                v.update(visual_unchecked={"reason": "screen_not_read", "labels": v["checked_labels"][-1:]}, **({} if v["level"] in cr.RISKY else {"level": "UNKNOWN"}))
+    job = dict(_job("j1", requested=False), error=error, **({"status": "partial"} if error else {}))
+    return cr.build(job, rep, jr), job, rep, jr
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["새 엔진", "표시 없는 옛 결과"])
+def test_a_partly_seen_screen_leaves_only_screen_items_undecided(marked):
+    out, code = _half(marked=marked)[0], {v: k for k, v in cr.ITEM_ID.items()}
+    by = {code[i["item_id"]]: i for i in out["items"]}
+    assert {c for c, i in by.items() if i["check_status"] == "undetermined"} == {"A03", "B02", "C02"}
+    assert all((by[c]["level"], by[c]["check_reason"], by[c]["needs_review"]) == (None, "visual_incomplete", True) for c in ("A03", "B02", "C02"))
+    assert all(by[c]["level"] == "SAFE" for c in by if c not in ("A03", "B02", "C02", "B03"))   # 말·자막으로 끝낸 항목은 그대로
+    assert out["status"] == "partial" and all(out["axes"][a]["level"] is None and out["axes"][a]["check_status"] == "incomplete" for a in "AB")
+    assert (out["check_summary"]["scope"], out["check_summary"]["all_checked"]) == ("partial", False)
+    assert {code[s["item_id"]] for s in out["check_summary"]["item_scopes"] if s["scope"] == "undecided"} == set()   # 판단을 못 한 것이 아니라 일부를 못 본 것
+    assert "screen_not_read" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("marked", [True, False])
+@pytest.mark.parametrize("level", ["CARE", "ALERT", "DANGER"])
+def test_a_confirmed_risk_survives_a_partly_seen_screen(level, marked):
+    out = _half({"A03": level, "A04": "CARE"}, marked)[0]
+    item = next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A03"])
+    assert (item["level"], item["check_status"]) == (level, "undetermined") and out["axes"]["A"]["level"] == level
+    assert out["axes"]["A"]["check_status"] == "incomplete" and out["axes"]["B"]["level"] is None and len(out["hits"]) == 2
+
+
+def test_a_fully_seen_screen_is_unchanged():
+    out = _half(marked=False, cov=FULL)[0]
+    assert out["status"] == "ok" and [out["axes"][a]["level"] for a in "AB"] == ["SAFE", "SAFE"] and out["check_summary"]["scope"] == "complete"
+
+
+@pytest.mark.parametrize("status,reason", [("ok", "evaluation_failed"), ("ok", "no_frames"), ("failed", "screen_not_read"), ("ok", None)])
+def test_a_mark_that_does_not_match_the_screen_record_is_refused(status, reason):
+    _, job, rep, jr = _half()
+    rep["risk_scoring"]["visual"]["status"] = status
+    rep["risk_scoring"]["items"]["A03"]["visual_unchecked"]["reason"] = reason
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
+def test_unknown_without_a_screen_mark_is_still_refused():
+    _, job, rep, jr = _half()
+    rep["risk_scoring"]["items"]["A05"]["level"] = "UNKNOWN"
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
+LOST = {"llm_result_unknown": [{"stage": "tier2"}]}
+
+
+@pytest.mark.parametrize("levels", [{}, {"A03": "ALERT"}, {"A04": "ALERT"}])
+@pytest.mark.parametrize("error", [None, "NATAM 일부 미검사: 판정 불가 항목 있음", "LLM_RESULT_UNKNOWN: x", "LLM_BUDGET_EXCEEDED: x"])
+@pytest.mark.parametrize("meta", [{}, LOST, {"llm_result_unknown": [{"stage": "risk"}]}])
+@pytest.mark.parametrize("change", [{}, {"uncertain": [{"item": "A03"}]}, {"uncertain": [{"item": None}]}])
+@pytest.mark.parametrize("gaps", [[], [{"start": 1, "end": 2, "reason": "transcript_truncated", "cause": "cut"}], [{"start": 1, "end": 2, "reason": "transcript_skipped"}]])
+def test_a_partly_seen_screen_never_changes_the_daily_limit(levels, error, meta, change, gaps):
+    """화면을 다 본 같은 결과와 차감·면제가 같다(PM 103차: 한도 정책은 바꾸지 않음)."""
+    def exempt(cov, marked):
+        out, job, rep, jr = _half(levels, marked, cov, error, meta, change, transcript_gaps=gaps)
+        return cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+    assert exempt(PART, True) == exempt(PART, False) == exempt(FULL, False)

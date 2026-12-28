@@ -36,6 +36,9 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
   - 검사할 소리가 없음(`not_applicable`): 못 한 검사가 아니다. 화면이 있는 파일이면 그대로 둔다.
   - 음악 기록이 아예 없는 옛 결과: 등급은 그대로, `check_summary.scope` 는 `unknown`.
 - **선택 칸 `screen_coverage`(PM 71차 결정, 후보 — 미배포):** `{"scope": "full"|"partial"|"none"|"no_screen", "message": "<고객 문구>"}`. 화면을 어디까지 확인했는지 알린다. 엔진 기록(`meta.screen_coverage`)이 있고 화면 분석 상태와 맞을 때만 실린다.
+- **화면을 일부만 본 결과(PM 103차, 후보 — 미배포):** 화면으로만 보는 라벨을 물은 항목만 `check_status: "undetermined"`, `check_reason: "visual_incomplete"` 이고 `level` 은 확인된 위험이면 그대로, 아니면 `null` 이다(SAFE 를 내지 않는다). 그 항목의 `check_summary.item_scopes` 는 `partial`. 그 항목이 있는 축은 `incomplete` 이고 확인된 위험이 없으면 `level: null`, 작업 상태는 `partial`. 말·자막으로 끝낸 다른 항목과 저작권은 그대로다. 일일 한도의 차감·면제는 화면을 다 본 결과와 같다.
+  - 엔진 기록: `scan_scope.frames = {"status": "partial", "reason": "screen_not_read"}` 와 항목의 `visual_unchecked = {"reason": "screen_not_read", "labels": [...]}`(등급은 SAFE 대신 `UNKNOWN`). 이 표시가 없는 예전 결과는 `meta.screen_coverage.scope: "partial"` 과 물어본 라벨로 같은 규칙을 쓴다.
+  - **배포 순서:** 이 표시를 모르는 백엔드는 결과를 거부한다. 백엔드가 엔진보다 먼저 나가야 한다.
   - **`no_screen`(PM 87차 4·5절, 후보 — 미배포)** = 원래 화면이 없는 파일. 엔진이 파일 정보로 확인해 적었을 때만이다. 문구: "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다." 화면 추출 실패·일부 실패·영상 손상·기록 없음에는 쓰지 않는다. 말소리를 다 확인하지 못했으면 `undecided_notes` 등 기존 안내가 따로 붙는다.
   - 화면이 없는 파일의 저작권은 음악으로만 볼 수 있다. 등급이 `SAFE` 인데 음악 검사를 끝냈다는 엔진 기록(`music_check`)이 없으면 저작권 검사 실패로 답한다: `copyright.status: "failed"`, `level: null`, 저작권 항목 `failed`·`copyright_failed`. 찾은 위험 등급은 그대로 준다. 이 때문에 부분 분석이 된 작업은 일일 한도에서 차감한다.
   - **칸이 없으면 모른다는 뜻이다.** 옛 결과, 기록이 어긋난 결과에는 없다. 클라이언트는 문구를 지어내지 않고 아무것도 표시하지 않는다.
