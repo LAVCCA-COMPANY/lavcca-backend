@@ -2745,3 +2745,77 @@ def test_losing_the_reference_axis_with_a_system_copyright_failure_stays_exempt(
         rep["copyright"] = {"status": "failed"}
         sc["items"]["B03"].update(status="NOT_CHECKED", status_reason="copyright_failed", level="UNKNOWN")
     assert _c_lost({"A05": "ALERT"}, [C_LOST], no_copyright) is True
+
+
+# ── PM 113차 3절: 보조 신호 없는 간접 신호만 남은 항목 ─────────────────────────────────
+def _withhold(rep, codes):
+    """엔진이 SAFE 표시를 거둔 모양으로 바꾼다: 등급 없음 + 보류 수 + judged_level, 축과 결과는 미완료."""
+    sc = rep["risk_scoring"]
+    axes = sc["axes"] = {a: {"incomplete": False, "incomplete_items": [], **(sc.get("axes") or {}).get(a, {})} for a in "ABC"}
+    for c in codes:
+        assert sc["items"][c]["status"] == "CHECKED" and sc["items"][c]["level"] in ("SAFE", "UNKNOWN")
+        sc["items"][c].update(level="UNKNOWN", judged_level="SAFE", hold_count=1)
+        axes[c[0]] = {**axes[c[0]], "incomplete": True, "incomplete_items": sorted({*axes[c[0]]["incomplete_items"], c})}
+    if any(c[0] in "AB" for c in codes):
+        sc["evaluation_status"] = "partial"
+
+
+def _screen_part(sc, job, jr, rep):
+    rep["meta"].update(screen_coverage=PART)
+
+
+def _speech_part(sc, job, jr, rep, gap=KNOWN):
+    sc.update(transcript_gaps=[gap], axes={a: {**v, "incomplete": True, "transcript_gaps": True} for a, v in sc["axes"].items()})
+    for c, v in sc["items"].items():
+        if v["status"] == "CHECKED" and v["level"] == "SAFE" and c != "B03":
+            v.update(level="UNKNOWN", judged_level="SAFE")
+
+
+def _speech_doubt(*a):
+    _speech_part(*a, gap={**KNOWN, "reason": "transcript_skipped"})
+
+
+@pytest.mark.parametrize("codes", [("A02",), ("B01",), ("A02", "B01"), ("A03",)])
+@pytest.mark.parametrize("change", [None, _screen_part, _speech_part, _speech_doubt], ids=["누락 없음", "화면 일부", "전사 누락", "누락 의심"])
+@pytest.mark.parametrize("levels", [{"A05": "ALERT"}, {}], ids=["위험 있음", "위험 없음"])
+@pytest.mark.parametrize("events,c_down", [([T2_LOST], False), ([C_LOST], True), ([C_LOST, T2_LOST], True), ([{**C_LOST, "stage": "refine"}], False), ([], False)])
+def test_withholding_safe_for_a_lone_signal_never_changes_the_quota(codes, change, levels, events, c_down):
+    def exempt(withheld):
+        _, job, rep, jr = _half(levels, False, FULL, "LLM_RESULT_UNKNOWN: x" if events else None, {"llm_result_unknown": events} if events else None)
+        sc, down = rep["risk_scoring"], [c for c in cr.ITEMS if c[0] == "C"] if c_down else []
+        for c in down:
+            sc["items"][c].update(status="NOT_CHECKED", status_reason="evaluation_failed", level="UNKNOWN", checked_labels=[])
+        sc.update(evaluation_status="partial" if down or change else "ok", failed_axes=["C"] if down else [],
+                  axes={a: {"incomplete": bool(down) and a == "C", "incomplete_items": down if a == "C" else []} for a in "ABC"})
+        if down:
+            rep["meta"]["natam_failed_axes"] = ["C"]
+        if change:
+            change(sc, job, jr, rep)
+        if withheld:
+            _withhold(rep, codes)
+        if sc["evaluation_status"] != "ok" and job["status"] == "ok":
+            job.update(status="partial", error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것")
+        out = cr.build(job, rep, jr)
+        if withheld:
+            assert out["status"] == "partial" and all(i["level"] is None for i in out["items"] if i["item_id"] in {cr.ITEM_ID[c] for c in codes})
+            assert all(out["axes"][c[0]]["level"] != "SAFE" for c in codes)
+        return cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+    assert exempt(True) is exempt(False)
+
+
+def test_a_signal_the_model_itself_held_keeps_the_old_quota_rule():
+    """judged_level 이 없는 보류(모델이 판정을 미룸)는 전처럼 미완료다."""
+    _, job, rep, jr = _half({"A05": "ALERT"}, False, FULL, "LLM_RESULT_UNKNOWN: x", {"llm_result_unknown": [T2_LOST]})
+    _withhold(rep, ["A02"])
+    assert cr.system_partial(job, cr.build(job, rep, jr), jr, rep) is False
+    del rep["risk_scoring"]["items"]["A02"]["judged_level"]
+    assert cr.system_partial(job, cr.build(job, rep, jr), jr, rep) is True
+
+
+@pytest.mark.parametrize("mark,kinds", [({"unsettled": True, "screen": False}, ["speech"]), ({"unsettled": True, "screen": True}, ["screen"]), ({}, []), ({"unsettled": "예"}, [])])
+def test_a_lone_signal_is_announced_like_the_report_does(mark, kinds):
+    _, job, rep, jr = _half({}, False, FULL)
+    _withhold(rep, ["A02"])
+    rep["risk_scoring"]["rejected_hits"] = [{"reason": "indirect_without_support", "raw": {"label": "A02L01"}, **mark}]
+    out = cr.build(job, rep, jr)
+    assert [n["kind"] for n in out.get("undecided_notes", [])] == kinds and "A02L01" not in json.dumps(out, ensure_ascii=False)

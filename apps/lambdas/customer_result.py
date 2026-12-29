@@ -763,16 +763,24 @@ def _suspected(gap) -> bool:
     return isinstance(gap, dict) and (gap.get("reason") == "transcript_skipped" or gap.get("cause") in ("neighbor_heard", "file_cut"))
 
 
+def _lone_signal(scoring: dict) -> set:
+    """검사는 마쳤고 보조 신호 없는 간접 신호만 남아 SAFE 표시를 거둔 항목(PM 113차 3절). 엔진이 judged_level 을 SAFE 로 남긴다 — 모델이 보류한 항목에는 없다."""
+    return {c for c, v in (scoring.get("items") or {}).items() if isinstance(v, dict) and v.get("status") == "CHECKED" and v.get("level") == "UNKNOWN"
+            and v.get("judged_level") == "SAFE" and v.get("hold_count")}
+
+
 def _for_quota(out: dict, report: dict) -> dict:
     """한도를 판단할 때만 쓰는 결과: 아래 까닭만으로 못 끝낸 것으로 둔 항목을 그 까닭이 없을 때의 상태로 되돌린다. 고객에게 보이는 결과는 바꾸지 않는다.
     - 누락 의심(_suspected): 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다.
-    - 화면 일부 미검사(_half_seen): 등급 표시만 바꾼 것이라 한도는 전과 같다(PM 103차)."""
+    - 화면 일부 미검사(_half_seen): 등급 표시만 바꾼 것이라 한도는 전과 같다(PM 103차).
+    - 단독 미확정 간접 신호(_lone_signal): 같은 까닭이다(PM 113차)."""
     scoring = report.get("risk_scoring") or {}
     gaps, code = scoring.get("transcript_gaps") or [], {v: k for k, v in ITEM_ID.items()}
     unsure = {u["item"] for u in (scoring.get("visual") or {}).get("uncertain") or [] if isinstance(u.get("item"), str)}
     half = _half_seen(report) - unsure   # 모델이 판정 불가로 답한 항목은 화면을 다 봤어도 미완료다
     back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete" and gaps and all(map(_suspected, gaps))
-            or i["check_reason"] == "visual_incomplete" and code[i["item_id"]] in half}
+            or i["check_reason"] == "visual_incomplete" and code[i["item_id"]] in half
+            or i["check_reason"] == "pending_review" and code[i["item_id"]] in _lone_signal(scoring)}
     if not back:
         return out
     cov = {k: [r for r in v if r["item_id"] not in back] if isinstance(v, list) else v for k, v in out["coverage"].items()}
@@ -818,9 +826,13 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     # 기록용 C 항목의 미완료만 겹친 것도 차감한다(PM 106차 3항). 엔진이 A·B 축을 모두 마쳤다고 적었을 때만 — 화면 일부 미검사, 저작권 실패, 기록 없음은 전처럼 면제
     scoring = report.get("risk_scoring") or {}
     axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
-    c_only = bool(cov["reference_incomplete_items"]) and not missing and not _half_seen(report) \
-        and all(isinstance(axes.get(a), dict) and axes[a].get("incomplete") is False for a in AXIS_NAME)
-    more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps") and not c_only
+    failed, lone = scoring.get("failed_axes") or [], set() if scoring.get("transcript_gaps") else _lone_signal(scoring)
+    # 표시만 거둔 항목(_lone_signal)뿐인 축은 마친 것으로 본다. 전사 누락이 있으면 축은 그것만으로도 미완료다
+    ab_done = all(isinstance(axes.get(a), dict) and (axes[a].get("incomplete") is False or a not in failed and bool(axes[a].get("incomplete_items"))
+                                                      and lone.issuperset(axes[a]["incomplete_items"])) for a in AXIS_NAME)
+    c_only = bool(cov["reference_incomplete_items"]) and not missing and not _half_seen(report) and ab_done
+    only_lone = bool(lone) and ab_done and not failed and not missing and not cov["reference_incomplete_items"] and not _half_seen(report)
+    more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps") and not c_only and not only_lone
     # 잃은 응답이 기록용 C축인 것도 같다(PM 108차) — 엔진이 어느 축인지 적었을 때만. 축 기록이 없으면(옛 엔진) 면제 그대로
     if not more and not set(missing) - {ITEM_ID["B03"]} \
             and (_proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} or c_only and _lost_only_c(report)) \
@@ -1408,6 +1420,8 @@ def _undecided_notes(scoring, visual_status, tier2_held=False) -> list:
     # 형식이 깨져 버린 답도 판정하지 못한 것이다(보조 신호가 없어 일부러 뺀 히트는 bad_ 가 아니다)
     held += ["frame" in (r.get("raw") or ()) for r in scoring.get("rejected_hits") or []
              if isinstance(r, dict) and str(r.get("reason")).startswith("bad_")]
+    # 보조 신호 없는 간접 신호만 남아 SAFE 표시를 거둔 것(PM 113차 3절). 엔진이 그 신호에만 unsettled 를 적는다
+    held += [r.get("screen") is True for r in scoring.get("rejected_hits") or [] if isinstance(r, dict) and r.get("unsettled") is True]
     # 어느 항목인지 모르는 화면 답 때문에만 보류된 항목은 screen 쪽이 알린다
     screen_unread = any(isinstance(u, dict) and u.get("item") is None for u in vis.get("uncertain") or [])
     unsure = any(isinstance(v, dict) and v.get("status") == "UNCERTAIN" and not (screen_unread and v.get("status_reason") == UNREAD_REASON)
