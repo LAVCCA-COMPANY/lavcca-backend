@@ -1,9 +1,11 @@
 """공용 Proxy 의 Vision 경로(0024)와 signer·워커 연결. Google·AWS·Supabase 호출 없음(전부 가짜). 횟수·예약의 의미는 run_isolated_0024.sh."""
+import http.client
 import io
 import json
 import socket
 import sys
 import threading
+import time
 import types
 import urllib.error
 from pathlib import Path
@@ -84,7 +86,8 @@ def test_ledger_down_before_send_is_never_sent(vw, monkeypatch):
     ((503, {}), None, 503, 503), ((403, {}), None, 403, 403), ((418, {}), None, 502, 418),
     ((200, {"responses": [{"error": {"code": 14}}]}), None, 200, 200),   # 200 이어도 그림별 오류
     ((200, b"not json"), None, 504, 200), ((200, {"responses": []}), None, 504, 200),
-    (None, TimeoutError("t"), 504, None), (None, urllib.error.URLError("reset"), 504, None)])
+    (None, TimeoutError("t"), 504, None), (None, urllib.error.URLError("reset"), 504, None),
+    (None, http.client.IncompleteRead(b"x", 9), 504, None)])
 def test_error_or_lost_answer_is_unknown_and_sent_once(vw, reply, exc, http, recorded):
     vw.reply, vw.exc = reply, exc
     assert go()["statusCode"] == http and len(vw.sent) == 1
@@ -156,6 +159,22 @@ def test_signer_passes_vision_two_at_a_time(monkeypatch):
     one(pairs[0][0])
     assert len(codes) == 8 and peak[0] == 0
     [s.close() for p in pairs for s in p]
+
+
+def test_vision_yield_counts_from_arrival_not_from_the_slot(monkeypatch):
+    """엔진은 6건을 함께 보내는데 signer 자리는 2개다. 자리를 기다린 시간을 빼고 재면 뒤의 것은 양보를 두세 번 한다."""
+    slots, seen, start = threading.BoundedSemaphore(2), [], time.monotonic()
+    monkeypatch.setattr(sandbox_signer, "VISION_SLOTS", slots)
+    monkeypatch.setattr(sandbox_signer, "forward", lambda *a, **k: (200, {}, b"{}"))
+    monkeypatch.setattr(sandbox_signer, "LINE", types.SimpleNamespace(my_turn=lambda me: seen.append(me[0]) or True, refused=None, leave=lambda me: None))
+    slots.acquire(), slots.acquire()
+    a, b = socket.socketpair()
+    h = sandbox_signer.Handler.__new__(sandbox_signer.Handler)
+    h.path, h.headers, h.rfile, h.connection, h._reply = "/v1/images:annotate", {"content-length": "2"}, io.BytesIO(b"{}"), a, lambda *_: None
+    h.cfg = {"url": "u", "token": "t", "region": "r", "session": types.SimpleNamespace(get_credentials=lambda: types.SimpleNamespace(get_frozen_credentials=lambda: None))}
+    t = threading.Thread(target=h._handle, args=("POST",))
+    t.start(), time.sleep(0.6), slots.release(), t.join(5), a.close(), b.close()
+    assert seen and seen[0] - start < sandbox_signer.VISION_YIELD_SEC + 0.5
 
 
 def test_worker_stops_when_engine_cannot_use_proxy(monkeypatch, tmp_path):

@@ -266,13 +266,9 @@ Gemini 가 429·5xx·네트워크 오류를 내면 아래 순서로 넘어간다
 
 1. 같은 모델로 최대 `GEMINI_RETRIES`(기본 4)번, 3·6·12초 × 지터. 429 가 대기 시간을 주면 그만큼.
 2. `GEN_MODEL_FALLBACK`(기본 `models/gemini-3.6-flash`)으로 같은 횟수. 쓰였는지는 `job_result.json` 의 `llm_cost.by_model`.
-3. 전사만: `TRANSCRIBE_FALLBACK=aws` 이면 오디오를 `AWS_TRANSCRIBE_S3` 에 올려 AWS Transcribe(ko-KR)로 받아쓰고 지운다.
-   어떤 엔진이 받아썼는지는 전사 결과 `video_info.asr_engine`(gemini | aws_transcribe | whisper).
+3. 유료 AWS Transcribe 는 쓰지 않는다(PM 89차 — 원장 밖 비용). 태스크 정의·워커가 모두 `TRANSCRIBE_FALLBACK=off` 로 두고, 태스크 역할에 권한도 없다.
+   어떤 엔진이 받아썼는지는 전사 결과 `video_info.asr_engine`(gemini | whisper, 옛 결과는 aws_transcribe).
 4. 그래도 실패하면 `failed`(과금 여부 모름), 보내기 전 실패가 확실할 때만 `retry_later`(종료 코드 75). 컨테이너는 로컬 Whisper 를 쓰지 않는다(`WHISPER_FALLBACK=0`).
-
-Transcribe 는 쓸 때만 과금(분 단위). 고객 음성이라 임시 오디오는 고객 업로드 버킷에 둔다
-(`s3://lavcca-dev-customer-uploads/transcribe-tmp/`). 워커 태스크 역할에 그 경로의 S3 권한과
-`lavcca-asr-*` Transcribe 작업 권한이 들어 있다(CloudFormation `WorkerTaskRole`).
 
 ## 워커 제한 시간·중지
 
@@ -404,7 +400,7 @@ aws cloudformation create-change-set --change-set-type IMPORT --stack-name lavcc
 |---|---|---|---|
 | AI-Dev (이지후) | processed·labeled·datasets·experiments, `ai-output/*`(dev E2E 결과 `ai-output/{job_id}/attempts/` 포함, 2026-12-06 적용) | experiments/ 만 (ai-output/ 쓰기 회수 2026-12-06) | 워커·Lambda 4개(api·dispatcher·task-stopped·reconciler) 로그 읽기, **Sandbox Lambda 4개·LLM Proxy 로그 읽기, CloudWatch 지표·알람 조회, ECS lavcca-sandbox 태스크·태스크 정의 조회, ECR lavcca-worker·lavcca-sandbox-worker pull(2026-12-13)** — push·삭제·RunTask·RegisterTaskDefinition·ExecuteCommand·시크릿 없음, SQS lavcca-dev-jobs·DLQ 속성 조회(수신·삭제·전송 없음), 내부 API `/internal/v1/*`. **Sandbox 워커 로그(`/lavcca/dev/sandbox-worker`)는 제외**(영상 제목·자막이 찍히고 PM 작업과 같은 그룹 — 분리 후 별도 승인). raw/·고객 업로드 버킷 명시 거부. SageMaker 학습·PassRole·Transcribe·ECR push 는 미적용(별도 승인) |
 | Data (고균탁) | datalake **전체** 목록·읽기 — `ai-output/*` 고객 분석 결과 읽기·다운로드 포함(**PM 공식 승인 업무 권한**, 2026-12-07) | raw·processed·labeled·datasets 쓰기 + **일반 삭제**(`s3:DeleteObject`, `raw/archive/*`·`raw/news/genspark/*` 포함). 버전 관리가 켜져 있어 삭제 = 삭제 마커(원본 버전은 남음) | 영구 삭제(`DeleteObjectVersion`)·버킷 삭제·Versioning·Lifecycle·버킷 정책·IAM 권한 없음(허용 없음 = 암묵 거부). `ai-output/` 쓰기·삭제 없음. 고객 업로드 버킷 허용 없음. 내부 API `execute-api:Invoke` `/internal/v1/*` |
-| ECS 워커 태스크 | uploads/ | ai-output/, transcribe-tmp/(삭제 포함) | Transcribe `lavcca-asr-*`, Rekognition DetectLabels(기본 꺼짐) |
+| ECS 워커 태스크 | uploads/ | ai-output/ | Rekognition DetectLabels(기본 꺼짐) |
 | ECS 실행 역할 | — | — | ECR pull, 로그, 시크릿 `lavcca/dev/worker` 하나 |
 | SageMaker 실행 역할 | datasets/controversy/ | models/, experiments/ | 학습 로그·지표, `lavcca-*` ECR pull |
 

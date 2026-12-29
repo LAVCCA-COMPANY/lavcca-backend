@@ -244,6 +244,27 @@ def test_result_limit_and_transcript_gaps_are_partial_not_500(case):
     assert _call("partial", case, error=None)[1]["display_status"] == "done_partial"
 
 
+@pytest.mark.parametrize("name", ["report", "job_result"])
+@pytest.mark.parametrize("bad", [None, b"", b"{", b"[]", b'"x"'])
+@pytest.mark.parametrize("st", ["ok", "partial"])
+def test_lost_or_broken_original_is_never_shown_as_done(name, bad, st):   # PM 90차 C12: 목록·상세·결과가 서로 다른 말을 하지 않는다
+    _call(st)
+    key = f"ai-output/j1/_internal/{name}.json"
+    class Gone(Exception): response = {"Error": {"Code": "NoSuchKey"}}
+    real = api._clients["s3"].get_object
+    def get(**k):
+        if k["Key"] != key:
+            return real(**k)
+        if bad is None:
+            raise Gone()
+        return {"Body": __import__("io").BytesIO(bad)}
+    api._clients["s3"].get_object = get
+    detail, result = (api.handler(_ev("GET", "/jobs/j1" + r)) for r in ("", "/result"))
+    assert (detail["statusCode"], json.loads(detail["body"])["display_status"], result["statusCode"]) == (200, "failed", 500)
+    listed = json.loads(api.handler(_ev("GET", "/jobs"))["body"])["jobs"]
+    assert [j["display_status"] for j in listed if j["job_id"] == "j1"][0] in ("finished", "failed")   # 목록은 완료라고 단정하지 않는다
+
+
 def test_result_out_of_contract_is_500_not_safe(capsys):
     code, body = _call("ok", route="/result", mutate=lambda r, j: r["risk_scoring"]["items"].pop("C02"))
     assert code == 500 and body["code"] == "INTERNAL"
@@ -471,3 +492,85 @@ def test_every_api_switch_is_in_the_template_or_listed():
     missing = {n for n in names - by_hand - by_runtime if not re.search(rf"^\s+{n}:", template, re.M)}
     assert not missing, missing
     assert by_hand <= names and not {n for n in by_hand if re.search(rf"^\s+{n}:", template, re.M)}
+
+
+# ── PM 99차 C08: 같은 작업이 화면마다 다른 상태로 보이지 않는다 ─────────────────────────
+def _held_only(r, j):
+    """옛 엔진이 ok 로 끝낸 결과인데, 하나뿐인 위험의 근거와 인용이 모두 비었다 → 고객 결과는 partial."""
+    r["risk_scoring"]["hits"] = [dict(h, score_note="", evidence="", flags=["evidence_missing"]) for h in r["risk_scoring"]["hits"]]
+
+
+@pytest.mark.parametrize("status,case,mutate", [("ok", "ok_copyright_care", None), ("ok", "ok_copyright_care", _held_only),
+                                                ("partial", "partial_b_failed", None), ("partial", "c_only_uncertain", None)])
+def test_job_result_and_files_say_the_same_status(status, case, mutate):
+    seen = {route: _call(status, case, route=route, mutate=mutate)[1]["status"] for route in ("", "/result", "/files")}
+    assert len(set(seen.values())) == 1, seen
+    assert seen[""] == ("partial" if mutate else status)
+
+
+@pytest.mark.parametrize("mutate,want", [(_lost, "failed"), (_lost_copyright_ok, "checked")])
+def test_failed_job_tells_whether_the_copyright_check_finished(monkeypatch, mutate, want):
+    """새 워커는 전 항목 미판정을 failed 로 끝낸다 — 과거 partial 과 같은 선택 칸을 싣는다. 등급은 여전히 주지 않는다."""
+    monkeypatch.setenv("OUTPUT_BUCKET", "lake")
+    real = api._job_by_owner
+    monkeypatch.setattr(api, "_job_by_owner", lambda *a, **k: dict(real(*a, **k), report_prefix="s3://lake/ai-output/j1/"))
+    code, res = _call("failed", route="/result", error="LLM_RESULT_UNKNOWN: x", mutate=mutate)
+    assert (code, res["status"], res["copyright"]["check_status"], res["copyright"]["status"], res["copyright"]["level"]) == (200, "failed", want, "failed", None)
+    monkeypatch.setattr(api, "_load_internal", lambda job: (_ for _ in ()).throw(TimeoutError("x")))
+    code, res = _call("failed", route="/result", error="LLM_RESULT_UNKNOWN: x", mutate=mutate)
+    assert code == 200 and "check_status" not in res["copyright"]                # 읽지 못하면 단정하지 않는다
+
+
+# ── PM 100차 C09~C15: 실패 작업에서 원본을 읽는 것은 저작권 검사 상태 하나뿐이다 ─────────────────
+def _failed_result(monkeypatch, mutate=None, prefix="s3://lake/ai-output/j1/", **over):
+    monkeypatch.setenv("OUTPUT_BUCKET", "lake")
+    real = api._job_by_owner
+    monkeypatch.setattr(api, "_job_by_owner", lambda *a, **k: (j := real(*a, **k)) and dict(j, report_prefix=prefix, **over))
+    def stored(r, j):
+        j["job_id"] = "j1"                                                                  # 워커가 늘 적는 칸
+        if mutate:
+            mutate(r, j)
+    return _call("failed", route="/result", error="LLM_RESULT_UNKNOWN: x", mutate=stored)
+
+
+def test_failed_result_adds_only_the_check_status(monkeypatch):
+    """등급·위험·증거가 든 원본이어도 고객에게 더 나가는 것은 checked·failed 한 단어다."""
+    code, got = _failed_result(monkeypatch)
+    monkeypatch.undo()
+    monkeypatch.setenv("OUTPUT_BUCKET", "lake")
+    base = _call("failed", route="/result", error="LLM_RESULT_UNKNOWN: x")[1]                # 결과 폴더가 없는 실패 작업
+    assert code == 200 and got["copyright"].pop("check_status") in ("checked", "failed") and "check_status" not in base["copyright"]
+    assert {k: v for k, v in got.items() if k != "generated_at"} == {k: v for k, v in base.items() if k != "generated_at"}
+
+
+def _set(where, key, value):
+    def change(r, j):
+        (j if where == "job" else r["risk_scoring"] if where == "scoring" else r)[key] = value
+    return change
+
+
+@pytest.mark.parametrize("mutate", [
+    _set("job", "copyright_ok", None), _set("job", "copyright_ok", "true"), _set("job", "copyright_requested", False), _set("job", "job_id", "other"),
+    lambda r, j: j.clear(), lambda r, j: r.clear(), _set("scoring", "version", "risk-labels/v2.3.7"), _set("scoring", "version", "risk-labels/v9.9.9"),
+    _set("scoring", "version", None), _set("report", "risk_scoring", None)],
+    ids=["안 적힘", "형식 틀림", "요청 불일치", "다른 작업", "빈 기록", "빈 리포트", "옛 판", "모르는 판", "판 없음", "판정 없음"])
+def test_damaged_or_old_originals_never_guess_the_check_status(monkeypatch, mutate):
+    code, res = _failed_result(monkeypatch, mutate)
+    assert code == 200 and res["status"] == "failed" and "check_status" not in res["copyright"]
+
+
+def test_other_users_and_other_folders_are_never_read(monkeypatch):
+    read = []
+    real = api._load_internal
+    monkeypatch.setattr(api, "_load_internal", lambda job: read.append(1) or real(job))
+    monkeypatch.setenv("OUTPUT_BUCKET", "lake")
+    assert _call("failed", route="/result", user="someone-else")[0] == 404 and read == []      # 소유 확인이 먼저
+    code, res = _failed_result(monkeypatch, prefix="s3://lake/ai-output/j2/")
+    assert code == 200 and "check_status" not in res["copyright"]                            # 남의 폴더를 가리키는 기록은 읽지 않는다
+
+
+def test_failed_job_looks_failed_everywhere_and_gives_no_files(monkeypatch):
+    monkeypatch.setenv("OUTPUT_BUCKET", "lake")
+    seen = {r: _call("failed", route=r, error="LLM_RESULT_UNKNOWN: x") for r in ("", "/result", "/files")}
+    assert (seen[""][1]["status"], seen["/result"][1]["status"]) == ("failed", "failed")
+    assert seen["/files"][0] == 409 and "files" not in seen["/files"][1]

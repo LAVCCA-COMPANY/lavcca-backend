@@ -721,3 +721,52 @@ def test_task_number_write_failure_keeps_the_old_rule(world, monkeypatch):
     assert world.db.jobs["j1"]["status"] == "running" and world.ecs.asked == 0
     world.clock.advance(3600)
     assert dispatcher.reconcile()["failed"] == ["j1"] and world.ecs.started == 1
+
+
+@pytest.mark.parametrize("refused_first", [False, True])
+def test_a_refused_launch_leaves_no_launch_mark(world, monkeypatch, refused_first):
+    """RunTask 가 거부된 뒤 다음 배차가 RunTask 전에 죽어도, 뜬 적 없는 작업은 한 번 재투입된다(예약을 전액으로 닫지 않는다)."""
+    world.submit("j")
+    if refused_first:
+        world.ecs.fail = True
+        world.poll()
+        world.ecs.fail = False
+        assert (world.db.jobs["j"]["status"], world.db.jobs["j"].get("error")) == ("queued", None)
+        world.clock.advance(181)
+    with monkeypatch.context() as m:
+        def dead(job_id):
+            raise SystemExit("Lambda 강제 종료")
+        m.setattr(dispatcher, "live_tasks", dead)
+        with pytest.raises(SystemExit):
+            world.poll()
+    world.clock.advance(601)
+    out = dispatcher.reconcile()
+    assert (out["requeued"], out["failed"], world.ecs.started) == (["j"], [], 0)
+
+
+def test_a_refused_launch_keeps_the_requeue_mark(world):
+    """재투입은 한 번뿐이라는 표시(REQUEUE_MARK)까지 지우면 끝없이 다시 들어간다."""
+    world.submit("j")
+    world.db.jobs["j"]["error"] = dispatcher.REQUEUE_MARK
+    world.ecs.fail = True
+    world.poll()
+    assert (world.db.jobs["j"]["status"], world.db.jobs["j"]["error"]) == ("queued", dispatcher.REQUEUE_MARK)
+
+
+@pytest.mark.parametrize("fails,binds", [(1, 1), (2, 0)])
+def test_bind_is_tried_once_more(world, monkeypatch, fails, binds):
+    """묶이지 않으면 Proxy 가 워커를 모두 거부한다. 두 번 다 실패해도 배차는 전처럼 끝난다."""
+    world.submit("j")
+    world.db.budget._reserve(world.db.jobs["j"])
+    monkeypatch.setattr(dispatcher.time, "sleep", lambda s: None)
+    rpc, seen = world.db.rpc, []
+
+    def flaky(fn, args):
+        if fn == "lavcca_budget_bind":
+            seen.append(fn)
+            if len(seen) <= fails:
+                raise TimeoutError()
+        return rpc(fn, args)
+    monkeypatch.setattr(world.db, "rpc", flaky)
+    world.poll()
+    assert (len(seen), len(world.db.budget.rows("j", "bind")), world.ecs.started) == (2, binds, 1)

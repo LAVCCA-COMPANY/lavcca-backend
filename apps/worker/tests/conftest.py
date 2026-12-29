@@ -19,3 +19,9 @@ def _short_video(monkeypatch):
 def _worker_home(tmp_path, monkeypatch):
     """run_job 은 쓰지 않는 casedb/ 를 옆으로 옮긴다 — 시험이 개발자의 실제 apps/worker/casedb 를 건드리지 않게 임시 폴더로."""
     monkeypatch.setattr(worker, "__file__", str(tmp_path / "worker_home" / "worker.py"))
+
+
+@pytest.fixture(autouse=True)
+def _proxy_route(monkeypatch):
+    """관리형 실행 시험은 배포 템플릿처럼 signer 주소를 받은 태스크로 본다. 이 검사 자체는 test_worker.py 가 본다."""
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:8787")

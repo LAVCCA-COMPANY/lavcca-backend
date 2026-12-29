@@ -82,7 +82,7 @@ def test_matching_change_set_and_deployment_pass(tmp_path):
     ({k: v for k, v in CONTRACT.items() if k != "task_definitions"}, ["beta", "deployed"], ACCOUNT),
     ({**CONTRACT, "db": {}}, ["beta", "deployed"], ACCOUNT),
     ({**CONTRACT, "commits": {**CONTRACT["commits"], "engine": "69c8a55"}}, CS, ACCOUNT),   # 줄인 커밋
-    ({**CONTRACT, "stacks": {"lavcca-worker-dev": {**CONTRACT["stacks"]["lavcca-worker-dev"], "parameters": {"ProxyCodeKey": "lambdas/" + "e" * 40 + ".zip"}}}}, CS, ACCOUNT),   # commits 에 없는 커밋의 코드
+    ({**CONTRACT, "stacks": {"lavcca-worker-dev": {**CONTRACT["stacks"]["lavcca-worker-dev"], "parameters": {"PublicLlmProxy": "true", "ProxyCodeKey": "lambdas/" + "e" * 40 + ".zip"}}}}, CS, ACCOUNT),   # commits 에 없는 커밋의 코드
 ])
 def test_wrong_contract_candidate_account_or_stack_stops_before_checking(tmp_path, contract, argv, account):
     with pytest.raises(SystemExit) as e:
@@ -120,6 +120,18 @@ def test_deployment_that_differs_from_the_contract_fails_without_printing_other_
     code, text, _ = run_with(world(**over), ["beta", "deployed"], tmp=tmp_path)
     assert code == 1 and [l for l in text.splitlines() if l.startswith("FAIL") and failed in l]
     assert "do-not-print" not in text and ACCOUNT not in text
+
+
+@pytest.mark.parametrize("value", [None, "false", "", "True"])
+@pytest.mark.parametrize("argv", [CS, ["beta", "deployed"]])
+def test_a_worker_contract_without_the_proxy_stops_before_any_aws_read(tmp_path, value, argv):
+    """새 워커는 Proxy 없이는 분석 전에 멈춘다 — 그런 배포를 계약 단계에서 거부한다(PM 100차 C36)."""
+    stack = CONTRACT["stacks"]["lavcca-worker-dev"]
+    params = {k: v for k, v in stack["parameters"].items() if k != "PublicLlmProxy"} | ({} if value is None else {"PublicLlmProxy": value})
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({**CONTRACT, "stacks": {"lavcca-worker-dev": {**stack, "parameters": params}}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="PublicLlmProxy=true"):
+        dcc.main([str(path), *argv], run=lambda *a, **k: pytest.fail("called"), out=lambda _: None)
 
 
 def test_refuses_any_command_that_is_not_a_read(tmp_path):

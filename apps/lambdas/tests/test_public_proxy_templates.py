@@ -62,7 +62,23 @@ def test_worker_default_off_equals_main():
         import pytest
         pytest.skip("origin/main 없음")
     off = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False, "VisionProxyOn": False, "SingleSend": False}   # 병합 뒤에는 main 에도 두 조건이 있다
-    assert rendered(_now("lavcca-worker-dev.yaml"), off) == rendered(old, off)
+    new, was = rendered(_now("lavcca-worker-dev.yaml"), off), rendered(old, off)
+    for r in (new, was):   # PM 89차: 유료 AWS 전사는 항상 꺼짐·권한 없음 — 승인된 차이라 병합 전후 모두 이 비교에서 뺀다
+        doc = r["WorkerTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]
+        doc["Statement"] = [s for s in doc["Statement"] if not str(s.get("Sid")).startswith("TranscribeFallback")]
+        env = r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"][-1]
+        env["Environment"] = [e for e in env["Environment"] if e["Name"] not in ("TRANSCRIBE_FALLBACK", "AWS_TRANSCRIBE_S3")]
+    assert new == was
+
+
+def test_paid_aws_transcribe_is_off_and_not_permitted_in_any_setup():
+    t = _now("lavcca-worker-dev.yaml")
+    assert "transcribe:" not in t and "AWS_TRANSCRIBE_S3" not in t
+    for send in (True, False):
+        for proxy in (True, False):
+            r = rendered(t, {"CreateOidc": False, "UseDigest": True, "ProxyOn": proxy, "HasPrices": False, "VisionProxyOn": False, "SingleSend": send})
+            env = {e["Name"]: e["Value"] for e in r["WorkerTaskDefinition"]["Properties"]["ContainerDefinitions"][-1]["Environment"]}
+            assert env["TRANSCRIBE_FALLBACK"] == "off"
 
 
 def test_api_default_off_equals_main():
@@ -161,14 +177,14 @@ def test_turning_the_proxy_on_without_cost_protection_is_refused():
     assert p["MaxValue"] == p["Default"] == 16384
 
 
-def test_single_send_changes_only_four_engine_settings():
-    """켜면 같은 요청을 한 번만 보내게 하는 환경값과 동시 요청 2개 제한, 모두 4개만 바뀐다(이미지·권한·다른 설정은 그대로)."""
+def test_single_send_changes_only_three_engine_settings():
+    """켜면 같은 요청을 한 번만 보내게 하는 환경값과 동시 요청 2개 제한, 모두 3개만 바뀐다(이미지·권한·다른 설정은 그대로)."""
     on = {"CreateOidc": False, "UseDigest": True, "ProxyOn": False, "HasPrices": False, "VisionProxyOn": False}
     a, b = (rendered(_now("lavcca-worker-dev.yaml"), {**on, "SingleSend": x}) for x in (False, True))
     env = [{e["Name"]: e["Value"] for t in r.values() if t["Type"] == "AWS::ECS::TaskDefinition"
             for e in t["Properties"]["ContainerDefinitions"][-1].pop("Environment")} for r in (a, b)]
     assert a == b
     assert {k: v for k, v in env[1].items() if env[0].get(k) != v} == {
-        "GEMINI_RETRIES": "1", "GEN_MODEL_FALLBACK": "models/gemini-3.8-flash", "TRANSCRIBE_FALLBACK": "off",
+        "GEMINI_RETRIES": "1", "GEN_MODEL_FALLBACK": "models/gemini-3.8-flash",
         "LLM_MAX_CONCURRENCY": "2"}
     assert set(env[0]) <= set(env[1])

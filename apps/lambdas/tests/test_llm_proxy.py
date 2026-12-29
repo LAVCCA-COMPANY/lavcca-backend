@@ -4,6 +4,7 @@ PM 요구: 작업 소유권 검증(4겹), Proxy 우회 방지(키 헤더 미전�
 (gate 결과를 HTTP 로 정확히 — 예산·중단은 403 으로 엔진 재시도를 막는다), 공용 격리(상태 기록은 sandbox·그 작업·그 시도만).
 DB 쪽 의미(잠금·상한·중복·정산)는 infra/supabase/tests/0012_test.sql·run_isolated_0012.sh.
 """
+import http.client
 import base64
 import io
 import json
@@ -332,6 +333,14 @@ def test_gate_denials_never_call_gemini(w, code, http):
     assert [f for f, _ in w.sb.rpcs] == ["lavcca_llm_gate"]             # 기록도 없음(행이 없다)
 
 
+@pytest.mark.parametrize("where", ["auth", "gate"])
+def test_refusal_after_an_unclear_bill_tells_the_engine_its_reach(w, where):   # PM 95차 C44·C50: 0030 의 거절
+    setattr(w.sb, where, {"ok": False, "code": "BILLING_UNCLEAR", "scope": "job"})
+    r = llm_proxy.handler(ev())
+    info = json.loads(r["body"])["error"]["details"][0]
+    assert r["statusCode"] == 403 and not w.gem.generated() and (info["reason"], info["metadata"]["scope"]) == ("BILLING_UNCLEAR", "job")
+
+
 def test_gate_db_error_is_503_and_no_call(w):
     w.sb.fail.add("lavcca_llm_gate")
     r = llm_proxy.handler(ev())
@@ -369,16 +378,42 @@ def test_2027_price_setting_doubles_reserve_and_cost_and_needs_smaller_output_ca
     assert err(llm_proxy.handler(ev())) == "CALL_TOO_EXPENSIVE"
 
 
-@pytest.mark.parametrize("st", [400, 429, 500, 503])
-def test_google_error_passthrough_recorded_zero(w, st):
-    w.gem.gen = (st, {"error": {"code": st, "status": "X", "message": "m"}})
+def _quota(*ids, message="m"):
+    return {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": message, "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": i} for i in ids]}]}}
+
+
+DAY, MINUTE = "GenerateRequestsPerDayPerProjectPerModel", "GenerateRequestsPerMinutePerProjectPerModel"
+
+
+@pytest.mark.parametrize("st,body", [(st, {"error": {"code": st, "status": "X", "message": "m"}}) for st in (400, 401, 402, 403, 404)] + [
+    (429, _quota(DAY)), (429, {"error": {"code": 429, "message": "m", "details": [{"@type": "x/google.rpc.QuotaFailure", "violations": [
+        {"quotaMetric": "generativelanguage.googleapis.com/generate_requests_per_day"}]}]}})])
+def test_clear_refusal_is_recorded_zero(w, st, body):
+    w.gem.gen = (st, body)
     r = llm_proxy.handler(ev())
-    assert r["statusCode"] == st
+    assert r["statusCode"] == st and json.loads(r["body"]) == body
     a = rec(w)
     assert a["p_status"] == "done" and a["p_cost_usd"] == 0.0 and a["p_detail"] == {"http": st}
+    assert r["headers"]["x-lavcca-billing"] == "none"
 
 
-@pytest.mark.parametrize("exc", [TimeoutError("t"), urllib.error.URLError("down"), ConnectionResetError()])
+@pytest.mark.parametrize("st,body", [(st, {"error": {"code": st, "status": "X", "message": "m"}}) for st in (408, 409, 429, 499, 500, 502, 503, 504)] + [
+    (429, _quota(MINUTE)), (429, _quota(DAY, MINUTE)), (429, _quota()), (429, b"<html>"),
+    (429, {"error": {"code": 429, "message": "Your project has exceeded its monthly spending cap."}}),   # 문구뿐 → 모름(PM 91차 C23)
+     (429, b"[]"), (429, {"error": "x"}),
+    (429, {"error": {"code": 429, "details": [{"@type": "x/google.rpc.QuotaFailure", "violations": ["x"]}, 3]}}), (503, b"")])
+def test_unknown_billing_keeps_the_reservation(w, st, body):
+    """PM 88차: 5xx·분당 429·종류 불명 429 는 0달러로 확정하지 않는다. 엔진이 받는 답은 그대로, 전송은 1번."""
+    w.gem.gen = (st, body)
+    r = llm_proxy.handler(ev())
+    assert r["statusCode"] == st and len(w.gem.generated()) == 1
+    a = rec(w)
+    assert a["p_status"] == "failed" and a["p_cost_usd"] is None and a["p_detail"] == {"http": st, "billing": "unknown"}
+    assert "x-lavcca-billing" not in r["headers"]
+
+
+@pytest.mark.parametrize("exc", [TimeoutError("t"), urllib.error.URLError("down"), ConnectionResetError(), http.client.IncompleteRead(b"x", 9)])
 def test_no_response_records_failed_max(w, exc):
     w.gem.raise_on_gen = exc
     r = llm_proxy.handler(ev())
@@ -549,3 +584,15 @@ def test_secret_failure_before_reservation_makes_no_gate_or_gemini_call(w, monke
     monkeypatch.setattr(llm_proxy, "_secret", boom)
     r = llm_proxy.handler(ev())
     assert r["statusCode"] == 503 and not w.gem.reqs and "lavcca_llm_gate" not in [c[0] for c in w.sb.rpcs]
+
+
+@pytest.mark.parametrize("change,free", [
+    ({}, True),
+    ({"quotaId": MINUTE, "quotaMetric": "generate_requests_per_day"}, False),   # quotaId 가 있으면 그것만 믿는다
+    ("top", False), ("error", False)])                                          # 토큰을 썼다고 함께 적혀 있다
+def test_a_daily_refusal_is_free_only_without_usage_and_by_its_quota_id(change, free):   # PM 98차, 이지후 패치 14번 2판에서 가져온 두 조건
+    row = change if isinstance(change, dict) and change else {"quotaId": DAY}
+    body = {"error": {"code": 429, "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [row]}]}}
+    if isinstance(change, str):
+        (body if change == "top" else body["error"])["usageMetadata"] = {"promptTokenCount": 1}
+    assert llm_proxy.unbilled(429, json.dumps(body).encode()) is free

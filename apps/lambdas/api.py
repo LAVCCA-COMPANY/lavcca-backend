@@ -596,9 +596,20 @@ def job_files(user, job_id):
         return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
     if job and job["status"] == "retry_later":   # M2: 고객에게는 최종 실패(내부 상태명을 내지 않는다)
         job = dict(job, status="failed")
-    if job and job["status"] == "partial" and _nothing_judged(job):
-        job = dict(job, status="failed")
+    if job and job["status"] in ("ok", "partial"):
+        job = dict(job, status=_shown_status(job))   # 상세·/result 와 같은 상태(PM 99차 C08). 무엇을 내려받게 하는지는 그대로다
     return _files(job, job_id, CUSTOMER_FILES)
+
+
+def _shown_status(job) -> str:
+    """고객 결과로 바꾼 상태. 원본을 읽지 못하거나 바꿀 수 없으면 단정하지 않는다 — 전처럼 저장된 상태로 파일을 준다."""
+    try:
+        return customer_result.build(job, *_load_internal(job))["status"]
+    except customer_result.NoJudgment:
+        return "failed"
+    except Exception as e:
+        print(f"파일 조회: 결과 상태 확인 못 함 {job.get('id')} {type(e).__name__}")
+        return job["status"]
 
 
 def _nothing_judged(job) -> bool:
@@ -682,7 +693,7 @@ def job_result(user, job_id):
     if st == "canceled":
         return _err(409, "JOB_CANCELED", JOB_CANCELED_MSG)
     if st in ("failed", "retry_later"):   # M2: retry_later 고객 작업 = 최종 실패(상태 조회와 같음)
-        return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error"))))
+        return _resp(200, customer_result.build_failed(job, customer_result.job_error(st, job.get("error")), _copyright_checked(job)))
     if st not in ("ok", "partial"):
         return _err(409, "RESULT_NOT_READY", NOT_READY_MSG)
     _result_prefix(job)   # 이 작업 폴더가 아닌 report_prefix 는 500(상태 조회와 같음)
@@ -708,6 +719,17 @@ def job_result(user, job_id):
     if out["status"] != st:
         print(f"R2 상태 불일치: {job_id} 작업 {st}, 고객 결과 {out['status']}")
     return _resp(200, out)
+
+
+def _copyright_checked(job) -> bool | None:
+    """실패한 작업의 저작권 검사가 끝났나(PM 57차 선택 칸). 결과 폴더가 없거나 읽지 못하면 None — 칸을 싣지 않는다(PM 99차 C08)."""
+    if not (job.get("report_prefix") and job.get("include_copyright") is True):
+        return None
+    try:
+        return customer_result.copyright_checked(job, *_load_internal(job))
+    except Exception as e:
+        print(f"저작권 검사 여부 확인 못 함: {job.get('id')} {type(e).__name__}")
+        return None
 
 
 def _files(job, job_id, names):
