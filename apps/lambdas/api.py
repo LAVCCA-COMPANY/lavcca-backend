@@ -273,7 +273,8 @@ def create_job(user, body, idem_key=None):
         return _err(400, "INVALID_IDEMPOTENCY_KEY", "요청을 확인할 수 없습니다. 접수 상태를 확인해 주세요.")   # PM 10차 문구 — 헤더명·키 규격은 개발자 계약에만
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
-    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"
+    # 원래 파일 이름은 input_name 에만 둔다 — 경로에 넣으면 워커 로그·결과 경로·S3 감사 기록(180일)에도 남아 삭제할 수 없다(PM 148차)
+    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/video{os.path.splitext(name)[1]}"
     # 세기와 넣기를 사용자별 잠금 아래 한 트랜잭션으로 — 따로 부르면 동시 요청이 함께 한도를 넘는다(KST 자정 기준)
     args = {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key, "p_input_name": name,
             "p_include_copyright": copyright_flag, "p_daily_limit": limit}

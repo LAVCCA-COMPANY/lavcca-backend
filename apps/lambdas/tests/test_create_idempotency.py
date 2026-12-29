@@ -68,7 +68,7 @@ def test_replay_returns_same_job_without_second_row(on):
     s2, b2 = _post(sb)
     assert (s1, s2) == (201, 200) and b1["job_id"] == b2["job_id"] and len(sb.jobs) == 1
     assert b2["replayed"] is True and "replayed" not in b1
-    assert b2["upload"]["fields"]["key"] == b1["upload"]["fields"]["key"] == f"uploads/{b1['job_id']}/a.mp4"   # 같은 입력 키
+    assert b2["upload"]["fields"]["key"] == b1["upload"]["fields"]["key"] == f"uploads/{b1['job_id']}/video.mp4"   # 같은 입력 키
 
 
 def test_response_loss_retry_does_not_consume_limit_twice(on, monkeypatch):

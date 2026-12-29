@@ -150,7 +150,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 인증: Supabase 토큰이 아니라 **AWS SigV4**(IAM Identity Center 임시 자격증명, 서비스 `execute-api`). API GW 라우트 `AuthorizationType: AWS_IAM`
 (`GET /internal/v1/me` + `ANY /internal/v1/{proxy+}`). 신원은 서명자 ARN 에서만 정한다(`apps/lambdas/internal_auth.py`).
 요청 헤더·본문·쿼리의 사용자명·owner 는 무시한다. **모든 경로**에서 신원 확인 뒤 소유권(`jobs.owner_principal` = 서명자)을 본다.
-업로드 키는 고객과 같은 `uploads/{id}/{파일명}`(dispatcher·워커 검사 그대로), 작업 생성은 `lavcca_create_internal_job`(0010, 1인 하루 3건·KST).
+업로드 키는 고객과 같은 접두사의 `uploads/{id}/{파일명}`(dispatcher·워커 검사 그대로), 작업 생성은 `lavcca_create_internal_job`(0010, 1인 하루 3건·KST).
 
 | 요청 | 성공 | 본문 |
 |---|---|---|
@@ -267,7 +267,7 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 
 ## 6. S3 업로드 경로·소유권·접근
 
-- 키: `uploads/{job_id}/{파일명}` — job_id 는 서버가 만드는 무작위 32자, 파일명은 경로 구분자·제어문자를 지워 한 단계를 못 벗어난다.
+- 키: 고객 작업은 `uploads/{job_id}/video.{확장자}` — job_id 는 서버가 만드는 무작위 32자. 원래 파일 이름은 `input_name` 에만 있고 경로·로그에는 넣지 않는다(PM 148차, 후보 — 미배포). 내부 팀원 작업은 `uploads/{job_id}/{파일명}`(경로 구분자·제어문자 제거).
 - presigned POST(15분): **키 고정**, `content-length-range 1..MAX_UPLOAD_MB`, **Content-Type 고정**(확장자별, 예 `.mov`→`video/quicktime`).
 - 제출 때 `head_object` 로 크기·Content-Type 을 다시 확인(조건 없이 올라온 객체 거부). 내용 검사는 워커(ffprobe).
 - 소유권: `jobs.user_id` 로만 판단. 남의 작업은 404. 결과 다운로드는 `ai-output/{job_id}/report.pdf|md` 만(`_internal/` 제외), 10분 링크.
