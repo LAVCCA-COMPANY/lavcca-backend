@@ -51,7 +51,7 @@ def test_start_write_retries_transient(lab, no_sleep, codes):
     assert len(seen) >= len(codes) + 1
 
 
-@pytest.mark.parametrize("code", [401, 403, 400, 404])
+@pytest.mark.parametrize("code", [401, 403, 400, 404, 500])   # 500: P3-6 D4 대로 재시도 안 함(PM AP-10c)
 def test_start_write_never_retries_denials(lab, no_sleep, code):
     seen = _patches(lab, [code])
     assert lab.run(A, b"A") == 1

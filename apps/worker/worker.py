@@ -75,16 +75,17 @@ JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
 FINAL_WRITE_TRIES = 3
-# 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·TRANSIENT_HTTP 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
+# 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·STATUS_TRANSIENT_HTTP(429·502·503·504) 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
 START_WRITE_TRIES = 4
+STATUS_TRANSIENT_HTTP = frozenset({429, 502, 503, 504})   # P3-6 D4(a4b3af7) 그대로: 500 은 상태 기록 재시도 안 함
 # Sandbox signer(같은 태스크의 127.0.0.1 사이드카) 준비 대기 상한(P3-6 D5). 넘으면 분석하지 않고 끝낸다.
 SIGNER_WAIT_SEC = int(os.getenv("SIGNER_WAIT_SEC", "60"))
 EXIT_RETRY_LATER = 75   # sysexits EX_TEMPFAIL
 EXIT_HARD_TIMEOUT = 124  # timeout(1) 관례
 HARD_GRACE_SEC = 300     # 제한 시간 뒤 정리·업로드에 주는 여유
-# 일시 장애 HTTP 코드: 상태 기록 재시도와 google.genai 오류 판정이 함께 쓴다. 예전에 두 번 정의돼 뒤의 것(500 포함)이
-# 적용되고 있었다 — 동작은 그대로 두고 하나로 합침(C15 W6/F08). 500 을 뺄지는 PM 결정
+# google.genai 오류의 일시 장애 판정(PM 60차 표: 공급자 429·500·503 = 일시 장애, 미과금 입증 못 하면 재실행 없음).
+# C15 W6/F08: 예전에는 같은 이름이 두 번 정의돼 이 집합(500 포함)이 상태 기록 재시도까지 덮어써 D4 와 달랐다(PM AP-10c)
 TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 
 
@@ -342,12 +343,12 @@ class JobStatus:
         return n == 1
 
     def update_retrying(self, job_id: str, attempt_id: str, **fields):
-        """update 와 같다. 다만 일시 오류(예외·TRANSIENT_HTTP)면 START_WRITE_TRIES 번까지 1·2·4초 뒤 다시 시도."""
+        """update 와 같다. 다만 일시 오류(예외·STATUS_TRANSIENT_HTTP)면 START_WRITE_TRIES 번까지 1·2·4초 뒤 다시 시도."""
         for i in range(START_WRITE_TRIES):
             if i:
                 time.sleep(2 ** (i - 1))
             r = self.update(job_id, attempt_id=attempt_id, **fields)
-            if r is not None or (self.last_http is not None and self.last_http not in TRANSIENT_HTTP):
+            if r is not None or (self.last_http is not None and self.last_http not in STATUS_TRANSIENT_HTTP):
                 return r
         return None
 

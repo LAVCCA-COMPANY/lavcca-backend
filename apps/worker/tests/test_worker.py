@@ -686,8 +686,10 @@ def test_w5_broken_cost_summary_still_writes_the_result(tmp_path, monkeypatch):
     assert (code, res["status"]) == (0, "ok") and res["llm_cost"] == {"est_usd": None, "note": "비용 요약 실패: KeyError"}
 
 
-def test_w6_one_transient_http_set_with_the_codes_in_force():
-    assert worker.TRANSIENT_HTTP == frozenset({429, 500, 502, 503, 504})   # 동작 그대로(500 제외 여부는 PM 결정)
+def test_w6_status_write_retry_follows_d4_and_genai_keeps_500():
+    # PM AP-10c: 기존 승인 정책 우선. 상태 기록 재시도 = P3-6 D4(500 없음), genai 일시 장애 판정 = PM 60차 표(500 포함)
+    assert worker.STATUS_TRANSIENT_HTTP == frozenset({429, 502, 503, 504})
+    assert worker.TRANSIENT_HTTP == frozenset({429, 500, 502, 503, 504})
 
 
 HELD = {"adjudication": "unverified", "transient": False, "hold_reason": "budget_exceeded"}
