@@ -657,10 +657,10 @@ def test_w1_result_unknown_with_natam_failed_transient_is_failed(tmp_path, monke
 
 @pytest.mark.parametrize("natam", [None, "", "coarse", "OK"])
 def test_w2_unknown_natam_status_is_never_ok(tmp_path, monkeypatch, natam):
-    """완전성을 알 수 없는 결과는 ok 가 아니다. G-05 에 맞춰 partial(failed 로 할지는 PM H2). 이전: ok."""
+    """완전성을 알 수 없는 결과는 ok 가 아니다: failed(PM AP-10a). 이전: ok."""
     _fake_engine(monkeypatch, lambda out: _report(out, natam=natam, adjudicated=[{"is_controversy": False}]))
     code, res = _run(tmp_path, monkeypatch)
-    assert res["status"] == "partial" and "NATAM 상태 미기록·알 수 없음" in res["error"], (code, res)
+    assert (code, res["status"]) == (1, "failed") and "NATAM 상태 미기록·알 수 없음" in res["error"], res
 
 
 def test_w4_budget_hold_marked_transient_does_not_hide_a_permanent_gap():

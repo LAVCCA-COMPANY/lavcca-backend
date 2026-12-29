@@ -918,10 +918,11 @@ def run_job(args) -> dict:
         else:
             # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
             natam = result["quality"]["natam_evaluation_status"]
-            # C15 W2: 완전성을 알 수 없는 NATAM 상태(없음·미지원 값)는 ok 로 공개하지 않는다. G-05 에 맞춰 partial(failed 는 PM H2 결정)
+            # C15 W2: 완전성을 알 수 없는 NATAM 상태(없음·미지원 값)는 ok 로 공개하지 않는다. failed(PM AP-10a, 12-29)
             unknown_natam = natam not in ("ok", "partial", "failed")
             incomplete = natam == "partial" or unknown_natam
-            result["status"] = "ok" if result["copyright_ok"] is not False and not incomplete and not tier2_held else "partial"
+            result["status"] = "failed" if unknown_natam else \
+                "ok" if result["copyright_ok"] is not False and not incomplete and not tier2_held else "partial"
             gaps = {a: v for a, v in q["axis_completeness"].items() if not v["complete"]}
             if unknown_natam:
                 result["error"] = f"NATAM 상태 미기록·알 수 없음({str(natam)[:40]}) — SAFE 로 읽지 말 것"
