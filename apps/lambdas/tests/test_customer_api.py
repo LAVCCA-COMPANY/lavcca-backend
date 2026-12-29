@@ -17,7 +17,7 @@ from test_lambdas import FakeS3, FakeSupa, _ev, env   # noqa: E402,F401
 
 FIX = json.loads((Path(__file__).parent / "fixtures/engine_v239_synthetic.json").read_text(encoding="utf-8"))["cases"]
 JOB_KEYS = {"job_id", "status", "display_status", "input_name", "source_id", "include_copyright", "created_at",
-            "submitted_at", "started_at", "finished_at", "risk_model", "error"}
+            "submitted_at", "started_at", "finished_at", "size_bytes", "duration_sec", "risk_model", "error"}
 LEAK = ("s3://", "ai-output", "_internal", "attempts/", "RuntimeError", "secret", "usd")
 
 
@@ -26,13 +26,13 @@ def _env(env):
     pass
 
 
-def _call(status, case="ok_copyright_care", route="", error="RuntimeError: secret at s3://lake/x", mutate=None, user="u-1"):
+def _call(status, case="ok_copyright_care", route="", error="RuntimeError: secret at s3://lake/x", mutate=None, user="u-1", **row):
     c = copy.deepcopy(FIX[case])
     if mutate:
         mutate(c["report"], c["job_result"])
     job = {"id": "j1", "user_id": user, "status": status, "input_name": "a.mp4", "include_copyright": True,
            "created_at": "2026-12-20T01:00:00+00:00", "submitted_at": None, "started_at": None, "finished_at": None,
-           "error": error, "input_key": "uploads/j1/a.mp4", "report_prefix": None, "llm_cost_usd": 0.3}
+           "error": error, "input_key": "uploads/j1/a.mp4", "report_prefix": None, "llm_cost_usd": 0.3, **row}
     objs = {"ai-output/j1/_internal/report.json": json.dumps(c["report"]).encode(),
             "ai-output/j1/_internal/job_result.json": json.dumps(c["job_result"]).encode()}
     api._clients = {"supa": FakeSupa(jobs={"j1": job}), "s3": FakeS3(objs)}
@@ -56,6 +56,44 @@ def test_job_object_shape_and_display_status(status, display):
         assert set(body["error"]) == {"code", "message", "retryable", "fault"}
     else:
         assert body["error"] is None
+
+
+@pytest.mark.parametrize("raw,shown", [(1418116, 1418116), (None, None), (0, None), (-1, None), (True, None), ("1418116", None), (1.5, None)])
+def test_job_size_is_the_stored_number_or_null(raw, shown):
+    assert _call("queued", input_bytes=raw)[1]["size_bytes"] == shown
+    assert _call("uploading")[1]["size_bytes"] is None   # 저장된 값이 없음
+
+
+@pytest.mark.parametrize("raw,shown", [(60.0, 60.0), (720, 720), (None, None), (0, None), (-3, None), (True, None), ("60", None), (float("inf"), None)])
+def test_job_length_is_the_result_number_or_null(raw, shown):
+    def put(r, j):
+        r["meta"]["duration_sec"] = j["duration_sec"] = raw
+    code, body = _call("ok", mutate=put)
+    assert (code, body["display_status"], body["duration_sec"]) == (200, "done", shown)
+    assert _call("partial", "partial_b_failed", mutate=put)[1]["duration_sec"] == shown
+
+
+def test_job_length_only_after_a_readable_result():
+    def put(r, j):
+        r["meta"]["duration_sec"] = 60.0
+
+    def legacy(r, j):
+        put(r, j)
+        r["risk_scoring"]["version"] = "risk-labels/v2.3.1"
+
+    def broken(r, j):
+        put(r, j)
+        r["risk_scoring"]["version"] = None
+    for st in ("uploading", "queued", "running", "failed", "retry_later", "canceled"):
+        assert _call(st, mutate=put)[1]["duration_sec"] is None
+    for each in (legacy, broken):
+        body = _call("ok", mutate=each, input_bytes=5)[1]
+        assert (body["duration_sec"], body["size_bytes"]) == (None, 5)
+
+
+def test_job_size_and_length_are_not_given_to_another_user():
+    code, body = _call("ok", user="u-2", input_bytes=1418116)
+    assert code == 404 and body["code"] == "JOB_NOT_FOUND" and not {"size_bytes", "duration_sec"} & set(body)
 
 
 def test_job_object_error_codes():
@@ -273,9 +311,9 @@ def test_every_customer_route_in_template_is_handled():
 
 
 def test_job_object_reads_only_customer_columns():
-    """DB 조회 열 = 허용 목록 + 결과 폴더(report_prefix)·원문 오류(error, 코드로만 바꿈). user_id·비용·입력 경로 없음."""
+    """DB 조회 열 = 허용 목록 + 결과 폴더(report_prefix)·원문 오류(error, 코드로만 바꿈)·크기(input_bytes, size_bytes 로 냄). user_id·비용·입력 경로 없음."""
     assert set(api.CUSTOMER_JOB_FIELDS.split(",")) == {"id", "status", "input_name", "include_copyright", "created_at",
-                                                       "submitted_at", "started_at", "finished_at", "error", "report_prefix"}
+                                                       "submitted_at", "started_at", "finished_at", "error", "report_prefix", "input_bytes"}
     assert api.CUSTOMER_FILES == () and "_internal/report.json" in api.INTERNAL_FILES
     assert set(api.DISPLAY_STATUS) == {"uploading", "queued", "running", "ok", "partial", "failed", "retry_later", "canceled"}
     assert cr.SCHEMA == "lavcca.result/v2"
