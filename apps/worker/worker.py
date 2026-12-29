@@ -75,16 +75,17 @@ JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.GENRE_RE 와 같게
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
 FINAL_WRITE_TRIES = 3
-# 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·429·502·503·504 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
+# 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·TRANSIENT_HTTP 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
 START_WRITE_TRIES = 4
-TRANSIENT_HTTP = frozenset({429, 502, 503, 504})
 # Sandbox signer(같은 태스크의 127.0.0.1 사이드카) 준비 대기 상한(P3-6 D5). 넘으면 분석하지 않고 끝낸다.
 SIGNER_WAIT_SEC = int(os.getenv("SIGNER_WAIT_SEC", "60"))
 EXIT_RETRY_LATER = 75   # sysexits EX_TEMPFAIL
 EXIT_HARD_TIMEOUT = 124  # timeout(1) 관례
 HARD_GRACE_SEC = 300     # 제한 시간 뒤 정리·업로드에 주는 여유
-TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+# 일시 장애 HTTP 코드: 상태 기록 재시도와 google.genai 오류 판정이 함께 쓴다. 예전에 두 번 정의돼 뒤의 것(500 포함)이
+# 적용되고 있었다 — 동작은 그대로 두고 하나로 합침(C15 W6/F08). 500 을 뺄지는 PM 결정
+TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 
 
 def _now() -> str:
@@ -453,7 +454,8 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     adjudicated = (report.get("two_tier") or {}).get("adjudicated") or []
     unverified = [a for a in adjudicated if tier2_held_entry(a)]
     budget_n = sum(1 for a in unverified if a.get("hold_reason") == "budget_exceeded")   # 엔진 v2.3.5(E2): Proxy 예산 소진 보류
-    transient_n = sum(1 for a in unverified if a.get("transient"))
+    # 예산 보류는 transient 표시가 같이 있어도 예산 쪽에만 센다(두 번 세면 영구 실패 수가 줄어든다, C15 W4)
+    transient_n = sum(1 for a in unverified if a.get("transient") and a.get("hold_reason") != "budget_exceeded")
     permanent_n = len(unverified) - transient_n - budget_n
     _, bad_budget = split_optional(meta, "llm_budget_exceeded")
     _, bad_unknown = split_optional(meta, "llm_result_unknown")
@@ -915,10 +917,15 @@ def run_job(args) -> dict:
             result["error"] = "판정 누락: 필수 축 A·B 전부 미판정 — SAFE 로 읽지 말 것"
         else:
             # partial = 리포트는 내려받을 수 있지만 완전하지 않음(저작권 실패 또는 NATAM 일부 미검사·판정 불가)
-            incomplete = result["quality"]["natam_evaluation_status"] == "partial"
+            natam = result["quality"]["natam_evaluation_status"]
+            # C15 W2: 완전성을 알 수 없는 NATAM 상태(없음·미지원 값)는 ok 로 공개하지 않는다. G-05 에 맞춰 partial(failed 는 PM H2 결정)
+            unknown_natam = natam not in ("ok", "partial", "failed")
+            incomplete = natam == "partial" or unknown_natam
             result["status"] = "ok" if result["copyright_ok"] is not False and not incomplete and not tier2_held else "partial"
             gaps = {a: v for a, v in q["axis_completeness"].items() if not v["complete"]}
-            if incomplete and gaps and all(v["record_only"] for v in gaps.values()) \
+            if unknown_natam:
+                result["error"] = f"NATAM 상태 미기록·알 수 없음({str(natam)[:40]}) — SAFE 로 읽지 말 것"
+            elif incomplete and gaps and all(v["record_only"] for v in gaps.values()) \
                     and not (report.get("meta") or {}).get("natam_failed_axes") and result["copyright_ok"] is not False:
                 # 상태는 partial 그대로(PM C-12: partial 을 ok 로 바꾸지 않음). 고객 표기만 나눈다
                 items = "·".join(i for v in gaps.values() for i in v["incomplete_items"]) or "·".join(gaps)
@@ -965,7 +972,10 @@ def run_job(args) -> dict:
             result["maxrss_mb"] = {"self": _maxrss_mb(resource.RUSAGE_SELF),
                                    "children": _maxrss_mb(resource.RUSAGE_CHILDREN)}
         if system is not None:
-            result["llm_cost"] = system.cost.summary()   # 저작권 감지기 비용은 미포함
+            try:   # C15 W5: 비용 요약이 깨져도 결과 JSON·최종 상태 기록은 계속한다(정산은 Proxy 원장 기준)
+                result["llm_cost"] = system.cost.summary()   # 저작권 감지기 비용은 미포함
+            except Exception as e:   # noqa: BLE001
+                result["llm_cost"] = {"est_usd": None, "note": f"비용 요약 실패: {type(e).__name__}"}
             unknown = unknown_llm_calls(system)
             if any(unknown.values()):
                 result["llm_cost"]["unknown_calls"] = unknown

@@ -1233,3 +1233,58 @@ def test_engine_without_a_stop_time_works_as_before(tmp_path, monkeypatch, answe
             return answer
     code, res = _copyright_run(tmp_path, monkeypatch, Old)
     assert (code, res["status"], res["copyright_fail_reason"]) == (0, status, None)   # 까닭을 모르면 추정하지 않는다
+
+
+# ── C15 교차 검수(PM89, main 이식 PM90 AP-09): 상태 판정 결함 재현. W1 은 main 의 all_lost 로 이미 반영 → 회귀 시험만 ──
+def test_w1_budget_with_natam_failed_transient_is_failed(tmp_path, monkeypatch):
+    """필수 판정 전부 실패는 일시 장애 표시가 있어도 failed(예산 분기)."""
+    _fake_engine(monkeypatch, lambda out: _budget_report(out, natam="failed", natam_transient=True, adjudicated=(),
+                                                          events=[{"stage": "risk", "scope": "job_cap"}]))
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("LLM_BUDGET_EXCEEDED: ")
+    assert "retry_after_sec" not in res
+
+
+def test_w1_result_unknown_with_natam_failed_transient_is_failed(tmp_path, monkeypatch):
+    def analyze(out):
+        rep, p = _report(out, natam="failed", natam_transient=True)
+        rep["meta"]["llm_result_unknown"] = UNK
+        return rep, p
+    _fake_engine(monkeypatch, analyze)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (1, "failed") and res["error"].startswith("LLM_RESULT_UNKNOWN: ")
+
+
+@pytest.mark.parametrize("natam", [None, "", "coarse", "OK"])
+def test_w2_unknown_natam_status_is_never_ok(tmp_path, monkeypatch, natam):
+    """완전성을 알 수 없는 결과는 ok 가 아니다. G-05 에 맞춰 partial(failed 로 할지는 PM H2). 이전: ok."""
+    _fake_engine(monkeypatch, lambda out: _report(out, natam=natam, adjudicated=[{"is_controversy": False}]))
+    code, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == "partial" and "NATAM 상태 미기록·알 수 없음" in res["error"], (code, res)
+
+
+def test_w4_budget_hold_marked_transient_does_not_hide_a_permanent_gap():
+    """예산 보류에 transient 가 같이 붙어도 두 번 세지 않는다. 이전: 영구 실패 1건이 0건으로 상쇄."""
+    report = {"meta": {"natam_evaluation_status": "ok"},
+              "two_tier": {"adjudicated": [dict(HELD, transient=True), {"adjudication": "unverified"}]}}
+    summary, retry, fail = worker.quality_issues(report)
+    assert (summary["tier2_budget_held"], summary["tier2_transient"]) == (1, 0)
+    assert retry == [] and fail == ["Tier2 판정 보류 1건"]
+
+
+def test_w5_broken_cost_summary_still_writes_the_result(tmp_path, monkeypatch):
+    _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
+    fake = sys.modules["mvp_ver_1_9_3"]
+    base = fake.mvp.CrisisConsultantSystem
+
+    class Broken(base):
+        def __init__(self, report_dir):
+            super().__init__(report_dir)
+            self.cost.summary = lambda: (_ for _ in ()).throw(KeyError("est"))
+    monkeypatch.setattr(fake.mvp, "CrisisConsultantSystem", Broken)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"]) == (0, "ok") and res["llm_cost"] == {"est_usd": None, "note": "비용 요약 실패: KeyError"}
+
+
+def test_w6_one_transient_http_set_with_the_codes_in_force():
+    assert worker.TRANSIENT_HTTP == frozenset({429, 500, 502, 503, 504})   # 동작 그대로(500 제외 여부는 PM 결정)
