@@ -128,7 +128,6 @@ Resources:
 
   # DB 에 못 붙거나 끊김·시간 초과(DEF-PROXY-DB-NOALARM): Proxy 가 503 으로 정상 응답해 Lambda Errors 로는 안 보인다.
   # err 는 "db <SQLSTATE 또는 예외 이름>" 뿐(값·주소 없음). 인자·권한 거절(DB_REJECTED)과 시크릿·ECS 장애는 여기 걸리지 않는다
-  # shortcut: Sandbox Proxy 로그만 본다, 공용 Proxy 를 켤 때 같은 필터를 공용 로그 그룹에도 단다
   DbUnavailableProxy:
     Type: AWS::Logs::MetricFilter
     Properties:
@@ -151,6 +150,13 @@ Resources:
       LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy
       FilterPattern: '"UPSTREAM_ERROR"'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: LlmUpstreamError, MetricValue: "1" }]
+  DbUnavailablePublicProxy:
+    Condition: PublicProxyOn
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-public-llm-proxy
+      FilterPattern: '{ $.proxy.err = "db *" }'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: DbUnavailable, MetricValue: "1" }]
   LlmSignerUpstreamPublic:
     Condition: PublicProxyOn
     Type: AWS::Logs::MetricFilter

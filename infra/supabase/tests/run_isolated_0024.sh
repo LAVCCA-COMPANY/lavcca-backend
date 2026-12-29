@@ -63,6 +63,11 @@ check "허용 밖 종류 거부" expect_fail gate v24_3 "$A3" "$(cid 5)" face
 q "update public.control_flags set active = true where key = 'halt'" >/dev/null
 check "긴급 중단이면 거부" same "$(gate v24_3 "$A3" "$(cid 5)" logo)" HALTED
 q "update public.control_flags set active = false where key = 'halt'" >/dev/null
+mkpub v24_a "$(at 10)"; gate v24_a "$(at 10)" "$(cid 500)" logo >/dev/null; gate v24_a "$(at 10)" "$(cid 501)" logo >/dev/null
+q "update public.control_flags set active = true where key = 'halt'" >/dev/null
+check "긴급 중단 전에 나간 호출의 결과는 중단 중에도 기록" same "$(rec "$(cid 500)" done 200)" RECORDED
+check "중단 중 정산: 나간 호출 2건(결과 모름 1건 포함)은 남고 새 호출은 없다" same "$(gate v24_a "$(at 10)" "$(cid 502)" logo) $(settle v24_a "$(at 10)") $(settled v24_a | cut -d/ -f1,2)" "HALTED SETTLED 0.003000/meter"
+q "update public.control_flags set active = false where key = 'halt'" >/dev/null
 check "정산(로고 3·역검색 1, 응답 유실·기록 실패·오류도 전액)" same "$(settle v24_3 "$A3") $(settled v24_3 | cut -d/ -f1,2) $(vis v24_3)" "SETTLED 0.009500/meter 3,1,0.0045,0.0035,0.0015,3,0.7155"
 check "정산 뒤 gate 거부(늦게 온 호출)" same "$(gate v24_3 "$A3" "$(cid 6)" logo)" NO_BOUND_RESERVATION
 check "정산 두 번째 거부, 원장 1행" same "$(settle v24_3 "$A3") $(q "select count(*) from public.cost_ledger where job_id = 'v24_3' and kind = 'settle'")" "ALREADY_SETTLED 1"

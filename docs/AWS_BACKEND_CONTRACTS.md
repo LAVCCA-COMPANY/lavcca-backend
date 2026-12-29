@@ -30,8 +30,22 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - **선택 칸 `copyright.music_checked`(PM 62차 결정):** 저작권 검사가 끝난 결과(`status: "ok"`)에서 엔진이 음악 분석을 끈 채 검사했다고 기록한 경우에만 `false` 로 실린다. 뜻은 "영상 속 음악은 검사하지 않았다"이며, 이때 `level: "SAFE"` 를 음악까지 안전하다는 뜻으로 표시하면 안 된다. **`true` 는 보내지 않는다** — 엔진의 `music_enabled: true` 는 설정값이고 음악 분석기가 실패해도 true 라서 검사 완료의 증거가 아니다. 칸이 없으면 "모름"이다(기록이 없는 과거 결과 포함). `status`·`level`·`suggestion` 은 그대로이며 이 칸을 모르는 클라이언트는 무시하면 된다.
 - **선택 칸 `copyright.music_check`(PM 110차 U-5 채택, 미배포):** `{"scope": "done"|"no_audio"|"off"|"failed"|"unknown"}`. 저작권을 요청한 결과에만 실린다. `done` 은 엔진이 음악 검사를 끝냈다고 적었고 저작권 검사도 유효할 때만이며 "음악이 안전하다"는 뜻이 아니다. `no_audio` 는 검사할 소리가 없음, `off` 는 꺼 둠·설정 없음, `failed` 는 켰지만 끝내지 못함, `unknown` 은 기록 없음(옛 엔진)이거나 저작권 검사 전체가 실패함. 칸이 없거나 모르는 값이면 화면은 `unknown` 으로 읽는다. `music_checked` 는 그대로 두며, 둘이 어긋나면 완료로 읽지 않는다.
   - 음악 검사가 `off`·`failed` 이면 저작권 항목의 `item_scopes` 와 `check_summary.scope` 는 `partial` 이고 완료 문장을 싣지 않는다(PM 110차 U-1c). 저작권 등급과 위험 구간은 그대로다.
-- **선택 칸 `screen_coverage`(PM 71차 결정, 후보 — 미배포):** `{"scope": "full"|"partial"|"none", "message": "<고객 문구>"}`. 화면을 어디까지 확인했는지 알린다. 엔진 기록(`meta.screen_coverage`)이 있고 화면 분석 상태와 맞을 때만 실린다.
-  - **칸이 없으면 모른다는 뜻이다.** 옛 결과, 소리만 있는 파일, 기록이 어긋난 결과에는 없다. 클라이언트는 문구를 지어내지 않고 아무것도 표시하지 않는다.
+- **음악 검사와 종합 저작권(PM 96차 3절, 후보 — 미배포):** 음악을 검사하지 못한 결과의 `level: "SAFE"` 는 화면만 본 등급이다. 종합 저작권 SAFE 나 검사 완료의 근거로 쓰지 않는다.
+  - 꺼 둠·설정 없음(`music_enabled: false`, `music_check.status: disabled·not_configured`): `level` 은 호환용으로 남고 `music_checked: false`, `check_summary.scope: "partial"`, `not_covered` 에 음악 줄과 문장이 실린다. 80차의 "요청하신 검사를 완료했습니다"는 이 경우 쓰지 않는다.
+  - 켰는데 마치지 못함(그 밖의 상태, `incomplete: true`): `SAFE` 대신 `copyright.status: "failed"`, `level: null`. 찾은 위험 등급은 그대로 준다.
+  - 검사할 소리가 없음(`not_applicable`): 못 한 검사가 아니다. 화면이 있는 파일이면 그대로 둔다.
+  - 음악 기록이 아예 없는 옛 결과: 등급은 그대로, `check_summary.scope` 는 `unknown`.
+- **기록용 C 항목이 미완료인 결과(PM 104차, 후보 — 미배포):** C01·C02 의 보류나 판정 불가는 A·B 항목과 축의 등급·상태를 바꾸지 않는다. C 항목은 `level: null`, 작업 상태는 `partial`, 다른 미완료가 없으면 오류는 `REFERENCE_INCOMPLETE` 다. Tier2·교정 단계가 함께 멈춰도 엔진이 A·B 축을 마쳤다고 적었으면(`risk_scoring.axes.*.incomplete` = false) 같다. 까닭을 모르는 partial 은 전처럼 모든 SAFE 를 거둔다. 한도 차감·면제는 바뀌지 않는다. 저장된 옛 결과도 다시 열면 이 규칙으로 보인다(원본은 그대로).
+- **A·B 항목 하나가 판정 불가이고 Tier2 응답도 유실된 결과(PM 105차, 후보 — 미배포):** 그 항목만 `level: null` 로 두고, 검사를 마친 다른 항목과 축은 Tier2 유실이 없는 결과와 같게 준다. 엔진의 축 기록(`risk_scoring.axes.*.incomplete_items`)이 고객 결과에서 판정 불가로 둔 항목만 가리킬 때만이다. 기록이 없거나 다른 항목을 가리키면 전처럼 모든 SAFE 를 거둔다. 작업 상태는 `partial`, 한도 차감·면제는 바뀌지 않는다.
+- **마친 축과 한도(PM 106차, 후보 — 미배포):** Tier2 응답이 유실되고 축 하나가 통째로 실패한 결과(`meta.natam_failed_axes`)도 엔진이 마쳤다고 적은 축의 판정은 그대로 준다. 실패한 축은 전처럼 미완료다. 한도: Tier2 응답만 유실되고 확인된 A·B 위험을 준 결과에 기록용 C 의 미완료만 겹치면 **차감**이다(104·105차까지는 면제). 화면 일부 미검사, 확인된 전사 누락, 저작권 검사 실패, 필수 항목 미완료, 엔진 축 기록 없음이 하나라도 있으면 전처럼 면제한다. 저장된 결과와 원장은 바꾸지 않는다. 면제 여부는 작업을 만들 때마다 그날 끝난 작업으로 다시 세므로, 면제를 켠 환경에서는 한국 날짜가 바뀌는 때에 배포한다(이미 면제된 작업을 뒤늦게 세지 않게).
+- **전사 누락 때 엔진이 SAFE 를 거둔 항목(PM 105차, 후보 — 미배포):** `status: CHECKED`, `level: UNKNOWN`, `judged_level: SAFE` 이고 `transcript_gaps` 가 있을 때만 받는다. 고객 결과는 옛 형식(`level: SAFE`)과 같은 `transcript_incomplete` 다. 워커도 이 항목을 유효 판정으로 센다. **배포 순서:** 이 형식을 모르는 API 는 결과를 거부하고, 모르는 워커는 유효 판정이 없다고 보아 작업을 실패로 끝낼 수 있다. API 와 워커가 엔진보다 먼저이거나 함께 나가야 한다. `cause: file_cut`(파일이 끊겨 뒤에 말이 있었는지 모름)은 고객 결과에서는 전사 누락과 같고, 한도 판단에서는 누락 의심처럼 차감·면제를 바꾸지 않는다.
+- **선택 칸 `screen_coverage`(PM 71차 결정, 후보 — 미배포):** `{"scope": "full"|"partial"|"none"|"no_screen", "message": "<고객 문구>"}`. 화면을 어디까지 확인했는지 알린다. 엔진 기록(`meta.screen_coverage`)이 있고 화면 분석 상태와 맞을 때만 실린다.
+- **화면을 일부만 본 결과(PM 103차, 후보 — 미배포):** 화면으로만 보는 라벨을 물은 항목만 `check_status: "undetermined"`, `check_reason: "visual_incomplete"` 이고 `level` 은 확인된 위험이면 그대로, 아니면 `null` 이다(SAFE 를 내지 않는다). 그 항목의 `check_summary.item_scopes` 는 `partial`. 그 항목이 있는 축은 `incomplete` 이고 확인된 위험이 없으면 `level: null`, 작업 상태는 `partial`. 말·자막으로 끝낸 다른 항목과 저작권은 그대로다. 일일 한도의 차감·면제는 화면을 다 본 결과와 같다.
+  - 엔진 기록: `scan_scope.frames = {"status": "partial", "reason": "screen_not_read"}` 와 항목의 `visual_unchecked = {"reason": "screen_not_read", "labels": [...]}`(등급은 SAFE 대신 `UNKNOWN`). 이 표시가 없는 예전 결과는 `meta.screen_coverage.scope: "partial"` 과 물어본 라벨로 같은 규칙을 쓴다.
+  - **배포 순서:** 이 표시를 모르는 백엔드는 결과를 거부한다. 백엔드가 엔진보다 먼저 나가야 한다.
+  - **`no_screen`(PM 87차 4·5절, 후보 — 미배포)** = 원래 화면이 없는 파일. 엔진이 파일 정보로 확인해 적었을 때만이다. 문구: "이 파일에는 화면이 없어 말소리만 확인했습니다. 화면에 관한 검사는 결과에 포함되지 않습니다." 화면 추출 실패·일부 실패·영상 손상·기록 없음에는 쓰지 않는다. 말소리를 다 확인하지 못했으면 `undecided_notes` 등 기존 안내가 따로 붙는다.
+  - 화면이 없는 파일의 저작권은 음악으로만 볼 수 있다. 등급이 `SAFE` 인데 음악 검사를 끝냈다는 엔진 기록(`music_check`)이 없으면 저작권 검사 실패로 답한다: `copyright.status: "failed"`, `level: null`, 저작권 항목 `failed`·`copyright_failed`. 찾은 위험 등급은 그대로 준다. 이 때문에 부분 분석이 된 작업은 일일 한도에서 차감한다.
+  - **칸이 없으면 모른다는 뜻이다.** 옛 결과, 기록이 어긋난 결과에는 없다. 클라이언트는 문구를 지어내지 않고 아무것도 표시하지 않는다.
   - 클라이언트는 `message` 를 그대로 보여 준다. `scope` 는 표시 방식(안내·주의)을 고를 때만 쓴다. `full` 도 모든 장면을 봤다는 뜻이 아니다.
   - 등급·상태·`coverage`·`error` 와 독립이다. 이 칸 때문에 다른 값이 바뀌지 않는다. 저작권 검사의 화면 표본은 포함하지 않는다.
 - **저작권 검사 정상 종료 + 저작권 항목 판정 불가(#195, PM 64·65차):** 엔진이 저작권 항목에 "이미지 검색을 끝내지 못했다"(`risk_scoring.items.B03.search_incomplete: true`)고 기록하면, 새 칸이나 새 값 없이 **기존 값의 다음 조합**으로 답한다.
@@ -48,7 +62,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 **낮은 위험 안내 `low_notes`(PM 74차 3절, 문장 PM 75차 확정):** 등급이 SAFE 인 위험을 등급과 따로 알리는 선택 칸. `[{item_id, kind, message, occurrences}]`, `kind` = `confirmed`(직접 근거) · `check`(간접 근거 또는 사람 확인 필요 — 확정 위험이 아니다).
 엔진 `risk_scoring.low_notes`(`item`, `kind`, `occurrences`)가 있을 때만 낸다. v2.4.2 결과는 그대로다. 점수·등급·검사 상태·`needs_review`는 바꾸지 않는다. 형식이 틀리면 칸만 빼지 않고 변환을 거부한다(위험이 말없이 사라지지 않게). 배포는 프론트 → 백엔드 → 엔진.
 
-**일부 미판정 안내 `undecided_notes`(PM 77차 5절, 문장 PM 76차 확정):** 말이나 화면의 일부를 판정하지 못했을 때만 내는 선택 칸. `[{kind, message}]`, `kind` = `speech` · `screen`, 종류마다 최대 1건.
+**일부 미판정 안내 `undecided_notes`(PM 77차 5절, 문장 PM 76차 확정):** 말이나 화면의 일부를 판정하지 못했을 때만 내는 선택 칸. `[{kind, message}]`, `kind` = `speech_failed` · `speech` · `screen`, 종류마다 최대 1건. `speech_failed`(PM 89차 2절, 후보 — 미배포) = 말 판정이 모두 실패함. 이때 `speech` 는 오지 않는다. 화면에서 확인한 위험·등급은 `partial` 로 남고 하루 횟수는 차감한다.
 `speech` = 판정 못 한 축, 판정 불가 항목, 보류하거나 형식이 깨져 버린 말·제목·설명 답, 전사 못 한 구간. `screen` = 보류하거나 형식이 깨져 버린 화면 답, 화면 모델이 판정 불가로 적은 항목. 조건은 엔진 PDF·MD의 신호 줄과 같다. 화면을 통째로 못 본 경우는 내지 않는다(항목의 `visual_incomplete`, `screen_coverage`). **`status` 가 `ok` 여도 올 수 있다.** 등급·검사 상태·히트는 바꾸지 않는다. 칸이 없다고 "모두 판정함"이라고 쓰지 않는다. 배포는 프론트 → 백엔드, 엔진 배포는 필요 없다.
 
 **맨 위 문장용 요약 `check_summary`(PM 79차 2절 채택):** ok·partial 결과에 실린다. `{"scope", "all_checked", "not_covered", "risk_found"}`. 등급·상태·다른 칸은 바꾸지 않는다.
@@ -84,7 +98,9 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 - 항목의 `check_status: "partially_checked"`·`check_reason: "media_not_supported"` 는 그대로 온다. **항목이 끝났는지는 `item_scopes` 로 읽는다.** 남은 라벨이 제공하지 않는 매체 때문인지는 엔진의 매체별 기록(`scan_scope`)으로 말과 화면을 실제로 본 것이 확인될 때만 인정한다.
 - 남은 라벨이 없는 항목도 `scan_scope` 의 말·화면 기록을 확인한다(화면 없는 파일은 말만): 기록이 없거나 깨졌으면 `unknown`, 일부·실패·미검사면 `partial`. 다른 축의 판정만 실패한 기록(`failed_axes`)은 그 축에만 적용한다. 맨 위 `scope` 도 같이 바뀐다.
-- 화면이 없는 소리 파일(`screen_coverage.scope: "no_screen"`)은 화면만 보는 필수 라벨이 남아도 `full` 이 될 수 있다. 화면 분석 실패·꺼짐·기록 없음은 해당하지 않는다. 제목·설명을 받지 못해 적용 가능한 필수 라벨을 못 봤으면 `partial` 이다(PM 84차).
+- 화면이 없는 소리 파일(`screen_coverage.scope: "no_screen"`)은 화면만 보는 필수 라벨이 남아도 `full` 이 될 수 있다. 엔진이 이런 파일을 `visual.status: "no_frames"` 로 적어도 화면을 못 본 실패로 보지 않으므로 그 이유로 판정 불가가 되지 않는다(PM 85차). 화면 분석 실패·꺼짐·기록 없음은 해당하지 않는다. 제목·설명을 받지 못해 적용 가능한 필수 라벨을 못 봤으면 `partial` 이다(PM 84차).
+- **소리 파일의 SAFE(PM 87차 4절, 후보 — 미배포).** 적용되는 필수 라벨 = 공통 필수 라벨 가운데 화면만 보는 것(지금 A03L07·A03L08)을 뺀 나머지. 개수를 고정하지 않고 두 목록에서 계산한다. 장르 라벨 세트가 묻지 않았거나, 물었지만 못 봤거나, 판정 불가·기록 없음이면 그 항목은 `level: null`·`check_status: "undetermined"` 이고 그 축도 SAFE 가 아니다(CARE 이상 등급과 히트는 남는다). 까닭은 `item_scopes` 에 `required_missing`·`partial`·`undecided`·`unknown` 으로 남는다. 화면이 있는 영상의 등급 규칙은 바뀌지 않는다.
+- **소리 파일의 저작권 안내 `copyright.message`(선택, PM 89차 4절, 후보 — 미배포).** 저작권 검사를 요청했고 음악 검사를 끝냈다는 기록이 없어 `status: "failed"` 일 때만 온다. 음악을 검사하지 않았으면(꺼짐·키 없음) "이 파일에는 화면이 없고 음악 검사도 수행하지 않아 …", 하다가 못 끝냈거나 했는지 기록이 없으면 "이 파일에는 화면이 없으며 음악 검사를 완료하지 못했습니다. …". 받은 글자 그대로 저작권 칸에 한 번 쓰고, 같은 뜻의 일반 실패 문장은 함께 쓰지 않는다. 작업 상태는 `partial` 이고 하루 횟수 정책은 바뀌지 않는다.
 - 그런 항목이 있으면 `not_covered` 에 `{"check": "media", "reason": "not_provided"}` 가 붙고 `all_checked` 는 `false` 다. 안내 문장은 `check_summary.message` 를 쓴다. `scope: "full"` 인데 `check_status` 가 `partially_checked` 인 항목의 상태 표시는 "검사 완료 (지원하지 않는 검사 제외)"(PM 84차)다.
 - 맨 위 `scope` 가 `complete` 면 모든 항목은 `full` 이거나 `none`(요청하지 않음·제공하지 않음)이다.
 
@@ -93,14 +109,17 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | `scope` | 뜻(엔진 기록 `rule_scan`) | `check_summary.scope` |
 |---|---|---|
 | `failed` | 키워드 규칙이 없어 검사하지 못함(`rules`) | `partial` |
+| `language` | 말이 대부분 한국어가 아니라고 엔진이 적음(`language`)이고 `rules` 가 없을 때. 화면 글자도 못 봤으면 `also` 에 그 사유가 함께 온다(PM 102차 3절 21항). 말 일부 누락은 `undecided_notes` 가 알린다. 문장은 엔진 PDF·MD와 같다(PM 101차 2절 7항) | `partial` |
 | `screen_unread` | 화면 글자를 한 장면도 읽지 못함(읽은 장면 수가 0으로 적혀 있을 때만) | `partial` |
 | `screen_partial` | 화면 글자를 일부 장면에서만 읽음(읽은 장면이 1장 이상). 문장은 엔진 PDF·MD와 같다 | `partial` |
 | `partial` | 그 밖에 말이나 화면 글자의 일부를 못 봄. 화면 글자를 못 읽었는데 읽은 장면 수 기록이 없는 경우 포함 | `partial` |
 | `unknown` | 기록이 없는 옛 결과(v2.4.2 포함)이거나 형식이 틀림 | 다른 미완료가 없으면 `unknown`(`complete` 가 되지 않는다) |
 
-장면 수로 짐작하지 않는다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 등급·히트·`item_scopes` 는 바꾸지 않는다. **배포 순서: 이 칸과 다섯 값을 아는 웹 → API.** 칸이 아예 없는 응답은 새 서버의 "다 확인함"과 이 칸을 모르는 옛 서버를 가를 수 없으므로, 칸이 없다고 "모두 확인함"이라고 쓰지 않는다.
+**`also`(선택, PM 102차, 후보 — 미배포):** `[{"scope": "screen_unread"|"screen_partial"|"partial", "message"}]`. `scope` 가 `language` 이고 화면 글자도 못 봤을 때만 있다. 웹은 위 문장 다음에 이 `message` 를 이어 쓴다. 같은 주의 문장이 두 번 나오지 않도록 뺀 문장이다. 이 칸을 모르는 웹은 외국어 사유만 보여 준다.
 
-**횟수·시각 안내 `check_notes`(선택, PM 80차):** `[{"item_id", "kind": "count_unknown"|"time_unknown", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
+장면 수로 짐작하지 않는다. 화면이 없는 소리 파일에는 화면 글자를 이유로 붙지 않는다. 등급·히트·`item_scopes` 는 바꾸지 않는다. **배포 순서: 이 칸과 여섯 값을 아는 웹 → API.** 모르는 `scope` 를 받은 웹은 다른 문장을 지어내지 말고 받은 `message` 를 쓴다. 칸이 아예 없는 응답은 새 서버의 "다 확인함"과 이 칸을 모르는 옛 서버를 가를 수 없으므로, 칸이 없다고 "모두 확인함"이라고 쓰지 않는다.
+
+**횟수·시각·근거 안내 `check_notes`(선택, PM 80차. `evidence_missing` 은 PM 89차 2절, 후보 — 미배포: 등급은 그대로인데 판정 근거 칸 일부가 빔):** `[{"item_id", "kind": "count_unknown"|"time_unknown"|"evidence_missing", "message", "occurrences"}]`. 해당이 있을 때만 있고 등급·히트는 바꾸지 않는다. `message` 를 그대로 쓴다. 시각을 모르는 위치는 `start_sec`·`end_sec`·`location` 이 모두 `null` 이다.
 
 오류 본문은 항상 `{"error": "<사람용 문장>", "code": "<코드>"}`. 웹은 `code` 로 분기한다(문장은 바뀔 수 있다).
 
@@ -119,7 +138,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 409 | `JOB_CANCELED` | `GET /jobs/{id}/result`·`/files`(고객): 취소된 작업 — 결과가 없고 다시 조회해도 생기지 않는다(r3.5 후보 M3, PM 2026-12-21). `RESULT_NOT_READY` 와 구분 |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | `POST /jobs`: 같은 키가 이 사용자의 다른 내용 요청에 이미 쓰였다(작업·한도 변화 없음). 고객 문구 "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요."(PM 10차) | 이전 요청 상태 확인 — 새 키 자동 재요청 금지(사용자가 다시 요청할 때만 새 키) |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
-| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 서버 기록으로 확인되는 시스템 귀책 실패만 그 수까지 세지 않는다: `retry_later` 로 끝난 작업, 오류 앞머리 목록(`SYSTEM_FAULT_PREFIXES`, 실행 전 거부 전부와 ECS 기록으로 증명된 분석 전 기동 실패 `태스크 기동 실패` 포함 — `exit=None` 만으로는 아니다), 끝났지만 고객 결과로 변환할 수 없거나 결과 원본이 영구히 없는(NoSuchKey)·깨진 작업(한도에 걸렸을 때만 판정), 시스템 원인으로 생긴 부분 분석 두 가지 — 저작권 검사만 시스템 원인으로 못 끝냄(PM 70차. 유효한 A·B 판정이 하나라도 있으면 센다 — PM 92차), 필수 분석의 공급자 응답 유실(PM 71차. 전체 실패는 PM 72차부터 오류 앞머리 목록에 들어간다. 한도 도달이나 저작권 입력·횟수 문제가 섞이면 센다), 그리고 시스템 원인으로 유효한 A·B 위험 판정이 하나도 없는 부분 분석(PM 83·86차. 판정하지 못한 항목 모두에 시스템 실패 기록 — 항목의 판정 실패, 실패한 축, 장르 분류 실패, 화면 판정 실패, 전사 응답 잘림 — 이 있어야 한다. 입력 문제, 모델의 판정 불가, 실행 중 한도 도달, 원인 기록 없음이 하나라도 섞이면 센다. 유효 = CARE 이상 등급이나 실제로 본 SAFE. 저작권 등급만 나온 결과도 빼는 후보다(PM 84차)). 면제는 횟수만 뺀다 — 실제 비용·원장·작업 이력은 그대로이고 자동 재시도하지 않는다. 원인 불명·비정상 종료·고객 귀책·취소·그 밖의 부분 분석·실행 중 한도 도달·원본 일시 조회 실패(권한 오류 AccessDenied 포함 — Dev 에서 실제 응답 확인 필요)는 센다. 재요청을 권하는 실패 문구(`REPORT_MISSING`·`UPLOAD_FAILED`·`QUEUE_TIMEOUT`)는 이 조건을 그대로 적는다(L-4) | 내일 |
+| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 서버 기록으로 확인되는 시스템 귀책 실패만 그 수까지 세지 않는다: `retry_later` 로 끝난 작업, 오류 앞머리 목록(`SYSTEM_FAULT_PREFIXES`, 실행 전 거부 전부와 ECS 기록으로 증명된 분석 전 기동 실패 `태스크 기동 실패` 포함 — `exit=None` 만으로는 아니다), 끝났지만 고객 결과로 변환할 수 없거나 결과 원본이 영구히 없는(NoSuchKey)·깨진 작업(한도에 걸렸을 때만 판정), 시스템 원인으로 생긴 부분 분석 두 가지 — 저작권 검사만 시스템 원인으로 못 끝냄(PM 70차. 유효한 A·B 판정이 하나라도 있으면 센다 — PM 92차), 필수 분석의 공급자 응답 유실(PM 71차. 전체 실패는 PM 72차부터 오류 앞머리 목록에 들어간다. 한도 도달이나 저작권 입력·횟수 문제가 섞이면 센다. Tier2 응답만 잃었고 필수 A·B 판정을 마쳐 확인한 위험을 준 결과도 센다 — PM 96차), 그리고 시스템 원인으로 유효한 A·B 위험 판정이 하나도 없는 부분 분석(PM 83·86차. 판정하지 못한 항목 모두에 시스템 실패 기록 — 항목의 판정 실패, 실패한 축, 장르 분류 실패, 화면 판정 실패, 전사 응답 잘림 — 이 있어야 한다. 입력 문제, 모델의 판정 불가, 실행 중 한도 도달, 원인 기록 없음이 하나라도 섞이면 센다. 유효 = CARE 이상 등급이나 실제로 본 SAFE. 저작권 등급만 나온 결과도 빼는 후보다(PM 84차)). 면제는 횟수만 뺀다 — 실제 비용·원장·작업 이력은 그대로이고 자동 재시도하지 않는다. 원인 불명·비정상 종료·고객 귀책·취소·그 밖의 부분 분석·실행 중 한도 도달·원본 일시 조회 실패(권한 오류 AccessDenied 포함 — Dev 에서 실제 응답 확인 필요)는 센다. 재요청을 권하는 실패 문구(`REPORT_MISSING`·`UPLOAD_FAILED`·`QUEUE_TIMEOUT`)는 이 조건을 그대로 적는다(L-4) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
 | 423 | `BUDGET_HOLD` | 제출: 정산 초과(예약 × 1.2)·정산 누락 반복으로 버킷·프로그램 보류(0011) | PM 확인 후 |
@@ -460,7 +479,7 @@ RunTask `clientToken`(멱등 토큰)은 쓰지 않았다: 같은 토큰 재시�
 |---|---|---|---|
 | `lavcca-llm-proxy-upstream-error` | `LlmUpstreamError` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용 Proxy) · `"UPSTREAM_ERROR"` — 사건당 로그 1줄(`code=UPSTREAM_ERROR`) | 5분 합 > 0 |
 | `lavcca-llm-signer-upstream` | `LlmSignerUpstream` | `/lavcca/dev/sandbox-worker` 의 signer 스트림 · `"signer upstream SIGNER_UPSTREAM"` — LLM 경로만(상태 기록 실패는 `signer upstream db`, 안 셈) | 5분 합 > 0 |
-| `lavcca-llm-proxy-db-unavailable` | `DbUnavailable` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox 전용) · `{ $.proxy.err = "db *" }` — DB 연결 실패·끊김·시간 초과 | 5분 합 > 0 |
+| `lavcca-llm-proxy-db-unavailable` | `DbUnavailable` | `/aws/lambda/lavcca-dev-llm-proxy`(Sandbox), `PublicLlmProxy=true`면 `lavcca-dev-public-llm-proxy`도 · `{ $.proxy.err = "db *" }` — DB 연결 실패·끊김·시간 초과 | 5분 합 > 0 |
 
 #### DB 연결 실패 알람 운영 절차 (`lavcca-llm-proxy-db-unavailable`, PM 56차 D56-06 — 코드만, 적용은 별도 승인)
 

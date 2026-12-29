@@ -116,3 +116,10 @@ def test_sandbox_lane_uses_sandbox_gate(w, on):
     _reply(w.gem)
     assert llm_proxy.handler(ev(PATH, body=body()))["statusCode"] == 200
     assert [f for f, _ in w.sb.rpcs] == ["lavcca_llm_gate", "lavcca_llm_record"]
+
+
+def test_ledger_down_sends_no_embedding(pw, on, monkeypatch):   # PM 99차 C17
+    _, db, gem = pw
+    _reply(gem)
+    monkeypatch.setattr(db, "call", lambda fn, *a: (_ for _ in ()).throw(llm_proxy.Unavailable("db")))
+    assert llm_proxy.handler(pev(path=PATH, body=body()))["statusCode"] == 503 and gem.reqs == []

@@ -9,6 +9,11 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
   · 스스로 재시도하지 않는다. 재시도는 엔진이 새 call_id 로 한다(같은 호출이 두 번 과금되지 않게).
     예외: Lambda 자리 부족으로 거절되면(proxy_full — Proxy 코드가 돌지 않아 과금·기록이 없다) 부른 쪽이 기다리는 동안 자리를 다시 묻는다(PM 70차 4절).
     엔진의 재시도는 20초 남짓이라, 작업이 둘 이상이면 화면은 미검사, 필수 판정은 실패가 됐다.
+  · 같은 분석 요청(본문이 같고 seed·모델만 다른 것 포함)은 공급자에 한 번만 보낸다. 두 번째는 409 DUPLICATE(보내지 않음, 과금 없음).
+    Proxy 가 보내기 전에 거절한 것(예산·중단·자리 부족)만 다시 물을 수 있다(PM 88차).
+  · 과금을 모르는 답(공급자 5xx·분당 429·응답 유실) 뒤에는 아직 보내지 않은 유료 요청을 403 BILLING_UNCLEAR 로 막는다(PM 95차 C44):
+    LLM·임베딩에서 나면 작업의 모든 유료 요청(scope job), Vision 에서 나면 Vision 만(scope copyright) — 필수 판정은 DB 가 예산을 확인하고 계속 허용한다.
+    이미 보낸 요청과 상태 기록은 그대로 끝낸다. 워커가 다시 떠서 이 기억이 사라져도 DB 관문(0030)이 같은 범위로 거절한다.
   · 엔진이 붙인 x-lavcca-request-id(논리 호출, 재시도 내내 같음)·x-lavcca-request-attempt(1~16)는 그대로 넘긴다(Proxy 는 로그만, R-4e 1단계).
   · Proxy 에 못 닿거나 응답을 못 받으면 502 + ErrorInfo(domain=lavcca-proxy, reason=SIGNER_UPSTREAM) = "과금 모름"
     (요청이 이미 Proxy·Gemini 에 닿았을 수 있다). 엔진은 이 표시로 대체 모델 전환을 하지 않는다.
@@ -16,6 +21,8 @@ sandbox_signer.py — Sandbox 태스크의 사이드카 컨테이너(워커와 �
 실행: python sandbox_signer.py   (태스크 정의에서 이 컨테이너의 command)
 """
 import contextlib
+import hashlib
+import http.client
 import http.server
 import itertools
 import json
@@ -43,10 +50,14 @@ VISION_SLOTS = threading.BoundedSemaphore(2)
 VISION_TIMEOUT_SEC = 60   # Proxy 는 DB 확인 20초 + 공급자 12초 + DB 기록 20초 안에 답한다. 답을 잃은 요청이 자리 2개 중 하나를 900초 잡지 않게 한다
 PASS_REQ = ("content-type", "prefer", "x-lavcca-stage", "x-lavcca-risk-calls",   # 0015: 엔진이 붙이는 분석 단계·risk 호출 수 신고(Proxy·DB 가 검사)
             "x-lavcca-request-id", "x-lavcca-request-attempt")                    # R-4e 1단계: 논리 호출·시도 번호(Proxy 가 형식 검사 뒤 로그만)
-PASS_RESP = ("content-type", "content-range")
+PASS_RESP = ("content-type", "content-range", "x-lavcca-billing")
 # Proxy 오류와 같은 모양(google-genai APIError 가 details 를 읽는다). 결과 모름 → 엔진은 같은 모델로만 제한 재시도
 UPSTREAM_502 = (b'{"error":{"code":502,"status":"UNAVAILABLE","message":"lavcca-proxy: SIGNER_UPSTREAM","details":'
                 b'[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"lavcca-proxy","reason":"SIGNER_UPSTREAM"}]}}')
+
+STOPPED_403 = {scope: UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":403,"status":"PERMISSION_DENIED"').replace(b"SIGNER_UPSTREAM", b"BILLING_UNCLEAR")
+               .replace(b'"BILLING_UNCLEAR"}', b'"BILLING_UNCLEAR","metadata":{"scope":"%s"}}' % scope.encode()) for scope in ("job", "copyright")}
+DUPLICATE_409 = UPSTREAM_502.replace(b'"code":502,"status":"UNAVAILABLE"', b'"code":409,"status":"ABORTED"').replace(b"SIGNER_UPSTREAM", b"DUPLICATE")
 
 
 def route(method: str, raw_path: str) -> str | None:
@@ -82,6 +93,29 @@ def proxy_full(code: int, data: bytes) -> bool:
     except ValueError:
         return False
     return isinstance(d, dict) and "error" not in d and str(d.get("Reason") or "").endswith("LimitExceeded")
+
+
+SENT_LOCK = threading.Lock()
+
+
+def send_key(path: str, body: bytes) -> bytes | None:
+    """같은 분석 요청인지 보는 값. seed 와 모델은 뺀다 — seed 만 바꾼 재질문과 다른 모델로 넘기는 것도 같은 요청의 재전송이다."""
+    if not path.endswith(":generateContent"):
+        return None
+    with contextlib.suppress(ValueError, AttributeError):
+        d = json.loads(body)
+        (d.get("generationConfig") or {}).pop("seed", None)
+        body = json.dumps(d, sort_keys=True).encode()
+    return hashlib.sha256(body).digest()
+
+
+def refused_before_send(code: int, data: bytes) -> bool:
+    """Proxy 가 공급자에 보내기 전에 스스로 거절했나(과금 없음). 공급자의 답·응답 유실·모르는 오류는 보낸 것으로 본다."""
+    try:
+        reasons = {d.get("reason") for d in json.loads(data)["error"]["details"] if d.get("domain") == "lavcca-proxy"} if code >= 400 else set()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return bool(reasons) and not reasons & {"UPSTREAM_ERROR", "VISION_HTTP_ERROR", "SIGNER_UPSTREAM", "DUPLICATE"}
 
 
 def caller_gone(conn) -> bool:
@@ -155,31 +189,54 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._reply(413, {"content-type": "application/json"}, b'{"error":{"code":413,"status":"INVALID_ARGUMENT"}}')
         body = self.rfile.read(n) if n else b""
         c = self.cfg
-        vision = path_qs.startswith("/v1/")
+        vision, paid = path_qs.startswith("/v1/"), path_qs.startswith("/v1")
+        key, unsent = send_key(path_qs, body), False
+        with SENT_LOCK:   # 같은 요청은 공급자에 한 번만(PM 88차) — 답이 깨졌거나 비었어도 다시 보내면 또 과금된다
+            sent = self.cfg.setdefault("sent", set())   # signer 하나 = 작업 하나
+            again = key in sent
+            if key:
+                sent.add(key)
+        if again:
+            sys.stderr.write("signer refused: same request already sent\n")
+            return self._reply(409, {"content-type": "application/json"}, DUPLICATE_409)
         try:
+            me = (time.monotonic() + (VISION_YIELD_SEC if vision else 0), next(ARRIVAL))   # 도착한 때부터 잰다 — 자리(2개)를 기다린 시간도 양보한 시간이다
             with VISION_SLOTS if vision else contextlib.nullcontext():
-                me = (time.monotonic() + (VISION_YIELD_SEC if vision else 0), next(ARRIVAL))
                 try:
                     while True:
                         if caller_gone(self.connection):   # 엔진이 기다리다 포기한 요청 — 보내면 결과 없이 과금만 된다. 아래 대기도 여기서 끝난다
                             sys.stderr.write("signer dropped: caller gone\n")
-                            self.close_connection = True
+                            self.close_connection = unsent = True
                             return
+                        stopped = c.setdefault("unclear", set())   # "job" = 모든 유료 요청, "copyright" = Vision 만
+                        if paid and ("job" in stopped or vision and stopped):   # 줄에서 기다리던 요청도 여기서 끝난다
+                            unsent = True
+                            code, h, data = 403, {"content-type": "application/json"}, STOPPED_403["job" if "job" in stopped else "copyright"]
+                            break
                         if not LINE.my_turn(me):
                             time.sleep(0.1)
                             continue
                         code, h, data = forward(method, path_qs, dict(self.headers.items()), body, url=c["url"], token=c["token"],
                                                 creds=c["session"].get_credentials().get_frozen_credentials(), region=c["region"], **({"timeout": VISION_TIMEOUT_SEC} if vision else {}))
                         if not proxy_full(code, data):
+                            unsent = refused_before_send(code, data)
+                            if paid and code >= 400 and not unsent and h.get("x-lavcca-billing") != "none":
+                                stopped.add("copyright" if vision else "job")
                             break
                         LINE.refused(me)
                 finally:
                     LINE.leave(me)
-        except OSError as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃 포함) → 502 SIGNER_UPSTREAM(과금 모름)
+        except (OSError, http.client.HTTPException) as e:   # Proxy 에 못 닿음·응답 못 받음(타임아웃, 본문이 중간에 끊김 IncompleteRead 포함) → 502 SIGNER_UPSTREAM(과금 모름)
             # 알람(LlmSignerUpstream)은 LLM 경로만 센다 — 상태 기록(jobs·job_steps) 실패는 과금과 무관해 "db" 로 따로 남긴다
-            kind = "SIGNER_UPSTREAM" if path_qs.startswith("/v1") else "db"
+            kind = "SIGNER_UPSTREAM" if paid else "db"
+            if paid:
+                c.setdefault("unclear", set()).add("copyright" if vision else "job")
             sys.stderr.write(f"signer upstream {kind} {type(e).__name__}\n")
             code, h, data = 502, {"content-type": "application/json"}, UPSTREAM_502
+        finally:
+            if key and unsent:   # 보내지 않은 것이 확실할 때만 다시 물을 수 있다
+                with SENT_LOCK:
+                    sent.discard(key)
         self._reply(code, h, data)
 
     def do_GET(self):

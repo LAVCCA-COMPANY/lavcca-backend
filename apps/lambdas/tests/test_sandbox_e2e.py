@@ -85,8 +85,8 @@ def chain(w):
     sg.shutdown()
 
 
-def _gen(client, **cfg):
-    return client.models.generate_content(model="gemini-3.8-flash", contents="hi", config=cfg or None)
+def _gen(client, text="hi", **cfg):
+    return client.models.generate_content(model="gemini-3.8-flash", contents=text, config=cfg or None)
 
 
 def test_sdk_call_goes_through_signer_and_is_metered(chain):
@@ -104,7 +104,7 @@ def test_sdk_call_goes_through_signer_and_is_metered(chain):
 
 def test_each_sdk_call_gets_new_call_id(chain):
     _gen(chain["client"])
-    _gen(chain["client"])
+    _gen(chain["client"], "다른 요청")
     ids = [a["p_call_id"] for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_gate"]
     assert len(ids) == 2 and ids[0] != ids[1]
 
@@ -250,9 +250,9 @@ def test_signer_status_write_failure_is_not_counted_as_llm(chain, capsys):
     assert e.value.code == 502 and "signer upstream db" in err and "SIGNER_UPSTREAM" not in err
 
 
-def test_response_lost_after_provider_charged_is_duplicate_cost_on_retry(chain, monkeypatch, capsys):
+def test_response_lost_after_provider_charged_is_not_sent_again(chain, monkeypatch, capsys):
     """B-2: Proxy·Gemini 는 끝났는데(실비 기록 done) signer 가 응답을 못 받음 → 엔진에는 SIGNER_UPSTREAM.
-    같은 논리 호출을 다시 보내면 공급자 호출이 한 번 더 생긴다 — 1단계는 이것을 막지 못하고 req 로 묶어 보이게만 한다."""
+    엔진이 같은 요청을 다시 보내도 signer 가 409 DUPLICATE 로 막아 공급자 호출은 한 번이다(PM 88차. 전에는 두 번 과금됐다)."""
     import functools
     import time as _t
     gem = chain["w"].gem
@@ -269,21 +269,24 @@ def test_response_lost_after_provider_charged_is_duplicate_cost_on_retry(chain, 
     assert e.value.code == 502 and _engine_proxy_reason(e.value) == "SIGNER_UPSTREAM"
     _t.sleep(1.2)                                                                # Proxy 쪽이 끝날 때까지
     monkeypatch.setattr(llm_proxy, "_open", gem)
-    _tagged(chain["client"], 2)                                                   # 엔진의 재시도 1회(같은 req)
+    with pytest.raises(genai_errors.APIError) as e:
+        _tagged(chain["client"], 2)                                               # 엔진의 재시도(같은 req)
+    assert e.value.code == 409 and _engine_proxy_reason(e.value) == "DUPLICATE"
     recs = [a for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_record"]
-    assert [r["p_status"] for r in recs] == ["done", "done"] and all(r["p_cost_usd"] > 0 for r in recs)
-    assert len(gem.generated()) == 2                                             # 공급자 과금 2번(중복 비용)
+    assert [r["p_status"] for r in recs] == ["done"] and recs[0]["p_cost_usd"] > 0
+    assert len(gem.generated()) == 1
     calls = {x["call"] for x in _proxy_logs(capsys.readouterr().out) if x.get("req") == RID and x.get("gate")}
-    assert len(calls) == 2                                                       # 원장은 call 2건(이중 정산 아님 — 실제 2번 호출)
+    assert len(calls) == 1
 
 
-def test_two_unknown_attempts_of_one_logical_call_are_both_worst_case(chain, capsys):
-    """엔진 상한 2번(1단계 계약): 같은 req 로 2번 다 결과 불명확 → 원장에 call 2건 모두 최악값. 3번째는 엔진이 보내지 않는다(ai 쪽 시험)."""
+def test_an_unknown_attempt_is_not_repeated_and_keeps_the_worst_case(chain, capsys):
+    """결과를 모르는 요청은 다시 보내지 않는다(PM 88차) → 원장에 call 1건, 최악값."""
     chain["w"].gem.raise_on_gen = TimeoutError("t")
-    for n in (1, 2):
-        with pytest.raises(genai_errors.APIError):
+    for n, code in ((1, 504), (2, 409)):
+        with pytest.raises(genai_errors.APIError) as e:
             _tagged(chain["client"], n)
+        assert e.value.code == code
     recs = [a for f, a in chain["w"].sb.rpcs if f == "lavcca_llm_record"]
-    assert [r["p_status"] for r in recs] == ["failed", "failed"]
+    assert [r["p_status"] for r in recs] == ["failed"] and recs[0]["p_cost_usd"] is None
     u = [x for x in _proxy_logs(capsys.readouterr().out) if x.get("code") == "UPSTREAM_ERROR"]
-    assert [x["try"] for x in u] == [1, 2] and {x["req"] for x in u} == {RID} and len({x["call"] for x in u}) == 2
+    assert [x["try"] for x in u] == [1] and {x["req"] for x in u} == {RID}

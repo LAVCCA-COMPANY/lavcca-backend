@@ -93,9 +93,10 @@ def test_public_proxy_alarms_off_by_default_and_match_sandbox():
         assert {k: off.get(k) for k in before} == before
     assert yaml.load(T, Loader=_Cfn)["Parameters"]["PublicLlmProxy"]["Default"] == "false"
     new = {k: on[k]["Properties"] for k in set(on) - set(off)}
-    assert set(new) == {"BudgetDeniedPublicProxy", "LlmUpstreamErrorPublicProxy", "LlmSignerUpstreamPublic", "PublicProxyErrorsAlarm"}
+    assert set(new) == {"BudgetDeniedPublicProxy", "LlmUpstreamErrorPublicProxy", "DbUnavailablePublicProxy", "LlmSignerUpstreamPublic", "PublicProxyErrorsAlarm"}
     for pub, sb, group in (("BudgetDeniedPublicProxy", "BudgetDeniedProxy", "/aws/lambda/lavcca-dev-public-llm-proxy"),
                            ("LlmUpstreamErrorPublicProxy", "LlmUpstreamErrorProxy", "/aws/lambda/lavcca-dev-public-llm-proxy"),
+                           ("DbUnavailablePublicProxy", "DbUnavailableProxy", "/aws/lambda/lavcca-dev-public-llm-proxy"),
                            ("LlmSignerUpstreamPublic", "LlmSignerUpstreamSandbox", "/lavcca/dev/worker")):
         assert new[pub] == {**on[sb]["Properties"], "LogGroupName": group}
     worker = (ROOT / "infra/aws/cloudformation/lavcca-worker-dev.yaml").read_text(encoding="utf-8")
@@ -173,7 +174,7 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
     lines = capsys.readouterr().out.splitlines()
     assert (n("SweepFaultDev", lines), n("LedgerCheckDev", lines), n("LedgerCheckFailedDev", lines)) == (1, 0, 0), lines
     assert _terms_hit("ReconcileFailedDev", 'reconcile: {"requeued": 0, "failed": 2, "stopped": 0, "retried": 0}')
-    assert 'f"제한 시간 {self.timeout_sec}초 초과"' in WORKER and 'print(f"⛔ {e.reason} → {e.status}")' in WORKER
+    assert 'f"제한 시간 {self.timeout_sec}초 초과"' in WORKER and 'print(f"⛔ {e.reason} → {result[\'status\']}")' in WORKER
     for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault", "LedgerCheck", "LedgerCheckFailed"):   # 두 lane 이 같은 문구를 본다
         a, b = (re.search(rf"  {res}{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
         assert a == b

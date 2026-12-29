@@ -79,11 +79,13 @@ def examples() -> dict:
         "ok_keyword_screen_unread": _noted(20, missed=["screen_text"], read={"checked": 0, "unread": 3}, screen=True),
         "ok_keyword_screen_partial": _noted(23, missed=["screen_text_limit"], read={"checked": 8, "over_limit": 4}, screen=True),
         "ok_keyword_partial": _noted(21, missed=["speech"]),
+        "ok_keyword_language": _noted(24, missed=["language"]),   # PM 101차
+        "ok_keyword_language_and_screen": _noted(25, missed=["language", "screen_text"], read={"checked": 0, "unread": 3}, screen=True),   # PM 102차
         "ok_keyword_failed": _noted(22, missed=["rules"]),
         "ok_requested_checks_done": _noted(15, music={"music_enabled": True, "music_check": {"status": "not_found", "incomplete": False}}),   # check_summary.message
         "ok_count_unknown": _noted(16, hit={"flags": ["count_missing"], "manual_review": True}),   # check_notes
         "ok_time_unknown": _noted(17, hit={"start_sec": None, "end_sec": None}),      # check_notes + 시각 없는 low_notes
-        "ok_required_label_not_asked": _noted(18, asked=False),                      # scope partial, 완료 문장 없음
+        "ok_required_label_not_asked": _noted(18, asked=False, screen=True),                      # scope partial, 완료 문장 없음
         "failed_no_speech": _failed(11, "failed", "NoSpeechError: 말소리를 찾지 못함(전사 0구간)"),
         "failed_limit_reached": _failed(12, "failed", "BUDGET_EXCEEDED: 예산 확인에서 실행 거부", requested=False),
         "failed_retry_later_upstream": _failed(13, "retry_later", "Gemini 일시 장애로 판정 누락: B"),
@@ -122,6 +124,7 @@ def test_examples_hold_the_contract_invariants():
     assert count["check_summary"]["scope"] == "partial" and "message" not in count["check_summary"]   # 음악을 보지 않은 결과는 일부 검사(PM 96차·110차)
     assert "check_notes" not in done and [n["kind"] for n in count["check_notes"]] == ["count_unknown"]
     assert [n["kind"] for n in when["check_notes"]] == ["time_unknown"] and when["low_notes"][0]["occurrences"][0]["start_sec"] is None
+    assert done["screen_coverage"] == {"scope": "no_screen", "message": cr.SCREEN_ABSENT_MSG} and unasked["screen_coverage"]["scope"] == "full"
     assert unasked["check_summary"]["scope"] == "partial" and "message" not in unasked["check_summary"]
 
 
