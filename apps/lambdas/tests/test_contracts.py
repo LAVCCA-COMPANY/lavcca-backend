@@ -274,8 +274,9 @@ def test_upload_key_and_presigned_conditions(env):
     api._clients = {"supa": sb, "s3": FakeS3()}
     r = _body(api.handler(_ev("POST", "/jobs", {"file_name": "../../x/내 영상.MOV", "size_bytes": 10})))
     key = r["upload"]["fields"]["key"]
-    # 경로 구분자는 지워 한 단계(uploads/{32자 job_id}/{파일명})를 벗어나지 못한다
-    assert re.fullmatch(r"uploads/[0-9a-f]{32}/x내 영상\.mov", key) and key == sb.inserted[0][1]["input_key"]
+    # 원래 이름은 경로에 넣지 않는다(PM 148차): 로그·결과 경로·감사 기록에 남지 않게. 화면용 이름은 input_name
+    assert re.fullmatch(r"uploads/[0-9a-f]{32}/video\.mov", key) and key == sb.inserted[0][1]["input_key"]
+    assert sb.inserted[0][1]["input_name"] == "x내 영상.mov"
     assert r["upload"]["fields"]["Content-Type"] == "video/quicktime"
     conds = r["upload"]["conditions"]
     assert ["content-length-range", 1, 500 * 1024 * 1024] in conds and {"Content-Type": "video/quicktime"} in conds

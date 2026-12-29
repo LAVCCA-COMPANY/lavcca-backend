@@ -160,7 +160,7 @@ def test_create_job(env):
     body = json.loads(r["body"])
     table, row = sb.inserted[0]
     assert table == "jobs" and row["status"] == "uploading" and row["user_id"] == "u-1"
-    assert row["input_key"] == f"uploads/{body['job_id']}/영상.mp4"
+    assert row["input_key"] == f"uploads/{body['job_id']}/video.mp4" and row["input_name"] == "영상.mp4"
     assert body["upload"]["conditions"][0][0] == "content-length-range"
     assert body["upload"]["url"] == "https://up.s3"   # 고객 업로드 버킷
 
@@ -682,7 +682,7 @@ class NfcECS(FakeECS):
 
 @pytest.mark.parametrize("raw", ["문신하고 인기 많아진 찐따.mp4", "clip 01 (final)#&.mp4", "plain.mp4"])
 def test_nfd_name_presign_key_db_worker_args_agree(env, raw):
-    """macOS NFD·NFC 한글·영문·공백/특수문자: presigned POST 키 = DB input_key = input_name 파일명 = 워커 --input, 전부 NFC, RunTask 통과."""
+    """macOS NFD·NFC 한글·영문·공백/특수문자: presigned POST 키 = DB input_key = 워커 --input(원래 이름 없음), input_name 은 NFC, RunTask 통과."""
     import unicodedata
     sb, s3 = FakeSupa(), FakeS3()
     api._clients = {"supa": sb, "s3": s3}
@@ -692,7 +692,7 @@ def test_nfd_name_presign_key_db_worker_args_agree(env, raw):
         body = json.loads(r["body"])
         _, row = sb.inserted[-1]
         key = body["upload"]["fields"]["key"]
-        assert key == row["input_key"] == f"uploads/{body['job_id']}/{row['input_name']}"
+        assert key == row["input_key"] == f"uploads/{body['job_id']}/video.mp4"
         assert unicodedata.is_normalized("NFC", key) and row["input_name"] == unicodedata.normalize("NFC", raw)
         jid = body["job_id"]
         ecs, q = NfcECS(), _queued(jid)

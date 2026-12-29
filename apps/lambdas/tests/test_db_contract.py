@@ -32,7 +32,7 @@ def test_create_job_counts_and_inserts_in_one_db_call(env, monkeypatch):
     r = _create(sb, include_copyright=False)
     assert r["statusCode"] == 201
     job_id = json.loads(r["body"])["job_id"]
-    assert calls == [("lavcca_create_job", {"p_id": job_id, "p_user_id": "u-1", "p_input_key": f"uploads/{job_id}/a.mp4",
+    assert calls == [("lavcca_create_job", {"p_id": job_id, "p_user_id": "u-1", "p_input_key": f"uploads/{job_id}/video.mp4",
                                             "p_input_name": "a.mp4", "p_include_copyright": False, "p_daily_limit": 5})]
 
 
