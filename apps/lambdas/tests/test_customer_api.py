@@ -485,9 +485,9 @@ def test_every_api_switch_is_in_the_template_or_listed():
     names = set(re.findall(r'(?:_env|getenv)\(\s*"([A-Z0-9_]+)"', pathlib.Path(api.__file__).read_text(encoding="utf-8")))
     names |= set(re.findall(r'_env="([A-Z0-9_]+)"', pathlib.Path(api.__file__).read_text(encoding="utf-8")))
     template = (root / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
-    # 아래 넷은 지금 모두 꺼짐·기본값이고 템플릿에 없다. 켜는 승인이 나면 같은 변경에서 템플릿 입력값을 추가하고 여기서 뺀다
+    # 아래 둘은 지금 모두 꺼짐·기본값이고 템플릿에 없다. 켜는 승인이 나면 같은 변경에서 템플릿 입력값을 추가하고 여기서 뺀다
     # (콘솔에서 손으로만 넣으면 다음 스택 갱신 때 사라진다).
-    by_hand = {"PUBLIC_GENRE_ENABLED", "CUSTOMER_MAX_VIDEO_SEC", "CREATE_IDEMPOTENCY_ENABLED", "DAILY_FAULT_EXEMPT_MAX"}
+    by_hand = {"PUBLIC_GENRE_ENABLED", "CUSTOMER_MAX_VIDEO_SEC"}
     by_runtime = {n for n in names if n.startswith("AWS_")}
     missing = {n for n in names - by_hand - by_runtime if not re.search(rf"^\s+{n}:", template, re.M)}
     assert not missing, missing
