@@ -103,6 +103,20 @@ Parameters:
     Description: >-
       Customer jobs - the dispatcher passes --max-video-sec 900 so the worker also rejects long files whose length the API cannot read (mkv, webm, avi, mp3, wav).
       Required for beta. Turn on only when the deployed worker image knows --max-video-sec (60b0e85f and later do); an older image fails to start.
+  CreateIdempotencyEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      POST /jobs honours the Idempotency-Key header (a repeated request returns the first job and does not use the daily limit again). Default false = header ignored.
+      Set true only after PM approval; needs migration 0020 applied in the target DB - without it every POST /jobs that carries the header fails.
+  DailyFaultExemptMax:
+    Type: String
+    Default: ""
+    AllowedValues: ["", "1", "2", "3"]
+    Description: >-
+      Server-fault failures not counted in the customer daily limit, per day. Empty (default) = none exempt (today's behaviour).
+      Set only after PM approval; needs migration 0019 applied in the target DB - without it POST /jobs fails.
   CustomerCancelEnabled:
     Type: String
     Default: "false"
@@ -112,6 +126,8 @@ Parameters:
       Set true only after PM approval of customer cancel (S-12); needs migration 0016 (canceled status) applied in the target DB - check the DB before turning this on.
 
 Conditions:
+  CreateIdempotencyOn: !Equals [!Ref CreateIdempotencyEnabled, "true"]
+  DailyFaultExemptOn: !Not [!Equals [!Ref DailyFaultExemptMax, ""]]
   CustomerCancelOn: !Equals [!Ref CustomerCancelEnabled, "true"]
   CustomerWorkerLimitOn: !Equals [!Ref CustomerWorkerLimitEnabled, "true"]
   QueueMappingOn: !Equals [!Ref QueueMappingEnabled, "true"]
@@ -410,6 +426,8 @@ Resources:
           INTERNAL_SUBMIT_ENABLED: !Ref InternalSubmitEnabled  # 내부 제출 차단 조건 2(PM 스위치)
           SANDBOX_QUEUE_URL: !Ref SandboxQueueUrl              # /internal/v1/sandbox/* 제출 대상(P3-3)
           SANDBOX_SUBMIT_ENABLED: !If [HasSandbox, !Ref SandboxSubmitEnabled, "false"]
+          CREATE_IDEMPOTENCY_ENABLED: !If [CreateIdempotencyOn, "true", !Ref AWS::NoValue]
+          DAILY_FAULT_EXEMPT_MAX: !If [DailyFaultExemptOn, !Ref DailyFaultExemptMax, !Ref AWS::NoValue]
 
   DispatcherFunction:
     Type: AWS::Lambda::Function

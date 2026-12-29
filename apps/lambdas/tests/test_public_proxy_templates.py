@@ -87,7 +87,7 @@ def test_api_default_off_equals_main():
         import pytest
         pytest.skip("origin/main 없음")
     off = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": False,
-           "CustomerCancelOn": False, "CustomerWorkerLimitOn": False}   # 고객 취소 경로는 기본 닫힘 — 꺼진 상태가 main 과 같아야 한다
+           "CustomerCancelOn": False, "CustomerWorkerLimitOn": False, "CreateIdempotencyOn": False, "DailyFaultExemptOn": False}   # 고객 취소 경로는 기본 닫힘 — 꺼진 상태가 main 과 같아야 한다
     new, was = rendered(_now("lavcca-api-dev.yaml"), off), rendered(old, off)
     for r in (new, was):
         r.pop("RouteMe", None)   # 고객 경로 GET /me(PM 58차)는 공용 Proxy 와 무관한 추가 — 병합 전후 모두 이 비교에서 뺀다
@@ -138,11 +138,16 @@ def test_worker_on_requires_inputs_by_rule():
 
 
 def test_api_on_dispatcher_gets_token_secret_only():
-    base = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": True, "CustomerWorkerLimitOn": True}
+    base = {"QueueMappingOn": True, "HasSandbox": True, "HasCors": False, "RedriveOn": False, "PublicProxyOn": True, "CustomerWorkerLimitOn": True,
+            "CreateIdempotencyOn": True, "DailyFaultExemptOn": True}
     r = rendered(_now("lavcca-api-dev.yaml"), base)
     v = r["DispatcherFunction"]["Properties"]["Environment"]["Variables"]
     assert v["PUBLIC_LLM_PROXY"] == "true" and v["SIGNER_CONTAINER_NAME"] == "signer"
     assert v["CUSTOMER_WORKER_LIMIT_ENABLED"] == "true"
+    a = r["ApiFunction"]["Properties"]["Environment"]["Variables"]
+    assert (a["CREATE_IDEMPOTENCY_ENABLED"], a["DAILY_FAULT_EXEMPT_MAX"]) == ("true", {"Ref": "DailyFaultExemptMax"})
+    p = yaml.load(_now("lavcca-api-dev.yaml"), Loader=_Cfn)["Parameters"]
+    assert (p["CreateIdempotencyEnabled"]["Default"], p["DailyFaultExemptMax"]["Default"]) == ("false", "")   # 켜는 것은 PM 승인
     assert v["JOB_TOKEN_SECRET_ARN"] == {"Ref": "PublicJobTokenSecretArn"}
     sids = {s["Sid"]: s for s in r["DispatcherRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]}
     assert sids["PublicJobTokenKey"]["Resource"] == {"Ref": "PublicJobTokenSecretArn"}

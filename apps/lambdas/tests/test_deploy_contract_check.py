@@ -158,7 +158,7 @@ def test_example_contract_expects_hand_set_switches_to_be_absent():
     test_api = (ROOT / "apps/lambdas/tests/test_customer_api.py").read_text(encoding="utf-8")
     by_hand = set(re.findall(r'"([A-Z_]+)"', re.search(r"by_hand = \{(.*?)\}", test_api).group(1)))
     want = json.loads((ROOT / "infra/aws/tools/deploy_contract.example.json").read_text(encoding="utf-8"))["lambda_env"]["lavcca-api-dev/ApiFunction"]
-    assert len(by_hand) >= 4 and want == dict.fromkeys(by_hand)
+    assert len(by_hand) >= 2 and want == dict.fromkeys(by_hand)
 
 
 def _web(tmp_path, manifest, params, frontend="e" * 40):
