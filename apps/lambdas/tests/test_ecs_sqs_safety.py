@@ -135,6 +135,39 @@ def test_overdue_job_is_not_requeued_when_stop_event_is_lost(world):
     assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "failed"
 
 
+# ── D5. 출시 값 CLAIM_GRACE_SEC=600 에서 오래 도는 정상 작업을 다시 띄우지 않는다(PM 145차) ─────────────
+@pytest.mark.parametrize("marked", [True, False])   # False = 띄움 문구가 없던 옛 dispatcher 가 띄운 작업(원장의 묶음만 있음)
+def test_grace_600_never_touches_a_healthy_long_job(world, monkeypatch, marked):
+    monkeypatch.setenv("CLAIM_GRACE_SEC", "600"), monkeypatch.setenv("RUNNING_MAX_SEC", "4200")
+    world.submit("j1")
+    _drain(world, rounds=2)
+    if not marked:
+        world.db.jobs["j1"]["error"] = None
+    before = dict(world.db.jobs["j1"])
+    start = world.clock.t
+    while (world.clock.t - start).total_seconds() < 3900:   # 워커 제한 3600 + 유예 300 까지, 10분마다 도는 점검을 더 자주
+        world.clock.advance(150)
+        assert dispatcher.reconcile() == {"requeued": [], "failed": [], "stopped": [], "retried": []}
+        world.poll()
+    assert world.db.jobs["j1"] == before and world.ecs.started == 1
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_grace_600_wrongly_empty_task_list_never_starts_a_second_task(world, monkeypatch, marked):
+    """ECS 가 살아 있는 태스크를 못 보여 줘도(빈 답) 잃는 것은 그 작업의 결과뿐이고 두 번째 유료 실행은 없다."""
+    monkeypatch.setenv("CLAIM_GRACE_SEC", "600")
+    world.submit("j1")
+    _drain(world, rounds=2)
+    if not marked:
+        world.db.jobs["j1"]["error"] = None
+    monkeypatch.setattr(world.ecs, "list_tasks", lambda **kw: {"taskArns": []})
+    world.clock.advance(1200)
+    out = dispatcher.reconcile()
+    assert out["requeued"] == [] and out["failed"] == ["j1"]
+    _drain(world, rounds=5)
+    assert world.ecs.started == 1 and world.db.jobs["j1"]["status"] == "failed"
+
+
 # ── 3. SQS 지연·지연 한도·전송 실패·DLQ·상태 기록 ─────────────────────────────
 def test_max_defers_ends_in_retry_later_without_task(world, monkeypatch):
     monkeypatch.setenv("MAX_DEFERS", "3")
