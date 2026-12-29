@@ -4,6 +4,12 @@
 -- 바꾸는 것: 장르 판정 전에는 다른 단계가 보호 몫 + 장르 몫을 함께 남긴다. 장르 호출은 장르 몫을 쓰고 위험 몫은 건드리지 않는다. 전체 상한은 그대로다.
 -- 0026 뒤에 적용한다. 되돌리기: rollback/0029_llm_genre_reserve_down.sql (0026 본문)
 begin;
+do $$
+begin
+  if public.lavcca_llm_stage('visual') <> 'visual' then   -- 0026 이 나중에 들어오면 이 파일의 함수를 옛 본문으로 덮는다
+    raise exception '0029: 0026 먼저';
+  end if;
+end $$;
 create or replace function public.lavcca_llm_budget_check(p_job_id text, p_attempt_id text, p_seq smallint, p_reserved numeric,
                                                p_usd numeric, p_stage text) returns jsonb
 language plpgsql stable set search_path = '' as $$

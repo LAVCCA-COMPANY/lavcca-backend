@@ -7,6 +7,12 @@
 -- 켜는 때: 한 번만 보내는 신규 엔진과 함께. 스스로 다시 보내던 옛 엔진(v2.4.2)은 첫 503 뒤에 나머지 판정이 모두 거절된다.
 -- 0018·0024 뒤에 적용한다. 되돌리기: rollback/0030_unclear_billing_stop_down.sql
 begin;
+do $$
+begin
+  if to_regclass('public.vision_calls') is null then   -- 이 파일이 lavcca_public_vision_gate 를 먼저 만들면 0024 가 실패한다
+    raise exception '0030: 0024 먼저(vision_calls 없음)';
+  end if;
+end $$;
 create function public.lavcca_llm_unclear(p_job_id text, p_attempt_id text) returns boolean
 language sql stable set search_path = '' as $$
   select exists (select 1 from public.llm_calls where job_id = p_job_id
