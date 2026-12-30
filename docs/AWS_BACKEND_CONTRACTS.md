@@ -38,6 +38,12 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 - **기록용 C 항목이 미완료인 결과(PM 104차, 후보 — 미배포):** C01·C02 의 보류나 판정 불가는 A·B 항목과 축의 등급·상태를 바꾸지 않는다. C 항목은 `level: null`, 작업 상태는 `partial`, 다른 미완료가 없으면 오류는 `REFERENCE_INCOMPLETE` 다. Tier2·교정 단계가 함께 멈춰도 엔진이 A·B 축을 마쳤다고 적었으면(`risk_scoring.axes.*.incomplete` = false) 같다. 까닭을 모르는 partial 은 전처럼 모든 SAFE 를 거둔다. 한도 차감·면제는 바뀌지 않는다. 저장된 옛 결과도 다시 열면 이 규칙으로 보인다(원본은 그대로).
 - **A·B 항목 하나가 판정 불가이고 Tier2 응답도 유실된 결과(PM 105차, 후보 — 미배포):** 그 항목만 `level: null` 로 두고, 검사를 마친 다른 항목과 축은 Tier2 유실이 없는 결과와 같게 준다. 엔진의 축 기록(`risk_scoring.axes.*.incomplete_items`)이 고객 결과에서 판정 불가로 둔 항목만 가리킬 때만이다. 기록이 없거나 다른 항목을 가리키면 전처럼 모든 SAFE 를 거둔다. 작업 상태는 `partial`, 한도 차감·면제는 바뀌지 않는다.
 - **마친 축과 한도(PM 106차, 후보 — 미배포):** Tier2 응답이 유실되고 축 하나가 통째로 실패한 결과(`meta.natam_failed_axes`)도 엔진이 마쳤다고 적은 축의 판정은 그대로 준다. 실패한 축은 전처럼 미완료다. 한도: Tier2 응답만 유실되고 확인된 A·B 위험을 준 결과에 기록용 C 의 미완료만 겹치면 **차감**이다(104·105차까지는 면제). 화면 일부 미검사, 확인된 전사 누락, 저작권 검사 실패, 필수 항목 미완료, 엔진 축 기록 없음이 하나라도 있으면 전처럼 면제한다. 저장된 결과와 원장은 바꾸지 않는다. 면제 여부는 작업을 만들 때마다 그날 끝난 작업으로 다시 세므로, 면제를 켠 환경에서는 한국 날짜가 바뀌는 때에 배포한다(이미 면제된 작업을 뒤늦게 세지 않게).
+- **하루 한도의 판단 순서(PM12200 2.7절, 후보 — 미배포):** ① 이미 승인된 면제 조건(서버 귀책 전체 실패, 응답 유실) → ② 약속한 필수 검사(A·B 축과 그 항목의 화면·장르 판정)를 끝냈나 → ③ 유효한 A·B 결과를 고객이 받았나 → ④ 기록용(C)·선택 검사(교정, 사건 개요, 유효한 A·B 히트가 있을 때의 Tier2)만 실패했나 → ⑤ 차감 또는 면제. ②·③의 실패는 ④와 예산 한도 도달이 덮어쓰지 못한다. 면제는 그날 작업 수에서 한 번 빼고 세는 것이라 까닭이 여럿이어도 한 번이고, 하루 상한 `DAILY_FAULT_EXEMPT_MAX` 안에서만 뺀다. 공급자 비용·예약·정산 원장은 이 판단과 따로이며 바꾸지 않는다. **Tier2 가 필수인 때:** 유효한 A·B 히트가 0건일 때만 엔진(`risk_labels.withhold_unmatched_tier2`)이 Tier2 답으로 SAFE 를 거둘지 정한다. 1건이라도 있으면 쓰지 않는다. 까닭 기록 없이 보류된 Tier2 문장(예: 요청 형식 오류 400)은 필수 실패인지 알 수 없어 면제하지 않는다.
+- **필수 Tier2 실패와 필수 전사 누락(PM12300 4~6절, PM12400 4~7절, 후보 — 미배포. 위 규칙과 다르면 이 줄이 앞선다):**
+  - 엔진 선택 칸(없으면 옛 엔진): `two_tier.adjudicated[].fail_cause` = `request_invalid`·`auth`·`provider`·`budget`·`lost`·`cut`·`damaged`·`not_sent`·`input`·`undecided`(답은 왔지만 모델이 판정하지 못함)·`unknown`(모르는 값은 `unknown`으로 읽음). `risk_scoring.tier2_hold.required` = 끝내지 못한 필수 문장이 있음(위 까닭이 있는 문장, 문장 상한을 넘어 묻지 못한 고심각도 문장). 위험을 찾았다는 것만으로 거짓이 되지 않는다(PM12400 7절). 무엇이 필수인지는 엔진이 정하고 API 는 이 값을 그대로 믿는다. 문장 번호(`required_segments`)는 고객에게 내보내지 않는다. 옛 엔진 결과는 `hold_reason`·`llm_result_unknown`·`llm_answer_unusable`·고정 실패 문구로 읽고, 판정하지 못한 문장만 남았으면 `undecided`로 읽는다. 옛 결과에서 문장 상한을 넘은 문장이 필수였는지는 알 수 없어 지금처럼 안내만 붙인다.
+  - 등급: 필수 Tier2 를 끝내지 못하면 말로 본 A·B 항목의 SAFE 를 거둔다(`level: null`, `undetermined`, 웹 문구 "판정 불가"). 엔진이 거두지 않은 결과는 API 가 읽을 때 같은 모양으로 거둔다(저장 원본은 그대로). 찾은 위험, 화면만 본 항목, B03 은 바꾸지 않는다. `required`가 거짓이면(상한을 넘은 가벼운 문장만 남음 등) 아무 등급도 바꾸지 않는다. 옛 엔진 결과는 A·B 위험이 하나라도 있으면 보강으로 읽는다.
+  - 한도: 필수 Tier2 미완료는 위험을 찾았어도 면제(`required`가 참이면). 선택 Tier2 만 남았으면 차감. 근거 있는 `input` 만 차감한다(HTTP 코드로 고객 책임을 짐작하지 않는다). `unknown` 은 차감하지 않고 서버 로그 "한도 확인 필요"에 작업 번호만 남긴다. 전사 호출 실패·잘림·미전송(`transcript_truncated`, 의심 `neighbor_heard` 제외)은 위험을 찾았어도 면제. 누락 의심(`transcript_skipped`), 파일 손상(`audio_unreadable`), 교정 실패, 시간 오차는 전처럼 이것만으로 면제하지 않는다.
+  - 실패 이유 코드와 원시 오류는 고객 응답에 넣지 않는다.
 - **전사 누락 때 엔진이 SAFE 를 거둔 항목(PM 105차, 후보 — 미배포):** `status: CHECKED`, `level: UNKNOWN`, `judged_level: SAFE` 이고 `transcript_gaps` 가 있을 때만 받는다. 고객 결과는 옛 형식(`level: SAFE`)과 같은 `transcript_incomplete` 다. 워커도 이 항목을 유효 판정으로 센다. **배포 순서:** 이 형식을 모르는 API 는 결과를 거부하고, 모르는 워커는 유효 판정이 없다고 보아 작업을 실패로 끝낼 수 있다. API 와 워커가 엔진보다 먼저이거나 함께 나가야 한다. `cause: file_cut`(파일이 끊겨 뒤에 말이 있었는지 모름)은 고객 결과에서는 전사 누락과 같고, 한도 판단에서는 누락 의심처럼 차감·면제를 바꾸지 않는다.
 - **선택 칸 `screen_coverage`(PM 71차 결정, 후보 — 미배포):** `{"scope": "full"|"partial"|"none"|"no_screen", "message": "<고객 문구>"}`. 화면을 어디까지 확인했는지 알린다. 엔진 기록(`meta.screen_coverage`)이 있고 화면 분석 상태와 맞을 때만 실린다.
 - **화면을 일부만 본 결과(PM 103차, 후보 — 미배포):** 화면으로만 보는 라벨을 물은 항목만 `check_status: "undetermined"`, `check_reason: "visual_incomplete"` 이고 `level` 은 확인된 위험이면 그대로, 아니면 `null` 이다(SAFE 를 내지 않는다). 그 항목의 `check_summary.item_scopes` 는 `partial`. 그 항목이 있는 축은 `incomplete` 이고 확인된 위험이 없으면 `level: null`, 작업 상태는 `partial`. 말·자막으로 끝낸 다른 항목과 저작권은 그대로다. 일일 한도의 차감·면제는 화면을 다 본 결과와 같다.
@@ -61,6 +67,16 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 **낮은 위험 안내 `low_notes`(PM 74차 3절, 문장 PM 75차 확정):** 등급이 SAFE 인 위험을 등급과 따로 알리는 선택 칸. `[{item_id, kind, message, occurrences}]`, `kind` = `confirmed`(직접 근거) · `check`(간접 근거 또는 사람 확인 필요 — 확정 위험이 아니다).
 엔진 `risk_scoring.low_notes`(`item`, `kind`, `occurrences`)가 있을 때만 낸다. v2.4.2 결과는 그대로다. 점수·등급·검사 상태·`needs_review`는 바꾸지 않는다. 형식이 틀리면 칸만 빼지 않고 변환을 거부한다(위험이 말없이 사라지지 않게). 배포는 프론트 → 백엔드 → 엔진.
+
+**교정 기록(N-004, PM12000 16절, 내부 전용, 후보 — 미배포):** 엔진 `meta` 의 칸이다. 고객 결과에 내보내지 않고 등급·한도에도 쓰지 않는다.
+- `refine_failed_segments`(교정하지 못해 원문으로 분석한 구간 수)와 `refine_failed_budget` 의 뜻은 그대로다. 백엔드는 이 둘만 읽는다.
+- `refine_failed_causes` = `{call_failed, unusable_reply, not_sent, unknown}` 의 구간 수. 합은 `refine_failed_segments` 와 같다. `unknown` 은 이 칸이 없던 때의 저장본이다.
+- `refine_attempted_segments` = 이번 실행에서 교정 요청을 보낸 구간 수. `refine_unanswered_segments` = 답은 왔지만 그 구간만 빠진 수(실패 수에 넣지 않는다).
+- `correction_rejected_segments` = 의미가 달라져 교정을 쓰지 않은 구간. 전사 누락은 `transcript_gaps` 다. `total_segments` 는 시도한 수가 아니므로 실패율의 분모로 쓰지 않는다. 경고 임계값은 미정이다.
+
+**판정 규칙 버전 `risk-labels/v2.5.0`(PM12000 6절, 후보 — 미배포):** 결과 형식은 v2.4.2 와 같고 같은 규칙으로 읽는다. 저장된 v2.3.9·v2.4.2 결과는 그대로다. 이 이름을 모르는 API 는 결과를 거절하므로 API 가 엔진보다 먼저 나가야 한다.
+
+**파일 때문에 알릴 것 `input_notes`(PM11900 7·8절 확정 문장, 후보 — 미배포):** 해당할 때만 내는 선택 칸. `[{kind, message}]`. `damage_check` = "파일의 일부 검사 상태를 확인하지 못했습니다. 검사하지 못한 구간이 안전하다는 뜻은 아닙니다." · `audio_tracks` = "여러 음성 트랙 중 한 개의 트랙을 분석했습니다. 나머지 음성 트랙은 검사 결과에 포함되지 않습니다." 엔진 `risk_scoring.input_notes` 에서 아는 값만 옮긴다. 다 들었다고 할 수 없으면(엔진 `speech_unverified`) SAFE 를 내지 않고 항목은 `undetermined`·`transcript_incomplete` 다. 찾은 위험은 그대로이고, 이 까닭만으로 하루 한도를 면제하지 않는다. 트랙 번호·개수·언어는 내보내지 않는다. 이 칸을 모르는 웹은 무시하면 된다.
 
 **일부 미판정 안내 `undecided_notes`(PM 77차 5절, 문장 PM 76차 확정):** 말이나 화면의 일부를 판정하지 못했을 때만 내는 선택 칸. `[{kind, message}]`, `kind` = `speech_failed` · `speech` · `screen`, 종류마다 최대 1건. `speech_failed`(PM 89차 2절, 후보 — 미배포) = 말 판정이 모두 실패함. 이때 `speech` 는 오지 않는다. 화면에서 확인한 위험·등급은 `partial` 로 남고 하루 횟수는 차감한다.
 `speech` = 판정 못 한 축, 판정 불가 항목, 보류하거나 형식이 깨져 버린 말·제목·설명 답, 전사 못 한 구간. `screen` = 보류하거나 형식이 깨져 버린 화면 답, 화면 모델이 판정 불가로 적은 항목. 조건은 엔진 PDF·MD의 신호 줄과 같다. 화면을 통째로 못 본 경우는 내지 않는다(항목의 `visual_incomplete`, `screen_coverage`). **`status` 가 `ok` 여도 올 수 있다.** 등급·검사 상태·히트는 바꾸지 않는다. 칸이 없다고 "모두 판정함"이라고 쓰지 않는다. 배포는 프론트 → 백엔드, 엔진 배포는 필요 없다.
@@ -138,7 +154,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 | 409 | `JOB_CANCELED` | `GET /jobs/{id}/result`·`/files`(고객): 취소된 작업 — 결과가 없고 다시 조회해도 생기지 않는다(r3.5 후보 M3, PM 2026-12-21). `RESULT_NOT_READY` 와 구분 |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | `POST /jobs`: 같은 키가 이 사용자의 다른 내용 요청에 이미 쓰였다(작업·한도 변화 없음). 고객 문구 "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요."(PM 10차) | 이전 요청 상태 확인 — 새 키 자동 재요청 금지(사용자가 다시 요청할 때만 새 키) |
 | 409 | `NOT_CANCELABLE` · `STATE_CHANGED` | 취소: 이미 끝난 작업(ok·partial·failed·canceled) / 그 사이 상태가 바뀜(워커 완료·실행 시작) | 상태 확인 후 다시 |
-| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 서버 기록으로 확인되는 시스템 귀책 실패만 그 수까지 세지 않는다: `retry_later` 로 끝난 작업, 오류 앞머리 목록(`SYSTEM_FAULT_PREFIXES`, 실행 전 거부 전부와 ECS 기록으로 증명된 분석 전 기동 실패 `태스크 기동 실패` 포함 — `exit=None` 만으로는 아니다), 끝났지만 고객 결과로 변환할 수 없거나 결과 원본이 영구히 없는(NoSuchKey)·깨진 작업(한도에 걸렸을 때만 판정), 시스템 원인으로 생긴 부분 분석 두 가지 — 저작권 검사만 시스템 원인으로 못 끝냄(PM 70차. 유효한 A·B 판정이 하나라도 있으면 센다 — PM 92차), 필수 분석의 공급자 응답 유실(PM 71차. 전체 실패는 PM 72차부터 오류 앞머리 목록에 들어간다. 한도 도달이나 저작권 입력·횟수 문제가 섞이면 센다. Tier2 응답만 잃었고 필수 A·B 판정을 마쳐 확인한 위험을 준 결과도 센다 — PM 96차), 그리고 시스템 원인으로 유효한 A·B 위험 판정이 하나도 없는 부분 분석(PM 83·86차. 판정하지 못한 항목 모두에 시스템 실패 기록 — 항목의 판정 실패, 실패한 축, 장르 분류 실패, 화면 판정 실패, 전사 응답 잘림 — 이 있어야 한다. 입력 문제, 모델의 판정 불가, 실행 중 한도 도달, 원인 기록 없음이 하나라도 섞이면 센다. 유효 = CARE 이상 등급이나 실제로 본 SAFE. 저작권 등급만 나온 결과도 빼는 후보다(PM 84차)). 면제는 횟수만 뺀다 — 실제 비용·원장·작업 이력은 그대로이고 자동 재시도하지 않는다. 원인 불명·비정상 종료·고객 귀책·취소·그 밖의 부분 분석·실행 중 한도 도달·원본 일시 조회 실패(권한 오류 AccessDenied 포함 — Dev 에서 실제 응답 확인 필요)는 센다. 재요청을 권하는 실패 문구(`REPORT_MISSING`·`UPLOAD_FAILED`·`QUEUE_TIMEOUT`)는 이 조건을 그대로 적는다(L-4) | 내일 |
+| 429 | `DAILY_LIMIT` | 사용자당 하루 `DAILY_JOB_LIMIT`(기본 5, KST 자정 기준). `DAILY_FAULT_EXEMPT_MAX` 가 있으면(0019 적용 뒤) 서버 기록으로 확인되는 시스템 귀책 실패만 그 수까지 세지 않는다: `retry_later` 로 끝난 작업, 오류 앞머리 목록(`SYSTEM_FAULT_PREFIXES`, 허용되지 않은 서버 설정값으로 시작하지 못한 `서버 설정 오류`(PM12100 4.4절, 후보 — 미배포. 고객에게는 `ANALYSIS_FAILED` 문구만), 실행 전 거부 전부와 ECS 기록으로 증명된 분석 전 기동 실패 `태스크 기동 실패`, 실행 중 한도 도달로 전체가 실패한 `LLM_BUDGET_EXCEEDED: `(PM12200 2.3절, 후보 — 미배포) 포함 — `exit=None` 만으로는 아니다), 끝났지만 고객 결과로 변환할 수 없거나 결과 원본이 영구히 없는(NoSuchKey)·깨진 작업(한도에 걸렸을 때만 판정), 시스템 원인으로 생긴 부분 분석(판단 순서는 아래 "하루 한도의 판단 순서") — 저작권 검사만 시스템 원인으로 못 끝냄(PM 70차. 유효한 A·B 판정이 하나라도 있으면 센다 — PM 92차), 필수 A·B 판정(A·B 축, 그 항목의 화면·장르 판정)을 서버 쪽 실패로 못 끝낸 항목이 있음(PM12100 4.2·4.3절, PM12200 2절, 후보 — 미배포. 답을 못 받음, 깨짐·잘림, 호출 실패, 예산 거절. 다른 축에서 위험을 찾았어도 면제하고 그 위험의 등급·근거는 그대로 준다. 이름 없는·모르는 항목의 판정 불가로 필수 항목이 빠진 것 포함. 엔진이 항목에 적은 `evaluation_failed`·`budget_exceeded` 나 `meta.llm_result_unknown`·`meta.llm_answer_unusable` = `[{stage: tier2|risk, axis, cause: cut|damaged}]` 로만 안다. 답 일부가 깨졌어도 필수 항목을 다 판정했거나 기록이 없으면 이 까닭으로 면제하지 않는다. 예산 한도 도달이 겹쳐도 면제한다), Tier2 답을 잃었거나 깨졌거나 예산이 거절했고 유효한 A·B 위험도 없음(PM12000 8절, PM12200 2.2절), 소리 파일에서 기록용 C 의 답을 잃어 A·B 등급까지 거둠(PM12200 2.5절), 필수 분석의 공급자 응답 유실(PM 71차. 전체 실패는 PM 72차부터 오류 앞머리 목록에 들어간다. 한도 도달이나 저작권 입력·횟수 문제가 섞이면 센다. 필수 A·B 를 마쳤고 기록용 C 의 답만 잃거나 깨진 결과는 위험이 없어도 센다 — PM12100 4.1절. C 는 SAFE 로 표시하지 않는다. Tier2 응답만 잃었고 필수 A·B 판정을 마쳐 확인한 위험을 준 결과도 센다: 유효한 A·B 히트가 있으면 엔진이 Tier2 답을 A·B 판정에 쓰지 않기 때문이다 — PM 96차, PM12200 2.2절), 그리고 시스템 원인으로 유효한 A·B 위험 판정이 하나도 없는 부분 분석(PM 83·86차. 판정하지 못한 항목 모두에 시스템 실패 기록 — 항목의 판정 실패, 실패한 축, 장르 분류 실패, 화면 판정 실패, 전사 응답 잘림 — 이 있어야 한다. 입력 문제, 모델의 판정 불가, 원인 기록 없음이 하나라도 섞이면 센다. 유효 = CARE 이상 등급이나 실제로 본 SAFE. 저작권 등급만 나온 결과도 빼는 후보다(PM 84차)). 면제는 횟수만 뺀다 — 실제 비용·원장·작업 이력은 그대로이고 자동 재시도하지 않는다. 원인 불명·비정상 종료·고객 귀책·취소·그 밖의 부분 분석(필수 판정은 끝났고 선택 호출만 예산으로 멈춘 것 포함)·원본 일시 조회 실패(권한 오류 AccessDenied 포함 — Dev 에서 실제 응답 확인 필요)는 센다. 재요청을 권하는 실패 문구(`REPORT_MISSING`·`UPLOAD_FAILED`·`QUEUE_TIMEOUT`)는 이 조건을 그대로 적는다(L-4) | 내일 |
 | 500 | `INTERNAL` | 예상 못 한 오류(본문에 내부 정보 없음, 로그에 예외 종류만) | 잠시 후 |
 | 402 | `BUDGET_EXCEEDED` | 제출: 이번 달(KST) 버킷·풀·프로그램 예산 초과(0011). 고객은 베타 전 $0 이라 지금은 항상 402. 상태는 uploading 그대로 | 다음 달 또는 PM |
 | 423 | `BUDGET_HOLD` | 제출: 정산 초과(예약 × 1.2)·정산 누락 반복으로 버킷·프로그램 보류(0011) | PM 확인 후 |
@@ -150,7 +166,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 인증: Supabase 토큰이 아니라 **AWS SigV4**(IAM Identity Center 임시 자격증명, 서비스 `execute-api`). API GW 라우트 `AuthorizationType: AWS_IAM`
 (`GET /internal/v1/me` + `ANY /internal/v1/{proxy+}`). 신원은 서명자 ARN 에서만 정한다(`apps/lambdas/internal_auth.py`).
 요청 헤더·본문·쿼리의 사용자명·owner 는 무시한다. **모든 경로**에서 신원 확인 뒤 소유권(`jobs.owner_principal` = 서명자)을 본다.
-업로드 키는 고객과 같은 접두사의 `uploads/{id}/{파일명}`(dispatcher·워커 검사 그대로), 작업 생성은 `lavcca_create_internal_job`(0010, 1인 하루 3건·KST).
+업로드 키는 고객과 같은 `uploads/{id}/video.{확장자}`(원래 이름은 `input_name` 에만, PM11900 12절 후보 — 미배포)(dispatcher·워커 검사 그대로), 작업 생성은 `lavcca_create_internal_job`(0010, 1인 하루 3건·KST).
 
 | 요청 | 성공 | 본문 |
 |---|---|---|
@@ -183,7 +199,7 @@ datalake 버전 관리 현상 유지, ECS 이미지는 digest 고정, Supabase 0
 
 | `failure.code` | category | 다시 시도 | 판정 근거(jobs) | 고객 문구 |
 |---|---|---|---|---|
-| `INVALID_INPUT` | user_input | 아니오 | failed + `VIDEO_UNREADABLE:` | 영상을 읽을 수 없습니다. 다른 파일로 다시 올려 주세요. |
+| `INVALID_INPUT` | user_input | 아니오 | failed + `VIDEO_UNREADABLE:`(길이가 안 적힌 정상 WebM 은 워커가 다시 싸서 검사한다, 후보 — 미배포) | 영상을 읽을 수 없습니다. 다른 파일로 다시 올려 주세요. |
 | `VIDEO_TOO_LONG` | user_input | 아니오 | failed + `VIDEO_TOO_LONG:`(워커) — 제출 단계는 HTTP 400 같은 코드 | 영상이 지원 길이를 넘습니다. 잘라서 다시 올려 주세요. |
 | `NO_SPEECH` | unanalyzable_input | 아니오 | failed + `NoSpeechError:`(엔진 ai #27: 전사 0구간) — C-1 PM 승인 2026-12-18 | 영상에서 분석 가능한 음성을 확인하지 못했습니다. 음성 또는 대화가 포함된 영상을 다시 제출해 주세요. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다. |
 | `NO_AUDIO` | unanalyzable_input | 아니오 | failed + `NoAudioError:`(엔진 ai #27: 오디오 트랙 없음, LLM 호출 전) — C-1 | 영상에 오디오 트랙이 없어 현재 음성 기반 분석을 수행할 수 없습니다. 음성이 없다는 이유로 분석하지 못한 것이며, 영상에 시각적 위험이 없다는 뜻은 아닙니다. |
@@ -267,7 +283,7 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 
 ## 6. S3 업로드 경로·소유권·접근
 
-- 키: 고객 작업은 `uploads/{job_id}/video.{확장자}` — job_id 는 서버가 만드는 무작위 32자. 원래 파일 이름은 `input_name` 에만 있고 경로·로그에는 넣지 않는다(PM 148차, 후보 — 미배포). 내부 팀원 작업은 `uploads/{job_id}/{파일명}`(경로 구분자·제어문자 제거).
+- 키: 고객 작업은 `uploads/{job_id}/video.{확장자}` — job_id 는 서버가 만드는 무작위 32자. 원래 파일 이름은 `input_name` 에만 있고 경로·로그에는 넣지 않는다(PM 148차, 후보 — 미배포). 내부 팀원·Sandbox 작업도 새로 만드는 것은 `video.{확장자}` 이다(PM11900 12절, 후보 — 미배포). 이미 있는 객체와 DB 기록은 옛 이름 그대로 두고 그대로 읽는다.
 - presigned POST(15분): **키 고정**, `content-length-range 1..MAX_UPLOAD_MB`, **Content-Type 고정**(확장자별, 예 `.mov`→`video/quicktime`).
 - 제출 때 `head_object` 로 크기·Content-Type 을 다시 확인(조건 없이 올라온 객체 거부). 내용 검사는 워커(ffprobe).
 - 소유권: `jobs.user_id` 로만 판단. 남의 작업은 404. 결과 다운로드는 `ai-output/{job_id}/report.pdf|md` 만(`_internal/` 제외), 10분 링크.

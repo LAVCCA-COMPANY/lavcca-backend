@@ -8,6 +8,10 @@ on:
   push:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "비밀값 검사를 시작할 커밋. main 에서 직접 돌릴 때만 필요(그 뒤에 더해진 커밋을 본다)"
+        required: false
 
 permissions:
   contents: read
@@ -30,14 +34,24 @@ jobs:
       # (과거 이력의 유출은 PM 수용 잔존 위험 — 전체 이력 검사는 매번 실패하므로 하지 않는다). 값은 --redact 로 가린다.
       - name: gitleaks (new commits only, offline container, digest-pinned)
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          MAIN: origin/${{ github.event.repository.default_branch }}
         run: |
           img=ghcr.io/gitleaks/gitleaks@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then range="$HEAD~1..$HEAD"; else range="$BASE..$HEAD"; fi
-          echo "scan range: $range"
+          # 어디부터 볼지 모르면 성공으로 넘기지 않고 여기서 실패한다
+          fail() { echo "::error::비밀값 검사 범위를 정할 수 없음: $1"; exit 1; }
+          [ "$(git rev-parse --is-shallow-repository)" = false ] || fail "이력이 얕음"
+          head=$(git rev-parse --verify --quiet "$HEAD^{commit}") || fail "검사할 커밋이 없음"
+          # 0000… = 첫 push, 빈 값 = 수동 실행, 없는 커밋 = 강제 push 로 사라진 기준 → main 에서 갈라진 곳부터 본다
+          if ! base=$(git rev-parse --verify --quiet "$BASE^{commit}"); then
+            base=$(git merge-base "$MAIN" "$head") || fail "main 과 이어지지 않음"
+            [ "$base" != "$head" ] || fail "main 에서 기준 커밋 없이 실행됨(수동 실행이면 base 를 적는다)"
+          fi
+          range="$base..$head"
+          echo "scan range: $range ($(git rev-list --count "$range") commits)"
           docker run --rm --network none --read-only --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -w /repo \
-            "$img" git . --redact --no-banner --log-opts="$range"
+            "$img" git . --redact --no-banner --log-opts="-m $range"   # -m: 병합하면서만 들어온 내용도 본다
 
       - uses: actions/setup-python@v5
         with:

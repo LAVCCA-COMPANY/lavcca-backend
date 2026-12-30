@@ -42,6 +42,7 @@ def test_matching_engine_passes():
     ("CopyrightRunner", lambda force=False, job=None: Runner()),
     ("analyze_only", lambda system, video_input, on_video_ready=None, transcript_dir="": None),              # genre 없음
     ("analyze_only", lambda system, video_input, on_ready=None, transcript_dir="", genre=None: None),
+    ("analyze_only", lambda system, video_input, genre, on_video_ready=None, transcript_dir="": None),       # 장르를 고르지 않은 작업이 실패한다
     ("finalize_reports", lambda report, json_path, include_copyright=True, report_dir="": None),             # 위치 인자 부족
     ("finalize_reports", lambda report, json_path, copyright_results, with_copyright=True, report_dir="": None),
     ("finalize_reports", lambda report, json_path, cr, include_copyright, report_dir, extra: None)])         # 새 필수 인자

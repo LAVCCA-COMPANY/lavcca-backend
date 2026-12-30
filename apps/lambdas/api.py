@@ -146,6 +146,11 @@ def safe_file_name(name: str) -> str | None:
     return stem[:150] + ext.lower()
 
 
+def _neutral(name: str) -> str:
+    """저장 경로에 쓸 이름: 형식(확장자)만 남긴다."""
+    return "video" + os.path.splitext(name)[1]
+
+
 def _max_bytes() -> int:
     return int(_env("MAX_UPLOAD_MB", "500")) * 1024 * 1024
 
@@ -257,6 +262,8 @@ def _unconvertible_recent(user_id) -> list:
             result = customer_result.build(job, report, jr)
             if customer_result.system_partial(job, result, jr, report) or customer_result.no_valid_judgment(job, result, report):
                 out.append(job["id"])
+                if customer_result.quota_unclear(report):
+                    print(f"한도 확인 필요: 추가 판정이 이유를 모르는 실패로 끝나 차감하지 않음 {job['id']}")
         except customer_result.LegacyResult:
             pass
         except Exception:
@@ -276,7 +283,7 @@ def create_job(user, body, idem_key=None):
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
     # 원래 파일 이름은 input_name 에만 둔다 — 경로에 넣으면 워커 로그·결과 경로·S3 감사 기록(180일)에도 남아 삭제할 수 없다(PM 148차)
-    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/video{os.path.splitext(name)[1]}"
+    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{_neutral(name)}"
     # 세기와 넣기를 사용자별 잠금 아래 한 트랜잭션으로 — 따로 부르면 동시 요청이 함께 한도를 넘는다(KST 자정 기준)
     args = {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key, "p_input_name": name,
             "p_include_copyright": copyright_flag, "p_daily_limit": limit}
@@ -840,7 +847,7 @@ def internal_create_job(who, body, lane="public"):
     job_id = uuid.uuid4().hex
     if lane == "sandbox":
         return _sandbox_create_job(who, job_id, name, copyright_flag)
-    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"   # 고객과 같은 접두사(dispatcher·워커 검사 그대로), 소유권은 DB
+    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{_neutral(name)}"   # 고객과 같은 접두사(dispatcher·워커 검사 그대로), 소유권은 DB
     created = supabase().rpc("lavcca_create_internal_job", {"p_id": job_id, "p_principal": who.principal_id,
                                                             "p_input_key": key, "p_input_name": name,
                                                             "p_include_copyright": copyright_flag})
@@ -855,7 +862,7 @@ def _sandbox_create_job(who, job_id, name, copyright_flag):
     if copyright_flag:   # 기본값 true 를 조용히 끄지 않는다 — Sandbox 는 저작권 검사(외부 유료 API)를 하지 않는다
         return _err(400, "INVALID_OPTION", "Sandbox 작업은 include_copyright 를 false 로 보내야 합니다.")
     # 팀원별 폴더: Sandbox 태스크 역할은 자기 팀원 접두사만 읽는다(스택). 소유권·허용 목록·한도는 DB 한 함수
-    key = f"{_env('SANDBOX_UPLOAD_PREFIX', 'internal/')}{who.principal_id}/{job_id}/{name}"
+    key = f"{_env('SANDBOX_UPLOAD_PREFIX', 'internal/')}{who.principal_id}/{job_id}/{_neutral(name)}"
     try:
         created = supabase().rpc("lavcca_create_sandbox_job", {"p_id": job_id, "p_principal": who.principal_id,
                                                                "p_input_key": key, "p_input_name": name})

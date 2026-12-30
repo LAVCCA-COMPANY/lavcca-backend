@@ -56,7 +56,7 @@ def test_create_allowed_member_own_prefix_no_copyright(supa):
     b = ok(iam_ev("POST", SB, JIHU, body={"file_name": "a.mp4", "size_bytes": 9, "include_copyright": False}), 201)
     fn, args = supa.rpcs[-1]
     assert fn == "lavcca_create_sandbox_job" and set(args) == {"p_id", "p_principal", "p_input_key", "p_input_name"}
-    assert args["p_input_key"] == f"internal/jihu/{b['job_id']}/a.mp4" == b["upload"]["fields"]["key"]
+    assert args["p_input_key"] == f"internal/jihu/{b['job_id']}/video.mp4" == b["upload"]["fields"]["key"]
 
 
 def test_create_rejects_copyright_and_non_member(supa):

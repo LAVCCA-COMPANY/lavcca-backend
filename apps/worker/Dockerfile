@@ -8,7 +8,7 @@
 #
 # 비밀값은 이미지에 넣지 않는다(.dockerignore). 실행 시 환경변수로 주입한다.
 #   · docker --env-file 은 값의 따옴표를 벗기지 않는다. .env 값이 "..." 로 감싸져 있으면 따옴표를 빼고 쓸 것.
-#   · Google Vision 키 파일은 따로 마운트: -v "<키 파일>:/secrets/gcp.json:ro" -e GOOGLE_APPLICATION_CREDENTIALS=/secrets/gcp.json
+#   · Google Vision 은 copyright_detector/.env 의 GOOGLE_API_KEY 로 부른다. 서비스 계정 키 파일은 필요 없다.
 # 사례 인덱스(casedb/)는 이미지에 없다 → 유사 사례 검색은 꺼진 채로 돈다(인덱스 배포는 T3 이후).
 # Whisper 모델은 넣지 않았다. Gemini 전사 실패 시 Whisper 폴백이 돌면 실행 중 내려받는다.
 

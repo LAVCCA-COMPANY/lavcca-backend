@@ -1,7 +1,9 @@
 """Phase 5 D2: 엔진 전에 영상 길이 확인(ffprobe). 30분(1800초) + 허용 1초 초과·읽기 불가는 엔진을 부르지 않고 failed, llm 비용 0."""
+import copy
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -146,9 +148,9 @@ def test_max_video_sec_env(monkeypatch):
     assert worker.max_video_sec() == 1800
     monkeypatch.setenv("MAX_VIDEO_SEC", "600")
     assert worker.max_video_sec() == 600
-    for bad in ("1801", "0", "-1"):
+    for bad in ("1801", "0", "-1", "", "십분"):
         monkeypatch.setenv("MAX_VIDEO_SEC", bad)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(worker.ServerConfigError):
             worker.max_video_sec()
 
 
@@ -186,6 +188,7 @@ def test_bad_limit_config_fails_without_engine(tmp_path, monkeypatch):
     monkeypatch.setenv("MAX_VIDEO_SEC", "5000")
     rc, res = _run(tmp_path, monkeypatch)
     assert (rc, res["status"]) == (1, "failed") and "MAX_VIDEO_SEC" in res["error"] and called == []
+    assert res["error"].startswith(worker.SERVER_CONFIG + ": ") and res["llm_cost"]["est_usd"] == 0.0
 
 
 def test_check_duration_sandbox_15min():
@@ -215,3 +218,53 @@ def test_estimated_duration_is_kept_when_packets_are_unreadable():
     warn.stderr = "Estimating duration from bitrate, this may be inaccurate"
     replies = [warn, Done(1, "")]
     assert REAL_PROBE("/tmp/v.mp3", run=lambda cmd, **kw: replies.pop(0)) == 46.8
+
+
+# ── N-002(PM11700 2절): 엔진이 읽은 길이가 워커가 잰 길이와 다르면 다 들었다고 하지 않는다 ─────────────
+def _rep(heard, gaps=()):
+    return {"meta": {"duration_sec": heard, "natam_evaluation_status": "ok"}, "rule_scan": {"unchecked": []},
+            "risk_scoring": {"items": {"A01": {}}, "evaluation_status": "ok", "transcript_gaps": list(gaps),
+                             "scan_scope": {"speech": {"status": "checked", "reason": None}}}}
+
+
+@pytest.fixture
+def rollup(monkeypatch):
+    """엔진의 축 재계산 자리. 실제 엔진과의 결합은 저장소 밖 시험이 본다(엔진은 비공개 저장소)."""
+    calls = []
+    monkeypatch.setitem(sys.modules, "risk_labels", types.SimpleNamespace(
+        rollup=lambda s: (calls.append(list(s["transcript_gaps"])), s.update(evaluation_status="partial"))))
+    return calls
+
+
+@pytest.mark.parametrize("heard,start,end,reason", [(139.4, 139.4, 300.0, "transcript_truncated"), (519.5, 300.0, 519.5, "transcript_skipped"), (0, 0.0, 300.0, "transcript_truncated")])
+def test_a_length_the_engine_misread_is_marked_unheard(rollup, heard, start, end, reason):
+    rep = _rep(heard, [{"start": 10.0, "end": 20.0, "reason": "audio_unreadable"}])
+    gap = worker.hold_length_mismatch(rep, 300.0)
+    assert gap == {"start": start, "end": end, "reason": reason, "cause": "length_mismatch"}
+    assert rollup == [rep["risk_scoring"]["transcript_gaps"]] and len(rollup[0]) == 2 and rep["meta"]["transcript_gaps"] == rollup[0]
+    assert rep["meta"]["natam_evaluation_status"] == "partial" and rep["rule_scan"]["unchecked"] == ["speech"]
+    assert rep["risk_scoring"]["scan_scope"]["speech"]["status"] == "partial"
+
+
+@pytest.mark.parametrize("heard,gaps", [
+    (300.0, []), (298.1, []), (301.9, []), (None, []), ("300", []), (True, []),   # 같음, 허용 오차, 기록 없음(옛 엔진), 형식 이상
+    (124.0, [{"start": 124.0, "end": None, "reason": "audio_unreadable", "cause": "file_cut"}]), (124.0, [{"start": 120.0, "end": 300.0, "reason": "transcript_truncated"}]),   # 엔진이 이미 적음
+])
+def test_a_matching_unknown_or_already_marked_length_changes_nothing(rollup, heard, gaps):
+    rep = _rep(heard, gaps); before = copy.deepcopy(rep)
+    assert worker.hold_length_mismatch(rep, 300.0) is None and rep == before and rollup == []
+
+
+@pytest.mark.parametrize("odd", [{"start": 124.0}, {"end": None}, {}, "124~300"])
+def test_an_odd_gap_entry_neither_fails_the_job_nor_hides_the_mismatch(rollup, odd):
+    rep = _rep(124.0, [odd])
+    assert worker.hold_length_mismatch(rep, 300.0)["start"] == 124.0 and rep["risk_scoring"]["transcript_gaps"][0] == odd
+
+
+def test_a_misread_length_never_ends_as_ok(tmp_path, monkeypatch, rollup):
+    def analyze(out):
+        rep, p = _report(out)
+        return {**rep, **_rep(20.0)}, p
+    _fake_engine(monkeypatch, analyze)
+    _, res = _run(tmp_path, monkeypatch)
+    assert res["status"] == "partial" and res["length_mismatch"]["end"] == 60.0 and "SAFE 로 읽지 말 것" in res["error"]

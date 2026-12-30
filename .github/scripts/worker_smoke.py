@@ -15,7 +15,9 @@ ENGINE_CALLS = {
 
 def check_engine_calls(engine):
     """인자만 맞춰 본다(실행·과금 없음). 안 맞는 엔진이 승격되면 모든 작업이 TypeError 로 실패한다(N-079·C18)."""
-    for name, (n, kw) in ENGINE_CALLS.items():
+    n, kw = ENGINE_CALLS["analyze_only"]
+    no_genre = ("analyze_only", (n, [k for k in kw if k != "genre"]))   # 장르를 고르지 않은 작업은 이 인자를 넘기지 않는다
+    for name, (n, kw) in [*ENGINE_CALLS.items(), no_genre]:
         try:
             inspect.signature(operator.attrgetter(name)(engine)).bind(*[None] * n, **dict.fromkeys(kw))
         except (AttributeError, TypeError) as e:
