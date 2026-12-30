@@ -508,3 +508,10 @@ def test_cors_origin_pattern_and_s3_cors_file():
     rules = json.loads((ROOT / "infra/aws/s3/customer-uploads-cors.json").read_text(encoding="utf-8"))["CORSRules"]
     assert len(rules) == 1 and rules[0]["AllowedMethods"] == ["POST"] and rules[0]["AllowedOrigins"] == ["http://localhost:5173"]
     assert all("*" not in v for r in rules for k in ("AllowedOrigins", "AllowedHeaders") for v in r[k])
+
+
+def test_unsupported_message_lists_what_each_path_takes(env):   # PM 155차: 고객 문장에는 영상 5개만
+    api._clients = {"supa": FakeSupa()}
+    for name in ("a.exe", "a.mp3"):
+        r = api.handler(_ev("POST", "/jobs", {"file_name": name, "size_bytes": 1}))
+        assert r["statusCode"] == 400 and json.loads(r["body"])["error"].endswith("허용: ['.avi', '.mkv', '.mov', '.mp4', '.webm']")

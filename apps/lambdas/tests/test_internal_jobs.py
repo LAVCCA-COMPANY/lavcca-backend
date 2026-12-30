@@ -108,6 +108,8 @@ def test_create_daily_limit_three_per_person_including_admin(supa):
 
 def test_internal_still_takes_audio(supa):   # PM 154차: 고객만 막는다
     assert call(iam_ev("POST", "/internal/v1/jobs", MINK, body={"file_name": "a.m4a", "size_bytes": 1}))[0] == 201
+    c, b = call(iam_ev("POST", "/internal/v1/jobs", MINK, body={"file_name": "a.exe", "size_bytes": 1}))
+    assert c == 400 and ".m4a" in b["error"] and ".mp4" in b["error"]   # 내부 문장은 8개 그대로
 
 
 @pytest.mark.parametrize("body,code", [
