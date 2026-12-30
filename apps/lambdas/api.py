@@ -68,6 +68,7 @@ from supa import Supabase, SupabaseError, config as supa_config
 MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
         ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 VIDEO_EXTS = set(MIME)
+AUDIO_EXTS = {e for e, m in MIME.items() if m.startswith("audio/")}   # 고객은 베타에서 받지 않는다(PM 154차). 내부·Sandbox 는 그대로
 # 고객은 엔진 원본 리포트(report.pdf·md — 내부 점수·근거 포함)를 받지 않는다(PM A2, 계약 r3.4). 결과는 GET /jobs/{id}/result
 CUSTOMER_FILES = ()
 INTERNAL_FILES = ("report.pdf", "report.md", "_internal/report.json")   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
@@ -267,6 +268,8 @@ def create_job(user, body, idem_key=None):
     if not isinstance(req, tuple):
         return req
     name, size, copyright_flag = req
+    if os.path.splitext(name)[1] in AUDIO_EXTS:   # 소리 파일 단독 접수만 막는다 — 영상 안의 소리 유무와는 다른 조건이다
+        return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(VIDEO_EXTS - AUDIO_EXTS)}")
     # 요청 키(PM 2026-12-22): 0020 적용 뒤 CREATE_IDEMPOTENCY_ENABLED="true" 일 때만. 꺼져 있거나 키가 없으면 지금 그대로
     keyed = os.getenv("CREATE_IDEMPOTENCY_ENABLED") == "true" and idem_key is not None
     if keyed and not IDEMPOTENCY_KEY_RE.match(idem_key):
@@ -395,7 +398,11 @@ def list_jobs(user, query):
 def submit_job(user, job_id, body):
     # S-7(PM 2026-12-21): 고객 영상 상한 900초. 내부·Sandbox 상한은 그대로
     # 길이를 못 읽은 영상은 워커가 다시 잰다 — 워커의 900초는 새 이미지 배포 뒤 CUSTOMER_WORKER_LIMIT_ENABLED 를 켜야 적용(그 전엔 공용 1800)
-    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
+    job = _owned_job(user["id"], job_id)
+    if job and os.path.splitext(job.get("input_key") or "")[1] in AUDIO_EXTS:   # 접수와 같은 기준 — 이 수정 전에 만든 소리 파일 작업도 제출 전에 막는다
+        return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(VIDEO_EXTS - AUDIO_EXTS)}")
+    # shortcut: 확장자로만 가른다. 영상 확장자인데 화면 없이 소리만 든 파일은 통과해 엔진이 '화면 없음'으로 다룬다 — 막으려면 워커가 화면 트랙을 보고 거절해야 한다
+    return _submit(job, job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
                    limit_env="CUSTOMER_MAX_VIDEO_SEC")
 
 
