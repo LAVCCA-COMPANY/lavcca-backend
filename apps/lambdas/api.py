@@ -68,6 +68,8 @@ from supa import Supabase, SupabaseError, config as supa_config
 MIME = {".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
         ".webm": "video/webm", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 VIDEO_EXTS = set(MIME)
+AUDIO_EXTS = {e for e, m in MIME.items() if m.startswith("audio/")}
+CUSTOMER_EXTS = VIDEO_EXTS - AUDIO_EXTS   # 고객은 베타에서 소리 파일을 받지 않는다(PM 154·155차). 영상 안의 소리 유무와는 다른 조건이다. 내부·Sandbox 는 VIDEO_EXTS 그대로
 # 고객은 엔진 원본 리포트(report.pdf·md — 내부 점수·근거 포함)를 받지 않는다(PM A2, 계약 r3.4). 결과는 GET /jobs/{id}/result
 CUSTOMER_FILES = ()
 INTERNAL_FILES = ("report.pdf", "report.md", "_internal/report.json")   # 팀원은 JSON 리포트도 받는다(전사·job_result 는 주지 않음)
@@ -206,11 +208,11 @@ def _job_by_owner(owner: dict, job_id, select="id,status,input_key,include_copyr
     return rows[0] if rows else None
 
 
-def _upload_request(body):
-    """(파일명, 크기, 저작권 검사 여부) 또는 오류 응답. 고객·내부 공통 검증."""
+def _upload_request(body, exts=VIDEO_EXTS):
+    """(파일명, 크기, 저작권 검사 여부) 또는 오류 응답. 고객·내부 공통 검증. exts = 그 경로가 받는 확장자."""
     name = safe_file_name(body.get("file_name"))
-    if not name:
-        return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(VIDEO_EXTS)}")
+    if not name or os.path.splitext(name)[1] not in exts:
+        return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(exts)}")
     max_bytes = _max_bytes()
     size = body.get("size_bytes")
     if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= max_bytes:
@@ -263,7 +265,7 @@ def _unconvertible_recent(user_id) -> list:
 
 
 def create_job(user, body, idem_key=None):
-    req = _upload_request(body)
+    req = _upload_request(body, CUSTOMER_EXTS)
     if not isinstance(req, tuple):
         return req
     name, size, copyright_flag = req
@@ -395,7 +397,11 @@ def list_jobs(user, query):
 def submit_job(user, job_id, body):
     # S-7(PM 2026-12-21): 고객 영상 상한 900초. 내부·Sandbox 상한은 그대로
     # 길이를 못 읽은 영상은 워커가 다시 잰다 — 워커의 900초는 새 이미지 배포 뒤 CUSTOMER_WORKER_LIMIT_ENABLED 를 켜야 적용(그 전엔 공용 1800)
-    return _submit(_owned_job(user["id"], job_id), job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
+    job = _owned_job(user["id"], job_id)
+    if job and os.path.splitext(job.get("input_key") or "")[1] in AUDIO_EXTS:   # 접수와 같은 기준 — 이 수정 전에 만든 소리 파일 작업도 제출 전에 막는다
+        return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(CUSTOMER_EXTS)}")
+    # shortcut: 확장자로만 가른다. 영상 확장자인데 화면 없이 소리만 든 파일은 통과해 엔진이 '화면 없음'으로 다룬다 — 막으려면 워커가 화면 트랙을 보고 거절해야 한다
+    return _submit(job, job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
                    limit_env="CUSTOMER_MAX_VIDEO_SEC")
 
 

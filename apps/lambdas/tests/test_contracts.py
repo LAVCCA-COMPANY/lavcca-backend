@@ -75,11 +75,13 @@ class AuthDown(FakeSupa):
     ({"supa": FakeSupa()}, _ev("POST", "/jobs", token="bad"), 401, "UNAUTHENTICATED"),
     ({"supa": FakeSupa()}, dict(_ev("POST", "/jobs"), body="{x"), 400, "INVALID_JSON"),
     ({"supa": FakeSupa()}, _ev("POST", "/jobs", {"file_name": "a.exe", "size_bytes": 1}), 400, "UNSUPPORTED_FILE"),
+    *[({"supa": FakeSupa()}, _ev("POST", "/jobs", {"file_name": "a" + e, "size_bytes": 1}), 400, "UNSUPPORTED_FILE") for e in (".m4a", ".MP3", ".wav")],   # PM 154차: 고객은 소리 파일 단독 접수 불가
     ({"supa": FakeSupa()}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": True}), 400, "INVALID_SIZE"),
     ({"supa": FakeSupa(used=5)}, _ev("POST", "/jobs", {"file_name": "a.mp4", "size_bytes": 1}), 429, "DAILY_LIMIT"),
     ({"supa": FakeSupa()}, _ev("POST", "/jobs/nope/submit"), 404, "JOB_NOT_FOUND"),
     ({"supa": FakeSupa()}, _ev("GET", "/jobs/"), 404, "ROUTE_NOT_FOUND"),
     ({"supa": FakeSupa(jobs={"j1": _job(status="queued")})}, _ev("POST", "/jobs/j1/submit"), 409, "ALREADY_SUBMITTED"),
+    ({"supa": FakeSupa(jobs={"j1": dict(_job(), input_key="uploads/j1/video.m4a")})}, _ev("POST", "/jobs/j1/submit", {}), 400, "UNSUPPORTED_FILE"),   # 수정 전에 만든 소리 파일 작업
     ({"supa": FakeSupa(jobs={"j1": _job(status="running")})}, _ev("GET", "/jobs/j1/files"), 409, "RESULT_NOT_READY"),
     ({"supa": FakeSupa(jobs={"j1": _job()}), "s3": FakeS3()}, _ev("POST", "/jobs/j1/submit"), 400, "UPLOAD_MISSING"),
     ({"supa": AuthDown()}, _ev("POST", "/jobs", {}), 503, "AUTH_UNAVAILABLE"),
@@ -506,3 +508,10 @@ def test_cors_origin_pattern_and_s3_cors_file():
     rules = json.loads((ROOT / "infra/aws/s3/customer-uploads-cors.json").read_text(encoding="utf-8"))["CORSRules"]
     assert len(rules) == 1 and rules[0]["AllowedMethods"] == ["POST"] and rules[0]["AllowedOrigins"] == ["http://localhost:5173"]
     assert all("*" not in v for r in rules for k in ("AllowedOrigins", "AllowedHeaders") for v in r[k])
+
+
+def test_unsupported_message_lists_what_each_path_takes(env):   # PM 155차: 고객 문장에는 영상 5개만
+    api._clients = {"supa": FakeSupa()}
+    for name in ("a.exe", "a.mp3"):
+        r = api.handler(_ev("POST", "/jobs", {"file_name": name, "size_bytes": 1}))
+        assert r["statusCode"] == 400 and json.loads(r["body"])["error"].endswith("허용: ['.avi', '.mkv', '.mov', '.mp4', '.webm']")
