@@ -194,10 +194,14 @@ def test_customer_facing_failures_alarm_but_input_problems_do_not(monkeypatch, c
     class Db:
         rows = []
         def update(self, *a, **k): return []                     # 워커가 이미 끝을 적었다
-        def rpc(self, *a, **k): return {"code": "SETTLED"}
+        settled = False
+        def rpc(self, *a, **k):
+            self.settled = True
+            return {"code": "SETTLED"}
         def select(self, table, f):
             if f["select"] != "error":                            # 정산이 읽는 칸
                 return []
+            assert self.settled, "알람용 조회가 정산보다 먼저다"
             if isinstance(self.rows, Exception):
                 raise self.rows
             return self.rows
@@ -206,7 +210,7 @@ def test_customer_facing_failures_alarm_but_input_problems_do_not(monkeypatch, c
     monkeypatch.setenv("LANE", "public")
 
     def hits(code, rows):
-        db.rows = rows
+        db.rows, db.settled = rows, False
         out = dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "taskArn": "t", "startedAt": "2026-12-24T00:00:00Z", "stoppedAt": "2026-12-24T00:02:00Z",
             "containers": [{"name": "worker", "exitCode": code}], "overrides": {"containerOverrides": [
                 {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", "aaaaaaaa-0000-4000-8000-000000000001"]}]}}})

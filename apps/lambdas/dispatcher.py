@@ -557,9 +557,9 @@ def task_stopped(event, context=None):
         out["marked_failed"] = _jobs(job_id, "eq.running", _failed(reason), attempt_id)
         if out["marked_failed"]:   # 워커가 스스로 끝을 적지 못했다(강제 종료·메모리 부족·기동 실패) → 알람 lavcca-job-abnormal-end
             print(f"비정상 종료: {job_id} exit={exit_code}")
-        elif exit_code is not None:
-            _log_failed(job_id, attempt_id)
     out["settle"] = _settle(job_id, attempt_id, d, exit_code)
+    if exit_code and not out["marked_failed"]:   # 알람용 조회는 정산 뒤에 한다(DB 가 느려도 정산 시간을 쓰지 않게)
+        _log_failed(job_id, attempt_id)
     return out
 
 
