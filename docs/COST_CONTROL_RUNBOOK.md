@@ -99,6 +99,7 @@ update public.control_flags set active = false, reason = '해제: <사유>', set
 보류가 걸린 원인을 먼저 확인한다.
 - `hold:bucket:<b>`: 정산이 예약의 1.2배를 넘은 작업을 찾는다. 원장의 settle 행 detail에 fargate_sec과 llm_usd가 있다. 대개 엔진 LLM 사용량이 늘었거나 실행 시간이 길었다. 필요하면 §8로 파라미터를 올린다.
 - `hold:program`: 이번 달 전액 정산이 3건 이상이다. task-stopped 로그에서 정산 실패 원인(권한, RPC 오류, 이벤트 누락)을 고친 뒤 해제한다.
+  0032 를 적용한 뒤에는 해제한 시각 다음에 생긴 전액 정산만 다시 센다. `set_at = now()`를 빠뜨리면 다음 정리 때 다시 걸린다.
 ```sql
 select * from public.control_flags where active;
 update public.control_flags set active = false, reason = '해제: <원인·조치>', set_by = 'pm', set_at = now() where key = 'hold:bucket:ai_dev';

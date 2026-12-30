@@ -336,6 +336,9 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+INPUT_ERRORS = ("VIDEO_TOO_LONG", "VIDEO_UNREADABLE", "NoSpeechError", "NoAudioError")   # api.classify_failure 의 고객 입력 실패와 같은 앞머리
+
+
 def _failed(error: str) -> dict:
     """실패로 끝내는 jobs 갱신 필드. 워커가 최종 상태를 못 쓰고 끝난 경우에도 finished_at 을 남긴다(P3-6: null 로 남던 문제)."""
     return {"status": "failed", "error": error, "finished_at": _utcnow().isoformat()}
@@ -354,6 +357,16 @@ def _jobs(job_id, status_filter, fields, attempt_id=None) -> bool:
     if attempt_id:
         filters["attempt_id"] = f"eq.{attempt_id}"   # 그 시도가 아직 현재 시도일 때만
     return bool(supabase().update("jobs", filters, fields))
+
+
+def _log_failed(job_id: str, attempt_id: str) -> None:
+    """워커가 스스로 failed 로 적은 작업을 알람(lavcca-job-abnormal-end)이 셀 줄로 남긴다. 고객 입력 문제는 남기지 않는다. 정산을 막지 않는다."""
+    try:
+        rows = supabase().select("jobs", {"id": f"eq.{job_id}", "attempt_id": f"eq.{attempt_id}", "status": "eq.failed", "select": "error"})
+        if rows and not str(rows[0].get("error") or "").startswith(INPUT_ERRORS):
+            print(f"분석 실패: {job_id}")
+    except Exception as e:
+        print(f"분석 실패: {job_id} 원인 확인 못 함({type(e).__name__})")
 
 
 def _release(job_id: str, reason: str) -> None:
@@ -544,6 +557,8 @@ def task_stopped(event, context=None):
         out["marked_failed"] = _jobs(job_id, "eq.running", _failed(reason), attempt_id)
         if out["marked_failed"]:   # 워커가 스스로 끝을 적지 못했다(강제 종료·메모리 부족·기동 실패) → 알람 lavcca-job-abnormal-end
             print(f"비정상 종료: {job_id} exit={exit_code}")
+        elif exit_code is not None:
+            _log_failed(job_id, attempt_id)
     out["settle"] = _settle(job_id, attempt_id, d, exit_code)
     return out
 

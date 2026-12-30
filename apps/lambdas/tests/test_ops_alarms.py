@@ -61,11 +61,11 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 22 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
-                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault", "LedgerMismatch", "LedgerCheckFailed"}
+    assert len(alarms) == 23 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault", "LedgerMismatch", "LedgerCheckFailed", "Api5xx"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 22 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 23 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -77,8 +77,8 @@ def test_existing_eleven_alarms_preserved():
     assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable",
                                                       "lavcca-dev-public-llm-proxy-errors-or-throttles",
                                                       "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors",
-                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent", "lavcca-ledger-mismatch", "lavcca-ledger-check-failed"}
-    assert len(names) == len(set(names)) == 22
+                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent", "lavcca-ledger-mismatch", "lavcca-ledger-check-failed", "lavcca-api-5xx"}
+    assert len(names) == len(set(names)) == 23
 
 
 def test_public_proxy_alarms_off_by_default_and_match_sandbox():
@@ -178,3 +178,48 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
     for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault", "LedgerCheck", "LedgerCheckFailed"):   # 두 lane 이 같은 문구를 본다
         a, b = (re.search(rf"  {res}{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
         assert a == b
+
+
+def test_customer_facing_failures_alarm_but_input_problems_do_not(monkeypatch, capsys):
+    """N-066: 제출 거부, 워커가 스스로 적은 실패, API 5xx. 고객 입력 문제와 정상 응답은 세지 않는다."""
+    monkeypatch.syspath_prepend(str(ROOT / "apps/lambdas"))
+    import api
+    import dispatcher
+    src = (ROOT / "apps/lambdas/api.py").read_text(encoding="utf-8")
+    assert 'print(f"제출 거부: {job_id} {code}")' in src and 'print(f"예산 확인 실패: {type(e).__name__}")' in src
+    for code in api.BUDGET_DENY:
+        assert _terms_hit("BudgetDeniedDevApi", f"제출 거부: j1 {code}") == (code not in ("ALREADY_SUBMITTED", "JOB_NOT_FOUND")), code
+    assert _terms_hit("BudgetUnknownDevApi", "예산 확인 실패: OSError")
+
+    class Db:
+        rows = []
+        def update(self, *a, **k): return []                     # 워커가 이미 끝을 적었다
+        def rpc(self, *a, **k): return {"code": "SETTLED"}
+        def select(self, table, f):
+            if f["select"] != "error":                            # 정산이 읽는 칸
+                return []
+            if isinstance(self.rows, Exception):
+                raise self.rows
+            return self.rows
+    db = Db()
+    monkeypatch.setattr(dispatcher, "supabase", lambda: db)
+    monkeypatch.setenv("LANE", "public")
+
+    def hits(code, rows):
+        db.rows = rows
+        out = dispatcher.task_stopped({"detail": {"lastStatus": "STOPPED", "taskArn": "t", "startedAt": "2026-12-24T00:00:00Z", "stoppedAt": "2026-12-24T00:02:00Z",
+            "containers": [{"name": "worker", "exitCode": code}], "overrides": {"containerOverrides": [
+                {"name": "worker", "command": ["--job-id", "j1", "--attempt-id", "aaaaaaaa-0000-4000-8000-000000000001"]}]}}})
+        assert "settle" in out                                    # 확인이 실패해도 정산은 한다
+        return sum(_terms_hit("AnalysisFailedDev", x) for x in capsys.readouterr().out.splitlines())
+    for err in dispatcher.INPUT_ERRORS:
+        assert api.classify_failure("failed", err + ": x")["category"] in ("user_input", "unanalyzable_input"), err
+        assert hits(1, [{"error": err + ": x"}]) == 0, err
+    for rows in ([{"error": "RuntimeError: x"}], [{"error": None}], OSError("DB 장애")):
+        assert hits(1, rows) == 1, rows
+    assert hits(1, []) == 0 and hits(0, [{"error": "RuntimeError: x"}]) == 0   # 재시도 대기·성공
+    a, b = (re.search(rf"  AnalysisFailed{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
+    assert a == b
+    stack = (ROOT / "infra/aws/cloudformation/lavcca-api-dev.yaml").read_text(encoding="utf-8")
+    assert '"status":"$context.status"' in stack and "LogGroupName: /aws/apigateway/lavcca-dev-api" in stack
+    assert """FilterPattern: '{ $.status = "5*" }'""" in T
