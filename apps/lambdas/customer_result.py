@@ -559,6 +559,18 @@ def _hits(job_id, scoring, frames=False) -> list:
     return out
 
 
+def _screen_off(scoring) -> set:
+    """화면 판정을 끈 작업에서 화면 라벨을 못 본 항목(PM11600 4절). 이때 엔진은 visual 칸을 만들지 않고, 볼 수 없었던 SAFE 를 등급 없음(UNKNOWN)으로 바꾼다.
+    그렇게 거둔 항목이 하나도 없으면(옛 엔진) 빈 집합 — 전과 같다. 못 본 화면 라벨이 적혀 있지 않은 UNKNOWN 은 여전히 변환을 거부한다."""
+    scan, items = scoring.get("scan_scope"), scoring["items"]
+    frames = scan.get("frames") if isinstance(scan, dict) else None
+    if scoring.get("visual") is not None or not (isinstance(frames, dict) and frames.get("status") == "not_checked"):
+        return set()
+    unseen = {c for c, v in items.items() if isinstance(v, dict) and v.get("status") == "CHECKED" and isinstance(v.get("unchecked_labels"), list)
+              and any(isinstance(x, str) and x in SCREEN_LABELS for x in v["unchecked_labels"])}
+    return unseen if any(items[c].get("level") == "UNKNOWN" and not items[c].get("hold_count") for c in unseen) else set()
+
+
 def _visual(scoring, version) -> tuple:
     """화면 분석 기록(v2.4.2) → (visual.status 또는 None, 화면 라벨을 못 본 항목 코드 집합, 영향 범위 모름). 기록끼리 어긋나면 추정하지 않는다.
     visual.status=ok 라도 화면 모델이 판정 불가로 적은 항목(visual.uncertain — 엔진은 항목 판정에 넣지 않는다)은 화면 라벨을 못 본 것이다.
@@ -577,6 +589,7 @@ def _visual(scoring, version) -> tuple:
                 and all(isinstance(x, str) for x in vu["labels"])):
             raise ConversionError(f"{code}: visual_unchecked 가 화면 분석 상태와 맞지 않음")
         items.add(code)
+    items |= _screen_off(scoring) if version == "risk-labels/v2.4.2" else set()
     if status != "ok" and any(isinstance(h, dict) and h.get("location") == "frame" for h in scoring.get("hits") or []):
         raise ConversionError("화면 분석이 끝나지 않았는데 화면 히트가 있음")
     unscoped = status in VISUAL_FAILED and not items
@@ -625,7 +638,7 @@ def _axis(axis, items, unexplained=False) -> dict:
 
 def _video(job, report, job_result) -> dict:
     d = (report.get("meta") or {}).get("duration_sec") if isinstance(report.get("meta"), dict) else None
-    if not _num(d):
+    if not _num(d) or job_result.get("length_mismatch"):   # 엔진이 길이를 잘못 읽었다(N-002) — 워커가 잰 값을 보인다
         d = job_result.get("duration_sec")
     return {"input_name": job.get("input_name"), "duration_sec": d if _num(d) else None, "source_id": None}
 
@@ -764,8 +777,10 @@ def _suspected(gap) -> bool:
 
 
 def _lone_signal(scoring: dict) -> set:
-    """검사는 마쳤고 보조 신호 없는 간접 신호만 남아 SAFE 표시를 거둔 항목(PM 113차 3절). 엔진이 judged_level 을 SAFE 로 남긴다 — 모델이 보류한 항목에는 없다."""
-    return {c for c, v in (scoring.get("items") or {}).items() if isinstance(v, dict) and v.get("status") == "CHECKED" and v.get("level") == "UNKNOWN"
+    """검사는 마쳤고 보조 신호 없는 간접 신호만 남아 SAFE 표시를 거둔 항목(PM 113차 3절). 엔진이 judged_level 을 SAFE 로 남긴다 — 모델이 보류한 항목에는 없다.
+    화면 모델이 판정 불가로 답한 항목은 그 까닭만으로도 미완료라서 뺀다(PM 114차)."""
+    unsure = [u.get("item") for u in (scoring.get("visual") or {}).get("uncertain") or [] if isinstance(u, dict)]
+    return {c for c, v in (scoring.get("items") or {}).items() if c not in unsure and isinstance(v, dict) and v.get("status") == "CHECKED" and v.get("level") == "UNKNOWN"
             and v.get("judged_level") == "SAFE" and v.get("hold_count")}
 
 
@@ -773,11 +788,11 @@ def _for_quota(out: dict, report: dict) -> dict:
     """한도를 판단할 때만 쓰는 결과: 아래 까닭만으로 못 끝낸 것으로 둔 항목을 그 까닭이 없을 때의 상태로 되돌린다. 고객에게 보이는 결과는 바꾸지 않는다.
     - 누락 의심(_suspected): 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다.
     - 화면 일부 미검사(_half_seen): 등급 표시만 바꾼 것이라 한도는 전과 같다(PM 103차).
-    - 단독 미확정 간접 신호(_lone_signal): 같은 까닭이다(PM 113차)."""
+    - 단독 미확정 간접 신호(_lone_signal), 화면 판정을 끈 작업(_screen_off): 같은 까닭이다(PM 113차, PM11600 4절)."""
     scoring = report.get("risk_scoring") or {}
     gaps, code = scoring.get("transcript_gaps") or [], {v: k for k, v in ITEM_ID.items()}
     unsure = {u["item"] for u in (scoring.get("visual") or {}).get("uncertain") or [] if isinstance(u.get("item"), str)}
-    half = _half_seen(report) - unsure   # 모델이 판정 불가로 답한 항목은 화면을 다 봤어도 미완료다
+    half = (_half_seen(report) | _screen_off(scoring)) - unsure   # 모델이 판정 불가로 답한 항목은 화면을 다 봤어도 미완료다
     back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete" and gaps and all(map(_suspected, gaps))
             or i["check_reason"] == "visual_incomplete" and code[i["item_id"]] in half
             or i["check_reason"] == "pending_review" and code[i["item_id"]] in _lone_signal(scoring)}
@@ -826,8 +841,8 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     # 기록용 C 항목의 미완료만 겹친 것도 차감한다(PM 106차 3항). 엔진이 A·B 축을 모두 마쳤다고 적었을 때만 — 화면 일부 미검사, 저작권 실패, 기록 없음은 전처럼 면제
     scoring = report.get("risk_scoring") or {}
     axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
-    failed, lone = scoring.get("failed_axes") or [], set() if scoring.get("transcript_gaps") else _lone_signal(scoring)
-    # 표시만 거둔 항목(_lone_signal)뿐인 축은 마친 것으로 본다. 전사 누락이 있으면 축은 그것만으로도 미완료다
+    failed, lone = scoring.get("failed_axes") or [], set() if scoring.get("transcript_gaps") else _lone_signal(scoring) | _screen_off(scoring)
+    # 표시만 거둔 항목(_lone_signal·_screen_off)뿐인 축은 마친 것으로 본다. 전사 누락이 있으면 축은 그것만으로도 미완료다
     ab_done = all(isinstance(axes.get(a), dict) and (axes[a].get("incomplete") is False or a not in failed and bool(axes[a].get("incomplete_items"))
                                                       and lone.issuperset(axes[a]["incomplete_items"])) for a in AXIS_NAME)
     c_only = bool(cov["reference_incomplete_items"]) and not missing and not _half_seen(report) and ab_done
@@ -1196,7 +1211,7 @@ def _screen_coverage(report, visual_status, duration) -> dict | None:
         return {"scope": scope, "message": SCREEN_FULL_MSG.format(math.ceil(sec))}
     if scope == "partial" and visual_status == "ok" and known:
         return {"scope": scope, "message": SCREEN_PARTIAL_MSG.format(*divmod(int(sec), 60))}
-    if scope == "none" and visual_status in VISUAL_FAILED:
+    if scope == "none" and (visual_status in VISUAL_FAILED or _screen_off(report["risk_scoring"])):
         return {"scope": scope, "message": SCREEN_NONE_MSG}
     return None
 

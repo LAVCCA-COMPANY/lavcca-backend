@@ -2819,3 +2819,83 @@ def test_a_lone_signal_is_announced_like_the_report_does(mark, kinds):
     rep["risk_scoring"]["rejected_hits"] = [{"reason": "indirect_without_support", "raw": {"label": "A02L01"}, **mark}]
     out = cr.build(job, rep, jr)
     assert [n["kind"] for n in out.get("undecided_notes", [])] == kinds and "A02L01" not in json.dumps(out, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("events", [[T2_LOST], [C_LOST], [C_LOST, T2_LOST]])
+def test_a_lone_signal_does_not_hide_that_the_screen_was_undecided(events):
+    """화면 모델이 판정 불가로 답한 항목은 미확정 신호가 겹쳐도 미완료다 — 유실이 있으면 면제 그대로(PM 114차)."""
+    def exempt(lone):
+        _, job, rep, jr = _half({"A05": "ALERT"}, False, FULL, "LLM_RESULT_UNKNOWN: x", {"llm_result_unknown": events}, {"uncertain": [{"item": "A02", "reason": "흐림"}]})
+        if C_LOST in events:
+            sc, down = rep["risk_scoring"], [c for c in cr.ITEMS if c[0] == "C"]
+            for c in down:
+                sc["items"][c].update(status="NOT_CHECKED", status_reason="evaluation_failed", level="UNKNOWN", checked_labels=[])
+            rep["meta"]["natam_failed_axes"] = ["C"]
+            sc.update(evaluation_status="partial", failed_axes=["C"], axes={a: {"incomplete": a == "C", "incomplete_items": down if a == "C" else []} for a in "ABC"})
+        if lone:
+            _withhold(rep, ["A02"])
+        out = cr.build(job, rep, jr)
+        assert next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID["A02"])["level"] is None
+        return cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+    assert exempt(True) is exempt(False) is True
+
+
+# ── PM11600 4절: 화면 판정을 끈 작업 ─────────────────────────────────────────────
+def _turn_screen_off(rep, new=True):
+    """엔진이 화면 판정을 껐을 때의 모양. new = 화면을 봐야 하는 항목의 SAFE 를 거두는 판, 아니면 SAFE 로 두던 옛 판."""
+    sc = rep["risk_scoring"]
+    sc.pop("visual", None)
+    rep["meta"]["screen_coverage"] = {"scope": "none", "max_gap_sec": None, "last_checked_sec": None}
+    sc["scan_scope"] = {**(sc.get("scan_scope") or {}), "frames": {"status": "not_checked", "reason": "engine_does_not_read"}}
+    axes = sc["axes"] = {a: {"incomplete": False, "incomplete_items": [], **(sc.get("axes") or {}).get(a, {})} for a in "ABC"}
+    off = {c for c in {x[:3] for x in cr.SCREEN_LABELS} & set(cr.ITEMS) if sc["items"][c]["status"] == "CHECKED" and c != "B03"}
+    for c in off:
+        v = sc["items"][c]
+        v["unchecked_labels"] = [x for x in cr.SCREEN_LABELS if x[:3] == c]
+        if new and v["level"] == "SAFE":
+            v["level"] = "UNKNOWN"
+            axes[c[0]] = {**axes[c[0]], "incomplete": True, "incomplete_items": sorted({*axes[c[0]]["incomplete_items"], c})}
+    if new:
+        sc["evaluation_status"] = "partial"
+    return off
+
+
+@pytest.mark.parametrize("levels", [{}, {"A02": "ALERT"}, {"A05": "ALERT"}], ids=["위험 없음", "화면 항목의 위험", "말로만 보는 항목의 위험"])
+@pytest.mark.parametrize("events", [[], [T2_LOST], [{**C_LOST, "stage": "refine"}]], ids=["유실 없음", "Tier2 유실", "교정 유실"])
+def test_an_unwatched_screen_is_never_safe_and_never_changes_the_quota(levels, events):
+    def run(new):
+        _, job, rep, jr = _half(levels, False, FULL, "LLM_RESULT_UNKNOWN: x" if events else None, {"llm_result_unknown": events} if events else None)
+        off = _turn_screen_off(rep, new)
+        if new and job["status"] == "ok":
+            job.update(status="partial", error="NATAM 일부 미검사: 판정 불가 항목 있음 — SAFE 로 읽지 말 것")
+        out = cr.build(job, rep, jr)
+        return off, out, cr.system_partial(job, out, jr, rep) or cr.no_valid_judgment(job, out, rep)
+    off, out, exempt = run(True)
+    assert exempt is run(False)[2]
+    by = {c: next(i for i in out["items"] if i["item_id"] == cr.ITEM_ID[c]) for c in cr.ITEMS}
+    assert out["status"] == "partial" and out["screen_coverage"] == {"scope": "none", "message": cr.SCREEN_NONE_MSG}
+    assert all(by[c]["level"] == levels.get(c) and by[c]["check_reason"] == "visual_incomplete" for c in off)
+    assert by["A05"]["level"] == levels.get("A05", "SAFE") or events and events != [T2_LOST]
+    assert not any(out["axes"][a]["level"] == "SAFE" for a in "AB")
+
+
+@pytest.mark.parametrize("change", [
+    lambda sc: sc["items"]["A02"].update(unchecked_labels=[]), lambda sc: sc["items"]["A02"].update(unchecked_labels=["A02L01"]),
+    lambda sc: sc["items"]["A02"].pop("unchecked_labels", None), lambda sc: sc["scan_scope"].update(frames={"status": "checked", "reason": None}),
+    lambda sc: sc.pop("scan_scope")], ids=["못 본 라벨 없음", "화면 라벨이 아님", "기록 없음", "화면을 봤다고 적힘", "범위 기록 없음"])
+def test_a_missing_grade_without_a_screen_record_is_still_refused(change):
+    _, job, rep, jr = _half({}, False, FULL)
+    _turn_screen_off(rep)
+    change(rep["risk_scoring"])
+    job.update(status="partial", error="NATAM 일부 미검사: x")
+    with pytest.raises(cr.ConversionError):
+        cr.build(job, rep, jr)
+
+
+def test_a_misread_length_shows_the_length_the_worker_measured():
+    """N-002(PM11700 2절): 워커가 어긋남을 적었을 때만 바꾼다."""
+    _, job, rep, jr = _half({}, False, FULL)
+    rep["meta"]["duration_sec"], jr["duration_sec"] = 39.4, 60.0
+    assert cr.build(job, rep, jr)["video"]["duration_sec"] == 39.4
+    jr["length_mismatch"] = {"start": 39.4, "end": 60.0}
+    assert cr.build(job, rep, jr)["video"]["duration_sec"] == 60.0
