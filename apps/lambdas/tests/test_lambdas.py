@@ -122,7 +122,7 @@ class FakeECS:
     def run_task(self, **kw):
         self.runs.append(kw)
         if self.fail:
-            return {"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}]}
+            return {"tasks": [], "failures": [{"reason": self.fail if isinstance(self.fail, str) else "MISSING"}]}   # True = 자리 부족이 아닌 거부
         return {"tasks": [{"taskArn": "arn:task/1"}], "failures": []}
 
 
