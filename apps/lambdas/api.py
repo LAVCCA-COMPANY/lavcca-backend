@@ -420,6 +420,13 @@ BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": 
                "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
 
 
+def _s3_down(e) -> bool:
+    """S3 가 잠깐 응답하지 못했나(연결 실패·시간 초과·5xx·429). 403 은 아니다 — 업로드 버킷은 목록 권한이 없어 없는 파일도 403 으로 온다."""
+    from botocore.exceptions import BotoCoreError
+    http = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode") or 0
+    return isinstance(e, (BotoCoreError, OSError)) or http >= 500 or http == 429
+
+
 def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env=None):
     if body is None:
         return _err(400, "INVALID_JSON", "JSON 본문 필요")
@@ -437,7 +444,10 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env
         return _err(409, "ALREADY_SUBMITTED", "이미 제출됨")
     try:
         head = s3().head_object(Bucket=_env("UPLOAD_BUCKET"), Key=job["input_key"])
-    except Exception:
+    except Exception as e:
+        if _s3_down(e):
+            print(f"제출: 업로드 파일을 확인하지 못함(일시 장애일 수 있음) {job_id} {type(e).__name__}")
+            return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
         return _err(400, "UPLOAD_MISSING", "업로드된 파일이 없습니다.")
     # presigned POST 조건이 막지만, 조건 없이 올린 객체(콘솔·다른 경로)는 여기서 거른다
     size, ctype = head.get("ContentLength"), head.get("ContentType")

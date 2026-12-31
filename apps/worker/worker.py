@@ -76,6 +76,7 @@ GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
 FINAL_WRITE_SEC = 60       # 강제 종료 전에 최종 상태를 쓸 시간(3번 × 10초 + 대기 6초보다 길다)
 FINAL_WRITE_TRIES = 3
+FINAL_WRITE_MORE = (8, 16, 30, 60, 60)   # N-065: 그 뒤에도 DB 가 끊겨 있으면 강제 종료까지 여유가 있을 때만 약 3분 더 기다려 본다
 # 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·STATUS_TRANSIENT_HTTP(429·502·503·504) 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
 START_WRITE_TRIES = 4
@@ -1276,9 +1277,13 @@ def _main(args, deadline: Deadline) -> int:
     # 일시 오류(None)만 다시 시도한다. 0행(소유권 잃음)은 다시 시도해도 같다. 실패하면 job_result.json 만 다시 올린다
     before = status.errors
     committed = None
-    for i in range(FINAL_WRITE_TRIES if status.enabled else 0):
+    for i in range(FINAL_WRITE_TRIES + len(FINAL_WRITE_MORE) if status.enabled else 0):
+        wait = 2 ** i if i < FINAL_WRITE_TRIES else FINAL_WRITE_MORE[i - FINAL_WRITE_TRIES]
+        if i >= FINAL_WRITE_TRIES and ((status.last_http is not None and status.last_http not in STATUS_TRANSIENT_HTTP)
+                                       or (deadline.ends and time.time() + wait > deadline.ends + HARD_GRACE_SEC - FINAL_WRITE_SEC)):
+            break
         if i:
-            time.sleep(2 ** i)
+            time.sleep(wait)
         committed = status.update(args.job_id, attempt_id=args.attempt_id,
                                   status=result["status"], finished_at=result["finished_at"],
                                   error=result.get("error"),
@@ -1298,7 +1303,9 @@ def _main(args, deadline: Deadline) -> int:
                 upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
             except Exception as e:
                 print(f"⚠️ job_result.json 재업로드 실패: {type(e).__name__}")
-    print(f"🧾 job {args.job_id} → {result['status']}  ({path})")
+    # 고객이 올린 파일 때문인 실패는 알람(lavcca-job-failed)에서 뺀다. 오류 글은 찍지 않는다
+    by_input = str(result.get("error") or "").startswith(("VIDEO_TOO_LONG", "VIDEO_UNREADABLE", "NoSpeechError", "NoAudioError"))
+    print(f"🧾 job {args.job_id} → {result['status']}{' (입력 문제)' if by_input else ''}  ({path})")
     if args.attempt_id and committed is not True:
         print("⛔ 최종 상태를 이 시도로 기록하지 못함 — 결과 미공개, 성공으로 끝내지 않는다")
         return 1

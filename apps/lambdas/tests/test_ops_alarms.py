@@ -61,11 +61,12 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 22 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
-                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault", "LedgerMismatch", "LedgerCheckFailed"}
+    assert len(alarms) == 26 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+                                              "DbUnavailable", "JobAbnormalEnd", "SettleFault", "LedgerMismatch", "LedgerCheckFailed",
+                                              "JobFailed", "SubmitBlocked", "Api5xx"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 22 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 26 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -77,8 +78,9 @@ def test_existing_eleven_alarms_preserved():
     assert old <= set(names) and set(names) - old == {"lavcca-llm-proxy-upstream-error", "lavcca-llm-signer-upstream", "lavcca-llm-proxy-db-unavailable",
                                                       "lavcca-dev-public-llm-proxy-errors-or-throttles",
                                                       "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors",
-                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent", "lavcca-ledger-mismatch", "lavcca-ledger-check-failed"}
-    assert len(names) == len(set(names)) == 22
+                                                      "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent", "lavcca-ledger-mismatch", "lavcca-ledger-check-failed",
+                                                      "lavcca-job-failed", "lavcca-submit-blocked", "lavcca-dev-api-5xx", "lavcca-sandbox-ip-ranges-errors"}
+    assert len(names) == len(set(names)) == 26
 
 
 def test_public_proxy_alarms_off_by_default_and_match_sandbox():
@@ -178,3 +180,20 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
     for res in ("AbnormalEnd", "TimeLimit", "ReconcileFailed", "SettleOdd", "SweepFault", "LedgerCheck", "LedgerCheckFailed"):   # 두 lane 이 같은 문구를 본다
         a, b = (re.search(rf"  {res}{x}:.*?FilterPattern: (.+?)\n", T, re.S)[1] for x in ("Dev", "Sandbox"))
         assert a == b
+
+
+def test_failed_jobs_and_blocked_submits_alarm_but_input_problems_do_not():
+    """N-066: 워커·API 가 실제로 찍는 문구를 센다. 고객 입력 문제·예산 소진·정상 종료는 세지 않는다."""
+    assert "{' (입력 문제)' if by_input else ''}" in WORKER
+    api = (ROOT / "apps/lambdas/api.py").read_text(encoding="utf-8")
+    assert 'print(f"제출 거부: {job_id} {code}")' in api
+    for res in ("JobFailedDev", "JobFailedSandbox"):
+        assert _terms_hit(res, "🧾 job j1 → failed  (/tmp/out/_internal/job_result.json)")
+        for line in ("🧾 job j1 → failed (입력 문제)  (/tmp/x)", "🧾 job j1 → ok  (/tmp/x)", "🧾 job j1 → partial  (/tmp/x)"):
+            assert not _terms_hit(res, line)
+    for code, want in (("BUDGET_HOLD", True), ("HALTED", True), ("BUDGET_UNAVAILABLE", True), ("BUDGET_EXCEEDED", False), ("ALREADY_SUBMITTED", False)):
+        assert _terms_hit("SubmitBlockedApi", f"제출 거부: j1 {code}") is want
+    infra = "".join((ROOT / "infra/aws/cloudformation" / f).read_text(encoding="utf-8") for f in ("lavcca-api-dev.yaml", "lavcca-sandbox-dev.yaml"))
+    for name in ("LogGroupName: /aws/apigateway/lavcca-dev-api", "LogGroupName: /aws/lambda/lavcca-dev-api", "FunctionName: lavcca-sandbox-ip-ranges"):
+        assert name in infra
+    assert '"status":"$context.status"' in infra and "FilterPattern: '{ $.status = \"5*\" }'" in T
