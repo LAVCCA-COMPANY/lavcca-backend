@@ -76,9 +76,10 @@ def test_create_job_rejects_non_bool_copyright_flag(env, value):
     assert sb.inserted == []   # 작업 행을 만들지 않는다
 
 
-@pytest.mark.parametrize("body,expected", [({}, True), ({"include_copyright": False}, False),
+@pytest.mark.parametrize("body,expected", [({}, False), ({"include_copyright": False}, False),   # PM13000: 값이 없으면 끔
                                            ({"include_copyright": True}, True)])
-def test_create_job_copyright_flag_default_and_values(env, body, expected):
+def test_create_job_copyright_flag_default_and_values(env, monkeypatch, body, expected):
+    monkeypatch.setenv("CUSTOMER_COPYRIGHT_ENABLED", "true")   # 정식 때 켠 상태. 꺼진 상태는 test_beta_copyright_block.py
     sb = FakeSupa()
     api._clients = {"supa": sb, "s3": FakeS3()}
     r = api.handler(_ev("POST", "/jobs", dict(body, file_name="a.mp4", size_bytes=10)))

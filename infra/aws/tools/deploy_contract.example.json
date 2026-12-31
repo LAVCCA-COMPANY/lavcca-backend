@@ -18,7 +18,7 @@
     }
   },
   "lambda_env": {
-    "lavcca-api-dev/ApiFunction": {"PUBLIC_GENRE_ENABLED": null, "CUSTOMER_MAX_VIDEO_SEC": null},
+    "lavcca-api-dev/ApiFunction": {"PUBLIC_GENRE_ENABLED": null, "CUSTOMER_MAX_VIDEO_SEC": null, "CUSTOMER_COPYRIGHT_ENABLED": null},
     "lavcca-api-dev/DispatcherFunction": {"PUBLIC_LLM_PROXY": "true", "MAX_RUNNING": "1", "CUSTOMER_MAX_VIDEO_SEC": null,
                                            "CUSTOMER_WORKER_LIMIT_ENABLED": "true"},
     "lavcca-api-dev/ReconcilerFunction": {"CLAIM_GRACE_SEC": "<value approved for this candidate>", "RETRY_LATER_SINCE": ""}

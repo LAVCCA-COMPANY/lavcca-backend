@@ -25,7 +25,7 @@ def _client_error(http, code):
     (_client_error(404, "404"), 400, "UPLOAD_MISSING"),
     (_client_error(403, "403"), 400, "UPLOAD_MISSING")])   # 목록 권한이 없어 없는 파일도 403
 def test_submit_tells_s3_outage_from_missing_upload(monkeypatch, exc, status, code):
-    job = {"id": "j1", "user_id": "u-1", "status": "uploading", "input_key": "uploads/j1/a.mp4", "input_name": "a.mp4", "include_copyright": True}
+    job = {"id": "j1", "user_id": "u-1", "status": "uploading", "input_key": "uploads/j1/a.mp4", "input_name": "a.mp4", "include_copyright": False}
     supa, s3, sqs = FakeSupa(jobs={"j1": job}), FakeS3(), FakeSQS()
 
     def head(**kw):

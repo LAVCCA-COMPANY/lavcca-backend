@@ -213,7 +213,14 @@ def _job_by_owner(owner: dict, job_id, select="id,status,input_key,include_copyr
     return rows[0] if rows else None
 
 
-def _upload_request(body, exts=VIDEO_EXTS):
+def _copyright_blocked():
+    """베타에서 고객 저작권 검사를 막는다(PM13000). 정식 때 환경변수를 켠다 — 없거나 다른 값이면 막힘. 내부·Sandbox 경로는 쓰지 않는다."""
+    if os.getenv("CUSTOMER_COPYRIGHT_ENABLED") == "true":
+        return None
+    return _err(400, "INVALID_OPTION", "저작권 검사는 베타에서 제공하지 않습니다. 저작권 검사를 끄고 다시 업로드해 주세요.")
+
+
+def _upload_request(body, exts=VIDEO_EXTS, copyright_default=True):
     """(파일명, 크기, 저작권 검사 여부) 또는 오류 응답. 고객·내부 공통 검증. exts = 그 경로가 받는 확장자."""
     name = safe_file_name(body.get("file_name"))
     if not name or os.path.splitext(name)[1] not in exts:
@@ -222,7 +229,7 @@ def _upload_request(body, exts=VIDEO_EXTS):
     size = body.get("size_bytes")
     if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= max_bytes:
         return _err(400, "INVALID_SIZE", f"size_bytes 는 1 ~ {max_bytes} 사이 정수")
-    copyright_flag = body.get("include_copyright", True)
+    copyright_flag = body.get("include_copyright", copyright_default)
     if not isinstance(copyright_flag, bool):   # bool("false") 는 True — 문자열·숫자를 조용히 바꾸지 않는다
         return _err(400, "INVALID_OPTION", "include_copyright 는 true 또는 false")
     return name, size, copyright_flag
@@ -272,10 +279,12 @@ def _unconvertible_recent(user_id) -> list:
 
 
 def create_job(user, body, idem_key=None):
-    req = _upload_request(body, CUSTOMER_EXTS)
+    req = _upload_request(body, CUSTOMER_EXTS, copyright_default=False)   # 값이 없으면 끔 — 고객이 고르지 않은 유료 검사를 켜지 않는다
     if not isinstance(req, tuple):
         return req
     name, size, copyright_flag = req
+    if copyright_flag and (blocked := _copyright_blocked()):
+        return blocked
     # 요청 키(PM 2026-12-22): 0020 적용 뒤 CREATE_IDEMPOTENCY_ENABLED="true" 일 때만. 꺼져 있거나 키가 없으면 지금 그대로
     keyed = os.getenv("CREATE_IDEMPOTENCY_ENABLED") == "true" and idem_key is not None
     if keyed and not IDEMPOTENCY_KEY_RE.match(idem_key):
@@ -407,6 +416,8 @@ def submit_job(user, job_id, body):
     job = _owned_job(user["id"], job_id)
     if job and os.path.splitext(job.get("input_key") or "")[1] in AUDIO_EXTS:   # 접수와 같은 기준 — 이 수정 전에 만든 소리 파일 작업도 제출 전에 막는다
         return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(CUSTOMER_EXTS)}")
+    if job and job["status"] == "uploading" and job["include_copyright"] and (blocked := _copyright_blocked()):   # 막기 전에 켬으로 만들어 둔 작업. 끝난 작업의 결과는 그대로
+        return blocked
     # shortcut: 확장자로만 가른다. 영상 확장자인데 화면 없이 소리만 든 파일은 통과해 엔진이 '화면 없음'으로 다룬다 — 막으려면 워커가 화면 트랙을 보고 거절해야 한다
     return _submit(job, job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
                    limit_env="CUSTOMER_MAX_VIDEO_SEC")
