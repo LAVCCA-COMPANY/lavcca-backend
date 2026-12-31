@@ -68,7 +68,7 @@ jobs:
 
       # 길이 확인·WebM 복구 시험이 실제 ffmpeg·ffprobe 를 쓴다
       - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg && ffmpeg -version | head -n 1
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg && ffmpeg -version | head -n 1 && ffprobe -version | head -n 1
 
       # 건너뛴 시험이 있으면 성공으로 보지 않는다(N-090: 워커 24건을 건너뛰고도 초록색이었다)
       - name: Worker tests
