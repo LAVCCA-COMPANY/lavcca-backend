@@ -55,6 +55,19 @@ def test_real_media_is_still_readable(tmp_path, name, codec):
     assert REAL_PROBE(p) == pytest.approx(2.0, abs=0.2)
 
 
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg 없음(CI pytest 러너)")
+@pytest.mark.parametrize("name", ["late.mp4", "late.mov", "late.mkv"])
+def test_a_screen_that_starts_late_does_not_shorten_the_file(tmp_path, name):
+    """소리 6초, 화면은 4초 뒤에 시작해 5초 → 파일은 9초. ffprobe 판이 바뀌어도 끝을 짧게 읽으면 길이 상한을 넘은 파일이 통과한다."""
+    p = tmp_path / name
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=6", "-itsoffset", "4", "-f", "lavfi", "-i", "testsrc=s=64x64:r=10:d=5",
+                    "-map", "0:a", "-map", "1:v", "-fps_mode", "vfr", "-c:v", "mpeg4", "-c:a", "aac", str(p)], check=True, timeout=60)
+    first = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(p)],
+                           capture_output=True, text=True, check=True).stdout.split()[0].strip(",")
+    assert float(first) == pytest.approx(4.0, abs=0.2)   # 앞을 같은 화면으로 채우지 않았다(vfr)
+    assert REAL_PROBE(p) == pytest.approx(9.0, abs=0.2)
+
+
 DASH = ('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" '
         'type="static" mediaPresentationDuration="PT2S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1">'
         '<BaseURL>seg.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>')
