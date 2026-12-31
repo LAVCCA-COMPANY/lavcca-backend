@@ -486,7 +486,7 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env
     if not isinstance(res, dict) or res.get("ok") is not True:
         code = res.get("code") if isinstance(res, dict) else None
         code = code if code in BUDGET_DENY else "BUDGET_UNAVAILABLE"
-        print(f"제출 거부: {job_id} {code}")
+        print(f"제출 거부: {job_id} {code} {'고객' if owner_args.get('p_user_id') else '내부'}")   # 알람 lavcca-customer-budget-exceeded 가 센다
         return _err(BUDGET_DENY[code][0], code, BUDGET_DENY[code][1])
     try:
         # 장르는 예약·queued 를 이긴 이 요청만 쓴다(진 요청·거부된 요청은 행을 안 바꾼다) — 동시에 다른 장르로 눌러도 행 = 메시지.

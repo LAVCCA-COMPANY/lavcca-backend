@@ -11,7 +11,9 @@ Description: >-
 # 정리 Lambda 멈춤 알람 2개(PM 70차)·원장 불일치·원장 점검 실패 알람 2개 + 지표 2개(PM 71차, 0025 적용 뒤에만 움직임): 월 최대 $1.00 추가.
 # N-066(PM12900) 증분: 알람 4개 + 지표 3개 → 월 최대 $1.30 추가(다른 증분과 따로 계산).
 # 증분: 알람 2 x $0.10 = $0.20 + 지표 2개(무료 범위 안이면 $0, 넘으면 $0.60) → 월 $0.20~$0.80.
+# 고객 예산 소진(PM13100) 증분: 알람 1개 + 지표 1개 → 월 최대 $0.40 추가.
 # 로그 문구는 코드에 맞춘다(바꾸면 같이 고칠 것):
+#   apps/lambdas/api.py         "제출 거부: {job} {code} 고객|내부"
 #   apps/lambdas/dispatcher.py  "retry_later: {job}" / "미룸({n}회): {job}"
 #   apps/lambdas/dispatcher.py  "예산 거부(RunTask 없음): {job} {code}"
 #   apps/lambdas/llm_proxy.py   {"proxy": {..., "gate"|"authorize": "LLM_BUDGET_EXCEEDED"}}
@@ -640,7 +642,7 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref OpsTopic]
 
-  # N-066: 작업 실패, API 5xx, 제출 단계의 보류·중단, IP 갱신 Lambda 오류. 고객 입력 문제와 예산 소진(BUDGET_EXCEEDED)은 세지 않는다
+  # N-066: 작업 실패, API 5xx, 제출 단계의 보류·중단, IP 갱신 Lambda 오류. 고객 입력 문제는 세지 않고, 고객 예산 소진은 따로 센다(PM13100)
   JobFailedDev:
     Type: AWS::Logs::MetricFilter
     Properties:
@@ -659,6 +661,12 @@ Resources:
       LogGroupName: /aws/lambda/lavcca-dev-api
       FilterPattern: '"제출 거부:" -"BUDGET_EXCEEDED" -"ALREADY_SUBMITTED" -"JOB_NOT_FOUND"'
       MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: SubmitBlocked, MetricValue: "1" }]
+  CustomerBudgetExceededApi:   # 고객 요청만. 팀원이 자기 예산을 다 쓴 거부("내부")는 세지 않는다
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /aws/lambda/lavcca-dev-api
+      FilterPattern: '"제출 거부:" "BUDGET_EXCEEDED 고객"'
+      MetricTransformations: [{ MetricNamespace: Lavcca/Ops, MetricName: CustomerBudgetExceeded, MetricValue: "1" }]
   Api5xxAccessLog:
     Type: AWS::Logs::MetricFilter
     Properties:
@@ -688,7 +696,23 @@ Resources:
       MetricName: SubmitBlocked
       Statistic: Sum
       Period: 300
-      EvaluationPeriods: 1
+      EvaluationPeriods: 12     # 마지막 거부 뒤 1시간 조용해야 꺼진다 → 이어지는 거부는 메일 한 통
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  CustomerBudgetExceededAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: lavcca-customer-budget-exceeded
+      AlarmDescription: 고객 예산이 다 차서 고객의 분석 요청이 거절됨. 비용 보호는 정상 작동 중. docs/COST_CONTROL_RUNBOOK.md 10절. 마지막 거절 뒤 약 24시간 동안 같은 메일은 다시 오지 않는다.
+      Namespace: Lavcca/Ops
+      MetricName: CustomerBudgetExceeded
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 288    # 24시간(CloudWatch 상한). 켜져 있는 동안은 거절이 몇 건이든 메일이 더 가지 않는다
+      DatapointsToAlarm: 1
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching

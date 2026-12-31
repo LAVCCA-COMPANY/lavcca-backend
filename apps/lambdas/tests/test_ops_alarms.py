@@ -61,12 +61,12 @@ def test_db_outage_is_counted_but_refusals_and_other_outages_are_not(capsys, mon
 def test_within_free_tier_and_new_resources_only():
     alarms = re.findall(r"Type: AWS::CloudWatch::Alarm", T)
     metrics = set(re.findall(r"MetricNamespace: Lavcca/Ops, MetricName: (\w+)", T))
-    assert len(alarms) == 26 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
+    assert len(alarms) == 27 and metrics == {"RetryLater", "LongWait", "Gemini429", "BudgetDenied", "LlmUpstreamError", "LlmSignerUpstream",
                                               "DbUnavailable", "JobAbnormalEnd", "SettleFault", "LedgerMismatch", "LedgerCheckFailed",
-                                              "JobFailed", "SubmitBlocked", "Api5xx"}
+                                              "JobFailed", "SubmitBlocked", "Api5xx", "CustomerBudgetExceeded"}
     kinds = set(re.findall(r"Type: (AWS::\S+)", T))
     assert kinds == {"AWS::SNS::Topic", "AWS::SNS::TopicPolicy", "AWS::Logs::MetricFilter", "AWS::CloudWatch::Alarm"}
-    assert T.count("AlarmActions: [!Ref OpsTopic]") == 26 and "lavcca-security-alerts" not in T
+    assert T.count("AlarmActions: [!Ref OpsTopic]") == 27 and "lavcca-security-alerts" not in T
 
 
 def test_existing_eleven_alarms_preserved():
@@ -79,8 +79,9 @@ def test_existing_eleven_alarms_preserved():
                                                       "lavcca-dev-public-llm-proxy-errors-or-throttles",
                                                       "lavcca-job-abnormal-end", "lavcca-settle-fault", "lavcca-settle-lambda-errors",
                                                       "lavcca-dev-reconciler-silent", "lavcca-sandbox-reconciler-silent", "lavcca-ledger-mismatch", "lavcca-ledger-check-failed",
-                                                      "lavcca-job-failed", "lavcca-submit-blocked", "lavcca-dev-api-5xx", "lavcca-sandbox-ip-ranges-errors"}
-    assert len(names) == len(set(names)) == 26
+                                                      "lavcca-job-failed", "lavcca-submit-blocked", "lavcca-dev-api-5xx", "lavcca-sandbox-ip-ranges-errors",
+                                                      "lavcca-customer-budget-exceeded"}
+    assert len(names) == len(set(names)) == 27
 
 
 def test_public_proxy_alarms_off_by_default_and_match_sandbox():
@@ -183,17 +184,72 @@ def test_settle_and_sweep_faults_alarm_but_normal_runs_do_not(monkeypatch, capsy
 
 
 def test_failed_jobs_and_blocked_submits_alarm_but_input_problems_do_not():
-    """N-066: 워커·API 가 실제로 찍는 문구를 센다. 고객 입력 문제·예산 소진·정상 종료는 세지 않는다."""
+    """N-066: 워커·API 가 실제로 찍는 문구를 센다. 고객 입력 문제·정상 종료는 세지 않는다. 고객 예산 소진은 다음 시험이 본다."""
     assert "{' (입력 문제)' if by_input else ''}" in WORKER
     api = (ROOT / "apps/lambdas/api.py").read_text(encoding="utf-8")
-    assert 'print(f"제출 거부: {job_id} {code}")' in api
+    assert 'print(f"제출 거부: {job_id} {code} ' in api
     for res in ("JobFailedDev", "JobFailedSandbox"):
         assert _terms_hit(res, "🧾 job j1 → failed  (/tmp/out/_internal/job_result.json)")
         for line in ("🧾 job j1 → failed (입력 문제)  (/tmp/x)", "🧾 job j1 → ok  (/tmp/x)", "🧾 job j1 → partial  (/tmp/x)"):
             assert not _terms_hit(res, line)
     for code, want in (("BUDGET_HOLD", True), ("HALTED", True), ("BUDGET_UNAVAILABLE", True), ("BUDGET_EXCEEDED", False), ("ALREADY_SUBMITTED", False)):
-        assert _terms_hit("SubmitBlockedApi", f"제출 거부: j1 {code}") is want
+        assert _terms_hit("SubmitBlockedApi", f"제출 거부: j1 {code} 고객") is want
     infra = "".join((ROOT / "infra/aws/cloudformation" / f).read_text(encoding="utf-8") for f in ("lavcca-api-dev.yaml", "lavcca-sandbox-dev.yaml"))
     for name in ("LogGroupName: /aws/apigateway/lavcca-dev-api", "LogGroupName: /aws/lambda/lavcca-dev-api", "FunctionName: lavcca-sandbox-ip-ranges"):
         assert name in infra
     assert '"status":"$context.status"' in infra and "FilterPattern: '{ $.status = \"5*\" }'" in T
+
+
+def _mails(alarm: str, minutes: list) -> int:
+    """거절이 난 분(分) 목록 → 메일 수. CloudWatch 규칙만 흉내 낸다: 최근 N 칸 가운데 M 칸이 넘으면 ALARM, 메일은 ALARM 으로 바뀔 때만."""
+    p = rendered_alarm(alarm)
+    span, on, mails = p["Period"] // 60, False, 0
+    hit = {m // span for m in minutes}
+    for t in range(max(hit) + p["EvaluationPeriods"] + 2):
+        now = len(hit & set(range(t - p["EvaluationPeriods"] + 1, t + 1))) >= p.get("DatapointsToAlarm", p["EvaluationPeriods"])
+        mails += now and not on
+        on = now
+    return mails
+
+
+def rendered_alarm(name: str) -> dict:
+    from test_public_proxy_templates import rendered
+    return next(r["Properties"] for r in rendered(T, {"PublicProxyOn": False}).values() if r["Properties"].get("AlarmName") == name)
+
+
+def test_a_refused_customer_is_mailed_once_without_who_it_was(monkeypatch, capsys):
+    """PM13100 C-4: 고객이 예산 부족으로 거절되면 메일 한 통. 같은 원인이 이어지면 더 보내지 않는다. 실제 API 가 찍는 줄로 본다."""
+    monkeypatch.syspath_prepend(str(ROOT / "apps/lambdas"))
+    import api
+    monkeypatch.setenv("UPLOAD_BUCKET", "up")
+
+    class Db:
+        code = "BUDGET_EXCEEDED"
+        def rpc(self, fn, args): return {"ok": False, "code": self.code}
+    db = Db()
+    monkeypatch.setattr(api, "supabase", lambda: db)
+    monkeypatch.setattr(api, "s3", lambda: type("S3", (), {"head_object": lambda s, **k: {"ContentLength": 10, "ContentType": "video/mp4"}})())
+    monkeypatch.setattr(api, "probe_duration", lambda *a: 60)
+    job = {"id": "j1", "status": "uploading", "input_key": "uploads/j1/비밀 이름.mp4", "include_copyright": False}
+
+    def refuse(owner, code):
+        db.code = code
+        r = api._submit(job, "j1", owner, body={})
+        out = capsys.readouterr().out
+        assert "비밀" not in out and "user-HIDE" not in out and "team-HIDE" not in out   # 로그에도 고객 식별값과 파일 이름이 없다
+        return r["statusCode"], [any(_terms_hit(f, x) for x in out.splitlines()) for f in ("CustomerBudgetExceededApi", "SubmitBlockedApi")]
+    customer, team = {"p_principal": None, "p_user_id": "user-HIDE"}, {"p_principal": "team-HIDE", "p_user_id": None}
+    assert refuse(customer, "BUDGET_EXCEEDED") == (402, [True, False])
+    assert refuse(team, "BUDGET_EXCEEDED") == (402, [False, False])        # 팀원 자기 예산: 메일 없음, 고객 알람을 가리지도 않는다
+    for code, status in (("BUDGET_HOLD", 423), ("HALTED", 503), ("BUDGET_UNAVAILABLE", 503)):
+        assert refuse(customer, code) == (status, [False, True])           # 한 거절은 두 알람 중 하나에만 걸린다
+    assert refuse(customer, "ALREADY_SUBMITTED") == (409, [False, False])
+
+    day = 24 * 60
+    for name, quiet in (("lavcca-customer-budget-exceeded", day), ("lavcca-submit-blocked", 60)):
+        assert _mails(name, [3]) == 1
+        assert _mails(name, list(range(0, 3 * day, 7))) == 1               # 사흘 내내 7분마다 거절
+        assert _mails(name, [0, quiet + 10]) == 2                          # 조용해진 뒤의 새 거절은 다시 알린다
+        p = rendered_alarm(name)
+        assert p["Period"] * p["EvaluationPeriods"] <= 86400 and p["TreatMissingData"] == "notBreaching"
+        assert "{" not in p["AlarmDescription"]
