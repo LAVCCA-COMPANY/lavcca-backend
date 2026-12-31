@@ -178,6 +178,38 @@ def test_e2e_smoke_relogs_in_when_token_expires(tmp_path):
     assert backend.logins == 2 and "re-login HTTP 200" in out and TOKEN not in out
 
 
+class LoginLost(FakeBackend):
+    """토큰이 만료된 뒤 다시 로그인되지 않는다(relogin=400), 또는 로그인은 되는데 조회가 계속 401(200)."""
+    def __init__(self, relogin):
+        super().__init__()
+        self.relogin, self.logins = relogin, 0
+
+    def __call__(self, req, timeout=None):
+        if req.full_url.endswith("grant_type=password"):
+            self.logins += 1
+            assert self.logins < 10, "쉬지 않고 로그인을 되풀이한다"
+            if self.logins > 1 and self.relogin != 200:
+                return self._r(self.relogin, {})
+        if "/rest/v1/jobs?" in req.full_url:
+            return self._r(401, {"message": "JWT expired"})
+        return super().__call__(req, timeout)
+
+
+@pytest.mark.parametrize("relogin", [400, 200])
+def test_e2e_smoke_waits_between_relogins(tmp_path, relogin):
+    """N-102: 재로그인이 통하지 않아도 조회 간격을 지키고 제한 시간에 끝난다."""
+    backend = LoginLost(relogin)
+    code, out = _run(tmp_path, backend, timeout_min=1, poll_sec=30)
+    assert code == 1 and backend.logins == 3 and "FAIL  finished ok/partial" in out
+
+
+@pytest.mark.parametrize("before", [("queued",), ("queued", "running")])
+def test_e2e_smoke_stops_when_job_is_canceled(tmp_path, before):
+    """N-102: 취소도 끝난 상태다(0016). 제한 시간까지 기다리지 않고 실패로 끝낸다."""
+    code, out = _run(tmp_path, FakeBackend(statuses=(*before, "canceled", "ok")))   # 취소 뒤에도 조회하면 ok 를 본다
+    assert code == 1 and "PASS  state path forward-only" in out and f"path={'→'.join(before)}→canceled\n" in out and "status → ok" not in out
+
+
 def test_e2e_smoke_network_error_is_reported_without_traceback(tmp_path):
     def down(req, timeout=None):
         if req.full_url.endswith("grant_type=password"):
