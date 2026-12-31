@@ -66,16 +66,20 @@ jobs:
       - name: pm-gate tests
         run: python -m unittest discover -s .github/pm-gate -p "test_*.py" -v
 
-      # 길이 확인·WebM 복구 시험이 실제 ffmpeg·ffprobe 를 쓴다
-      - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg && ffmpeg -version | head -n 1 && ffprobe -version | head -n 1
-
+      # 길이 확인·WebM 복구 시험은 실제 ffmpeg 를 쓴다. 결과가 ffmpeg 판에 따라 달라서 배포 이미지와 같은 바탕(Dockerfile 의 FROM)과
+      # 같은 패키지로 돌린다. 러너의 8.0.1 은 멀쩡한 Opus 소리의 끝에서도 오류 한 줄을 찍는다. 바탕이 바뀌면 이 시험도 따라 바뀐다.
       # 건너뛴 시험이 있으면 성공으로 보지 않는다(N-090: 워커 24건을 건너뛰고도 초록색이었다)
-      - name: Worker tests
-        working-directory: "apps/worker"
+      - name: Worker tests (base image and ffmpeg of the deployed worker)
         run: |
-          set -o pipefail   # pytest 실패가 tee 뒤에 가려지지 않게
-          python -m pytest tests -q -rs | tee "$RUNNER_TEMP/pytest.log"
+          set -o pipefail   # 시험 실패가 tee 뒤에 가려지지 않게
+          base=$(sed -n 's/^FROM //p' apps/worker/Dockerfile)
+          echo "base image: $base"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo/apps/worker -e PYTHONDONTWRITEBYTECODE=1 "$base" bash -ec '
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+            ffmpeg -version | head -n 1
+            ffprobe -version | head -n 1
+            pip install -q --root-user-action=ignore --disable-pip-version-check --require-hashes -r /repo/requirements-dev.txt
+            python -m pytest tests -q -rs -p no:cacheprovider' | tee "$RUNNER_TEMP/pytest.log"
           if tail -n 1 "$RUNNER_TEMP/pytest.log" | grep -q ' skipped'; then echo "::error::건너뛴 시험이 있습니다"; exit 1; fi
 
       # 워커 테스트가 실패해도 Lambda 결과는 따로 본다

@@ -712,6 +712,7 @@ def remux_webm(path, dest_dir: Path, run=subprocess.run) -> Path:
         # matroska: 크롬은 .webm 에 H.264 도 담는데 webm 출력은 이를 거부한다. -fs 는 임시 공간 상한(넘으면 잘려 아래 비교에서 걸린다)
         a = run([*head, str(path), *pick, "-fs", str(2 * size + (32 << 20)), "-f", "matroska", str(out), *pick, *digest], **limits)
         b = run([*head, str(out), *pick, *digest], **limits)
+        # ffmpeg 8.0.1 은 멀쩡한 Opus 소리의 끝에서도 오류 한 줄을 찍어 여기서 전부 거절된다(지금 이미지의 7.1.6 은 아님) → 바탕을 8 로 올리기 전에 고친다
         done = a.returncode == b.returncode == 0 and bool(a.stdout) and a.stdout == b.stdout and not (a.stderr or b.stderr)
     except subprocess.TimeoutExpired:
         raise WorkerInterrupted("failed", "제한 시간 안에 파일 길이를 복구하지 못함") from None
