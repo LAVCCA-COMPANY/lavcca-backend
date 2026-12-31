@@ -138,6 +138,20 @@ begin
     to service_role;
 end $$;
 
+-- 0012·0015·0022·0024: 계량·정책 표(있는 것만). 모두 service_role 읽기만 — 쓰기는 RPC 로만. 새 표를 만들면 여기에 넣는다(test_restore_fn_acl.py 가 빠진 표를 잡는다)
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['sandbox_principals', 'llm_calls', 'sandbox_llm_policy', 'sandbox_job_video', 'sandbox_job_plan',
+                           'public_llm_policy', 'vision_policy', 'vision_calls'] loop
+    if to_regclass('public.' || t) is not null then
+      execute format('revoke all on table public.%I from public, anon, authenticated, service_role', t);
+      execute format('grant select on table public.%I to service_role', t);
+    end if;
+  end loop;
+end $$;
+
 -- 함수 실행 권한 전체(0003~0021): 허용 목록 방식. 위 블록들은 0001~0011 의 함수만 닫아서, 0012 이후 함수(SECURITY DEFINER 포함)는
 --   복원 대상 기본 권한 때문에 anon/authenticated 가 실행할 수 있는 채로 남았다(2026-12-22 격리 복원에서 재현: 20개).
 --   → public 스키마의 모든 함수(확장 소유 제외)에서 PUBLIC·anon·authenticated·service_role·lavcca_llm_proxy·lavcca_llm_proxy_public 의 EXECUTE 를 거두고,

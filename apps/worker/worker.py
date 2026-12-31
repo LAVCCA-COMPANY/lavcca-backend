@@ -911,6 +911,14 @@ def log_error(e: BaseException, source="") -> None:
         e = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
 
 
+def engine_ref() -> str | None:
+    """이 이미지에 겹친 엔진 커밋(L-03). 내부 기록(job_result.json)에만 쓴다. 파일이 없으면 None = 모름."""
+    try:
+        return (Path(__file__).with_name("ai-engine.ref").read_text(encoding="utf-8").strip() or None)
+    except OSError:
+        return None
+
+
 def run_job(args) -> dict:
     out = args.output_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -918,6 +926,7 @@ def run_job(args) -> dict:
 
     result = {
         "job_id": args.job_id,
+        "engine_ref": engine_ref(),
         "status": "failed",
         "input": str(args.input),
         "copyright_requested": do_copyright,

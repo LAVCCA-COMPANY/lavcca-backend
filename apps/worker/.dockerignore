@@ -54,5 +54,4 @@ CLAUDE.md
 .gitignore
 requirements-dev.in
 requirements-dev.txt
-ai-engine.ref
 .env.example
