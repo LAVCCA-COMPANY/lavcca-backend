@@ -14,7 +14,7 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
   logs/worker_*.log                       콘솔 전체 로그
   job_result.json                         상태·산출물·단계별 소요/메모리·LLM 비용
 --output-s3 를 주면 끝난 뒤 이름을 고정해 올린다(upload_layout).
-  report.pdf, report.md                   고객용 — api 가 이 두 개만 다운로드 링크로 준다
+  report.pdf, report.md                   내부 팀원용 — 고객에게는 파일을 주지 않고 화면으로 보인다(api.CUSTOMER_FILES)
   _internal/report.json, _internal/transcripts/…, _internal/job_result.json   내부용
   logs/ 는 올리지 않는다(CloudWatch 에 같은 내용). job_result.json 은 맨 마지막 = 완료 표시.
 
@@ -1230,6 +1230,18 @@ def wait_for_signer(url: str, limit_sec: int = SIGNER_WAIT_SEC, opener=None, sle
 
 def _main(args, deadline: Deadline) -> int:
     status = JobStatus.from_env()
+    try:
+        refused = _start(args, status)
+    except WorkerInterrupted as e:   # N-076: 분석을 시작하기 전에 온 중지·시간 초과. 보낸 유료 요청이 없다 → 비용 0. 기록은 한 번만 시도한다
+        print(f"⛔ 시작 전 {e.reason} → {e.status}")
+        if args.attempt_id and status.enabled:
+            status.update(args.job_id, attempt_id=args.attempt_id, status=e.status, finished_at=_now(), error=e.reason, llm_cost_usd=0.0)
+        return EXIT_RETRY_LATER if e.status == "retry_later" else 1
+    return refused if refused is not None else _analyze(args, deadline, status)
+
+
+def _start(args, status) -> int | None:
+    """분석해도 되면 None, 아니면 종료 코드."""
     if not status.enabled:
         print("ℹ️ Supabase 상태 기록 꺼짐 → job_result.json status_write_errors=null")
     if isinstance(args.input, str) and args.input.startswith("s3://"):
@@ -1249,6 +1261,10 @@ def _main(args, deadline: Deadline) -> int:
         args.report_video_sec = lambda sec: status.report_video_sec(args.job_id, args.attempt_id, sec)
 
     drop_google_credentials()
+    return None
+
+
+def _analyze(args, deadline: Deadline, status) -> int:
     try:
         result = run_job(args)
     finally:
