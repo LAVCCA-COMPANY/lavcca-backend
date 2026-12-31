@@ -505,6 +505,46 @@ def test_a_capacity_shortage_delays_jobs_and_fails_none(world, monkeypatch, why)
     assert {j["status"] for j in w.db.jobs.values()} == {"ok"} and w.ecs.started == 6 and not w.sqs.dlq
 
 
+@pytest.mark.parametrize("seen,again", [("task", False), ("error", False), ("none", True)])
+def test_a_throttled_answer_after_an_inner_retry_is_not_relaunched_if_a_task_may_exist(world, monkeypatch, seen, again):
+    """SDK 가 한 호출 안에서 다시 부르다가 제한에 걸렸다. 앞 호출이 띄웠거나 확인할 수 없으면 다시 띄우지 않고, 없음이 보일 때만 미룬다."""
+    w, real, listed = world, world.ecs.run_task, world.ecs.list_tasks
+    w.submit("j1")
+    assert w.db.budget._reserve(w.db.jobs["j1"])["ok"]
+
+    class Retried(Exception):
+        response = {"Error": {"Code": "ThrottlingException"}, "ResponseMetadata": {"HTTPStatusCode": 400, "RetryAttempts": 2}}
+    called = []
+
+    def run(**kw):
+        called.append(1)
+        if seen == "task":
+            real(**kw)
+        raise Retried()
+
+    def tasks(**kw):
+        if seen == "error" and called:
+            raise ConnectionError()
+        return listed(**kw)
+    monkeypatch.setattr(w.ecs, "run_task", run)
+    monkeypatch.setattr(w.ecs, "list_tasks", tasks)
+    w.poll()
+    assert w.db.jobs["j1"]["status"] == ("queued" if again else "running") and len(called) == 1
+    assert bool(w.db.budget.rows("j1", "bind")) is not again   # 떴을 수 있으면 예약을 묶어 비용을 놓치지 않는다
+    if not again:
+        assert not w.sqs.msgs
+
+
+@pytest.mark.parametrize("why", ["MISSING", "ATTRIBUTE", "AGENT", "LOCATION", "RESOURCE", "알 수 없는 새 이유"])
+def test_a_refusal_that_is_not_a_shortage_is_not_waited_out(world, why):
+    """설정이 틀린 거부는 기다려도 풀리지 않는다 → 전처럼 정해진 횟수 뒤 실패로 끝난다."""
+    world.submit("j1")
+    assert world.db.budget._reserve(world.db.jobs["j1"])["ok"]
+    world.ecs.fail = why
+    _drain(world, rounds=6, step=VT)
+    assert world.db.jobs["j1"]["status"] == "failed" and not world.db.budget.is_open("j1")
+
+
 def test_a_capacity_shortage_that_never_ends_still_ends_the_job(world, monkeypatch):
     monkeypatch.setenv("MAX_DEFERS", "2")
     world.submit("j1")

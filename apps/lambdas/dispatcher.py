@@ -214,15 +214,18 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
                                           principal if sandbox else None, msg.get("max_video_sec"))}] + signer},
         )
     except Exception as e:
-        status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
+        meta = (getattr(e, "response", None) or {}).get("ResponseMetadata") or {}
+        status = meta.get("HTTPStatusCode", 0)
         if ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code") == "ThrottlingException":
+            if meta.get("RetryAttempts") and _maybe_launched(job_id):   # SDK 가 안에서 다시 부른 뒤의 답 — 앞 호출이 띄웠을 수 있다
+                raise LaunchUnknown(type(e).__name__) from e
             raise NoCapacity(f"RunTask 실패: {type(e).__name__}") from e   # 호출 제한·동시 vCPU 한도
         if 400 <= status < 500:
             raise   # 거부됨(권한·파라미터·스로틀) — 태스크는 안 떴다
         raise LaunchUnknown(type(e).__name__) from e
     if r.get("failures") or not r.get("tasks"):
         reasons = [str(f.get("reason") or "") for f in r.get("failures") or []]
-        short = bool(reasons) and all(x.startswith("RESOURCE:") or "capacity is unavailable" in x.lower() for x in reasons)
+        short = bool(reasons) and not r.get("tasks") and all(x.startswith("RESOURCE:") or "capacity is unavailable" in x.lower() for x in reasons)
         raise (NoCapacity if short else RuntimeError)(f"RunTask 실패: {r.get('failures')}")
     return r["tasks"][0]["taskArn"]
 
@@ -625,6 +628,14 @@ def live_tasks(job_id: str) -> list:
     startedBy 는 ListTasks 의 유일한 필터여야 한다(ECS 문서 — 다른 필터를 더하면 InvalidParameterException).
     desiredStatus 기본값이 RUNNING 이라 결과는 같다."""
     return _client("ecs").list_tasks(cluster=_env("CLUSTER"), startedBy=f"job-{job_id}").get("taskArns", [])
+
+
+def _maybe_launched(job_id: str) -> bool:
+    """이 작업의 태스크가 떠 있거나, 떠 있는지 알 수 없다."""
+    try:
+        return bool(live_tasks(job_id))
+    except Exception:
+        return True
 
 
 def _replay_lost_stops():
