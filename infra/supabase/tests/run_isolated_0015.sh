@@ -6,7 +6,7 @@ eval "$(sed -n '/^set -uo pipefail/,/^echo "이미지/p' "$HERE0/run_isolated_00
 A15="$SB/migrations/0015_sandbox_risk_budget.sql"; D15="$SB/rollback/0015_sandbox_risk_budget_down.sql"
 FX="$HERE/fixtures/sandbox_14jobs_20261215.json"
 c6_busy() { sed "s/assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/assert pg_temp.code(r) = 'LLM_BUDGET_BUSY' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/" \
-              "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.sql"; }
+              "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.$$.sql"; }
 policy() { sql postgres -c "update public.sandbox_llm_policy set active = $1 where version = 1" >/dev/null; }
 replay() {   # <on|fixed|off> [riskx] [riskfloor] [declare 0|1]
   docker exec -i "$A" psql -U supabase_admin -h localhost -d postgres -X -q -At -F '|' -v ON_ERROR_STOP=1 -v policy="$1" \
@@ -31,7 +31,7 @@ verify12() {   # 0012_verify 중 "Proxy 함수 정확히 5개" 만 0015 의 3개
   same "$(cat "$WORK/v12")" "0012: Proxy 역할이 실행할 수 있는 public 함수 = 정확히 5개|f|lavcca_llm_gate,lavcca_llm_gate_v2,lavcca_llm_record,lavcca_sandbox_add_steps,lavcca_sandbox_authorize,lavcca_sandbox_authorize_v2,lavcca_sandbox_job_update,lavcca_sandbox_set_video_sec"
 }
 check "0012_verify: 나머지 전부 ok, Proxy 실행 함수는 5 + 0015 의 3개(v2 2·길이 1)뿐" verify12
-check "회귀: 0012_test PASS(0014 기대값 — 정책 꺼짐이면 0014 와 같음)" test_pass tests/.0012_test_as_0014.sql supabase_admin
+check "회귀: 0012_test PASS(0014 기대값 — 정책 꺼짐이면 0014 와 같음)" test_pass tests/.0012_test_as_0014.$$.sql supabase_admin
 check "0015_test PASS(정책 형식·예약 1.50·길이 상한·보호 몫·stage 누락/위조·failed/멈춘 pending·403 반복·사용자 예산·권한)" test_pass tests/0015_test.sql supabase_admin
 check "회귀: 0011_test PASS(공용 예약, 정책 꺼짐)" test_pass tests/0011_test.sql
 policy true
@@ -113,9 +113,9 @@ echo "        거부: $(python3 -c "import sys;[print(l.split('|')[0],l.split('|
 check "되돌리기 적용" sql postgres -1 < "$D15"
 schema > "$WORK/schema_down.sql"
 check "되돌린 스키마 = 0014 스키마" bash -c "diff <(grep -v '^\$' '$WORK/schema_0014.sql') <(grep -v '^\$' '$WORK/schema_down.sql')"
-check "되돌린 뒤 0012_test PASS(0014 기대값)" test_pass tests/.0012_test_as_0014.sql supabase_admin
+check "되돌린 뒤 0012_test PASS(0014 기대값)" test_pass tests/.0012_test_as_0014.$$.sql supabase_admin
 check "다시 0015 적용" sql postgres -1 < "$A15"
 check "다시 적용 뒤 0015_test PASS" test_pass tests/0015_test.sql supabase_admin
-rm -f "$SB/tests/.0012_test_as_0014.sql"
+rm -f "$SB/tests/.0012_test_as_0014.$$.sql"
 echo "PASS $pass / FAIL $fail"
 [ "$fail" = 0 ]

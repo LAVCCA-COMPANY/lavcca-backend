@@ -32,9 +32,9 @@ check "0014 적용" sql postgres -1 < "$A14"
 check "0014 재적용 가능(create or replace, 멱등)" sql postgres -1 < "$A14"
 check "0012_verify 전부 ok(0014 뒤)" all_ok tests/0012_verify.sql
 sed "s/assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/assert pg_temp.code(r) = 'LLM_BUDGET_BUSY' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/" \
-  "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.sql"
-check "0012_test PASS(0014 뒤 — c6 만 BUSY 로: pending 0.74 가 끝나면 들어가는 몫. 나머지 기대값 그대로)" test_pass tests/.0012_test_as_0014.sql supabase_admin
-rm -f "$SB/tests/.0012_test_as_0014.sql"
+  "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.$$.sql"
+check "0012_test PASS(0014 뒤 — c6 만 BUSY 로: pending 0.74 가 끝나면 들어가는 몫. 나머지 기대값 그대로)" test_pass tests/.0012_test_as_0014.$$.sql supabase_admin
+rm -f "$SB/tests/.0012_test_as_0014.$$.sql"
 check "권한 그대로(Proxy 역할만 execute)" same "$(sql postgres -c "select has_function_privilege('lavcca_llm_proxy','public.lavcca_llm_gate(text,text,text,text,numeric)','execute')::text || has_function_privilege('anon','public.lavcca_llm_gate(text,text,text,text,numeric)','execute')::text || has_function_privilege('authenticated','public.lavcca_sandbox_authorize(text,text,boolean,numeric)','execute')::text")" truefalsefalse
 
 R="$(race d8b_short short)"; echo "      $R"

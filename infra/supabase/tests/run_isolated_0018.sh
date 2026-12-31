@@ -5,8 +5,8 @@ HERE0="$(cd "$(dirname "$0")" && pwd)"
 eval "$(sed -n '/^set -uo pipefail/,/^echo "이미지/p' "$HERE0/run_isolated_0012.sh" | sed '$d' | sed 's/lavcca-sb0012-/lavcca-sb0018-/')"
 A18="$SB/migrations/0018_public_llm_meter.sql"; D18="$SB/rollback/0018_public_llm_meter_down.sql"
 c6_busy() { sed "s/assert pg_temp.code(r) = 'LLM_BUDGET_EXCEEDED' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/assert pg_temp.code(r) = 'LLM_BUDGET_BUSY' and (r->>'spent_usd')::numeric = 0.89, 'c6 초과/" \
-              "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.sql"; }
-trap 'docker rm -f "$A" >/dev/null 2>&1; rm -rf "$WORK" "$SB/tests/.0012_test_as_0014.sql"' EXIT
+              "$SB/tests/0012_test.sql" > "$SB/tests/.0012_test_as_0014.$$.sql"; }
+trap 'docker rm -f "$A" >/dev/null 2>&1; rm -rf "$WORK" "$SB/tests/.0012_test_as_0014.$$.sql"' EXIT
 ppx() { sql supabase_admin -c "set role lavcca_llm_proxy_public" -c "$1"; }   # 공용 Proxy 역할(시험에서만 관리자가 SET ROLE)
 # 공용 작업 1건: 생성 → 제출(예약) → claim → bind. <id> <attempt>
 mkpub() {
@@ -18,7 +18,7 @@ mkpub() {
 # 회귀 묶음(0012·0015 시험) 결과 한 줄 — 0018 전후가 같아야 한다
 regress() {
   local r12 r15
-  r12="$(sql supabase_admin < "$SB/tests/.0012_test_as_0014.sql" 2>&1 | tail -1)"
+  r12="$(sql supabase_admin < "$SB/tests/.0012_test_as_0014.$$.sql" 2>&1 | tail -1)"
   r15="$(sql supabase_admin < "$SB/tests/0015_test.sql" 2>&1 | tail -1)"
   echo "0012:$r12 0015:$r15"
 }
@@ -76,7 +76,7 @@ check "정산 × gate 동시: SETTLED 1번" same "$(cat "$WORK/psgs")" SETTLED
 check "  정산 LLM 몫 = 계량 합계(pending 은 최악값)" same "$(sql postgres -c "select (detail->>'llm_usd')::numeric = (select coalesce(sum(max_usd), 0) from public.llm_calls where job_id = 'r18s_1')
   from public.cost_ledger where job_id = 'r18s_1' and kind = 'settle'")" t
 check "  정산 뒤 허용된 호출 0" same "$(sql postgres -c "select count(*) from public.llm_calls c join public.cost_ledger l on l.job_id = c.job_id and l.kind = 'settle'
-  where c.job_id = 'r18s_1' and c.created_at > l.created_at")" 0
+  where c.job_id = 'r18s_1' and c.xmin::text::bigint > l.xmin::text::bigint")" 0
 cleanup r18s_
 
 # 되돌리기: 적용 전 스키마로, Sandbox 회귀 그대로, 다시 적용 가능
