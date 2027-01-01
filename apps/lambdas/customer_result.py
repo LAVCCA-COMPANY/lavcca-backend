@@ -86,7 +86,7 @@ _TEXT_INDEX = {"DANGER": 0, "ALERT": 1, "CARE": 2}
 ERROR_POLICY = {
     "VIDEO_TOO_LONG": (False, "customer"), "VIDEO_UNREADABLE": (False, "customer"), "TIMEOUT": (False, "system"),
     "ANALYSIS_FAILED": (False, "system"), "REPORT_MISSING": (True, "system"), "UPLOAD_FAILED": (True, "system"),
-    "QUEUE_TIMEOUT": (True, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (False, "system"),
+    "QUEUE_TIMEOUT": (False, "system"), "INTERNAL": (True, "system"), "UPSTREAM_TRANSIENT": (False, "system"),
     "INTERRUPTED": (False, "system"), "ANALYSIS_INCOMPLETE": (False, "system"),
     "COPYRIGHT_FAILED": (False, "system"),   # PM 2026-12-21(4차): 부분 분석은 한도를 쓴다 — 유료 재요청을 권하지 않는다
     # r3.5 후보(PM 2026-12-21 R2·R3). 모두 재요청을 권하지 않는다
@@ -101,7 +101,7 @@ MESSAGES = {   # r3.5 후보본 §D 문구(PM 승인 — WORDING_APPROVED)
     "ANALYSIS_FAILED": "분석을 완료하지 못했습니다.",
     "REPORT_MISSING": "결과를 만들지 못했습니다. 잠시 후 다시 요청해 주세요.",
     "UPLOAD_FAILED": "결과를 저장하지 못했습니다. 잠시 후 다시 요청해 주세요.",
-    "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다. 잠시 후 다시 요청해 주세요.",
+    "QUEUE_TIMEOUT": "대기 시간이 초과되었습니다.",
     "INTERNAL": "분석 중 오류가 발생했습니다. 잠시 후 다시 요청해 주세요.",
     # retry_later(M2, PM 2026-12-21 4차): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 최종 실패로 안내하고 재요청을 권하지 않는다
     "UPSTREAM_TRANSIENT": "일시적인 문제로 분석을 마치지 못했습니다. 자동으로 다시 실행되지 않습니다.",
@@ -337,6 +337,8 @@ def job_error(status: str, error: str | None) -> dict | None:
     """failed·retry_later 의 주 오류(§5). 원본 jobs.error 문장은 내보내지 않는다 — 앞머리로 코드만 고른다."""
     e = error or ""
     if status == "retry_later":
+        if e.startswith("대기열 지연 한도 초과"):   # 분석을 시작하지 못하고 대기 한도가 끝났다(PM13200)
+            return error_obj("QUEUE_TIMEOUT")
         return error_obj("UPSTREAM_TRANSIENT" if ("Gemini" in e or "429" in e) else "INTERRUPTED")
     if status != "failed":
         return None

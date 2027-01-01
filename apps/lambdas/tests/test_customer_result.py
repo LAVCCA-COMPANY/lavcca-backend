@@ -727,14 +727,14 @@ def test_only_finished_jobs_convert():
     ("failed", "판정 누락: A축", "ANALYSIS_FAILED", False, "system"),
     ("failed", "리포트 3종 중 누락 있음(위 로그 참조)", "REPORT_MISSING", True, "system"),
     ("failed", "S3 업로드 실패: ClientError: x", "UPLOAD_FAILED", True, "system"),
-    ("failed", "대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", True, "system"),
+    ("failed", "대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", False, "system"),
     # S-13(PM 2026-12-21): 분류 못 한 실패에 재요청을 권하지 않는다
     ("failed", "워커 시작 실패", "ANALYSIS_FAILED", False, "system"),
     ("failed", None, "ANALYSIS_FAILED", False, "system"),
     ("retry_later", "Gemini 일시 장애로 판정 누락: B", "UPSTREAM_TRANSIENT", False, "system"),
     ("retry_later", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", False, "system"),
     ("failed", "태스크 중지 요청(SIGTERM)", "INTERRUPTED", False, "system"),
-    ("retry_later", "대기열 지연 한도 초과", "INTERRUPTED", False, "system"),
+    ("retry_later", "대기열 지연 한도 초과", "QUEUE_TIMEOUT", False, "system"),
     # R3(PM 2026-12-21): 원인별 코드. 모두 재요청을 권하지 않는다
     ("failed", "NoSpeechError: 발화 없음", "NO_SPEECH", False, "customer"),
     ("failed", "NoAudioError: 오디오 트랙 없음", "NO_AUDIO", False, "customer"),
@@ -755,8 +755,6 @@ def test_job_error_mapping(status, error, code, retryable, fault):
 @pytest.mark.parametrize("error, code, exempt", [
     ("리포트 3종 중 누락 있음(위 로그 참조)", "REPORT_MISSING", True),
     ("S3 업로드 실패: ClientError: x", "UPLOAD_FAILED", True),
-    ("대기열에서 처리되지 않음(시간 초과)", "QUEUE_TIMEOUT", True),
-    ("워커가 대기열 메시지를 놓침", "QUEUE_TIMEOUT", False),   # 대기열 문구지만 면제 앞머리가 아니다 — 차감
 ])
 @pytest.mark.parametrize("setting, n", [("3", 3), ("1", 1), ("", 0), ("4", 0)])
 def test_retry_wording_states_the_real_charge_rule(monkeypatch, error, code, exempt, setting, n):
@@ -772,7 +770,7 @@ def test_retry_wording_states_the_real_charge_rule(monkeypatch, error, code, exe
 
 def test_non_retry_wording_has_no_charge_note(monkeypatch):
     monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", "3")
-    for err in ("HALTED", "제한 시간 3600초 초과", None, "NoAudioError: x"):
+    for err in ("HALTED", "제한 시간 3600초 초과", None, "NoAudioError: x", "대기열에서 처리되지 않음(시간 초과)", "워커가 대기열 메시지를 놓침"):
         e = cr.job_error("failed", err)
         assert e["message"] == cr.MESSAGES[e["code"]]
     assert cr.job_error("retry_later", "Gemini 429")["message"] == cr.MESSAGES["UPSTREAM_TRANSIENT"]
@@ -798,7 +796,7 @@ def test_error_tables_cover_contract_codes():
                 "QUEUE_TIMEOUT", "INTERNAL", "UPSTREAM_TRANSIENT", "INTERRUPTED", "ANALYSIS_INCOMPLETE", "COPYRIGHT_FAILED",
                 "NO_AUDIO", "NO_SPEECH", "ANALYSIS_LIMIT_REACHED", "RESULT_UNCONFIRMED", "REFERENCE_INCOMPLETE"}   # r3.4 12 + r3.5 후보 5
     assert set(cr.ERROR_POLICY) == set(cr.MESSAGES) == contract   # 계약 §5 밖 코드를 고객에게 내지 않는다
-    retryable = {"REPORT_MISSING", "UPLOAD_FAILED", "QUEUE_TIMEOUT", "INTERNAL"}   # PM 4차: retry_later 두 코드·COPYRIGHT_FAILED 는 권하지 않는다
+    retryable = {"REPORT_MISSING", "UPLOAD_FAILED", "INTERNAL"}   # PM13200: 대기 초과, PM 4차: retry_later 두 코드·COPYRIGHT_FAILED 는 권하지 않는다
     assert {c for c in contract if cr.ERROR_POLICY[c][0]} == retryable
     banned = ("예산", "Gemini", "LLM", "Proxy", "BUDGET", "$", "토큰")   # PD-04: 내부 코드·비용·공급자 미노출
     assert not [m for m in cr.MESSAGES.values() if any(b in m for b in banned)]
@@ -813,11 +811,20 @@ def test_failed_result_never_carries_a_version():
     assert "engine" not in out and "risk-labels" not in json.dumps(out) and "1.9.3" not in json.dumps(out)
 
 
+@pytest.mark.parametrize("status,error", [("retry_later", "대기열 지연 한도 초과"), ("failed", "대기열에서 처리되지 않음(시간 초과)")])
+@pytest.mark.parametrize("setting", ["", "3"])
+def test_a_wait_that_ran_out_says_only_that(monkeypatch, status, error, setting):
+    """PM13200 2-2: 대기 한도가 끝난 고객에게는 이 문장만 보인다. 재요청을 권하지 않는다. 일일 한도 면제 기록은 그대로다."""
+    monkeypatch.setenv("DAILY_FAULT_EXEMPT_MAX", setting)
+    assert cr.job_error(status, error) == {"code": "QUEUE_TIMEOUT", "message": "대기 시간이 초과되었습니다.", "retryable": False, "fault": "system"}
+    assert error.startswith(cr.SYSTEM_FAULT_PREFIXES)
+
+
 def test_retry_later_wording_matches_no_auto_requeue():
     """M2(PM 2026-12-21): 고객 작업은 자동 재투입하지 않는다(dispatcher 4c) — 기다리라는 문구는 끝나지 않는 대기가 된다."""
     for err in ("대기열 지연 한도 초과", "TransientAPIError: Gemini 429", "태스크 중지(SIGTERM)", None):
         e = cr.job_error("retry_later", err)
-        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED") and (e["retryable"], e["fault"]) == (False, "system")
+        assert e["code"] in ("UPSTREAM_TRANSIENT", "INTERRUPTED", "QUEUE_TIMEOUT") and (e["retryable"], e["fault"]) == (False, "system")
         # PM 4차: 최종 실패 — 기다리라고도, 다시 요청하라고도 하지 않는다
         assert "다시 요청" not in e["message"] and "잠시 후" not in e["message"] and "상태를 다시 확인" not in e["message"]
 
