@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       # ai(비공개) 읽기 토큰: GitHub App 설치 토큰(실행마다 발급, 1시간, ai 저장소·Contents 읽기만, 잡 끝에 폐기).
       # App 이 설정되지 않았으면(변수 LAVCCA_AI_APP_CLIENT_ID 없음) 기존 PAT 로 동작한다
       - id: ai-app
@@ -92,7 +92,7 @@ jobs:
           PY
 
       - name: AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
         with:
           role-to-assume: ${{ vars.LAVCCA_ECR_PUSH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -132,7 +132,7 @@ jobs:
               raise SystemExit("OIDC sub 불일치: 저장소 sub 사용자 지정(infra/README.md T3-3)을 확인하세요")
           PY
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
       # ai(비공개) 읽기 토큰: GitHub App 설치 토큰(실행마다 발급, 1시간, ai 저장소·Contents 읽기만, 잡 끝에 폐기).
       # App 이 설정되지 않았으면(변수 LAVCCA_AI_APP_CLIENT_ID 없음) 기존 PAT 로 동작한다
@@ -156,7 +156,7 @@ jobs:
           ai-token: ${{ steps.ai-app.outputs.token || secrets.LAVCCA_AI_READ_TOKEN }}
 
       - name: AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a  # v4
         with:
           role-to-assume: ${{ vars.LAVCCA_ECR_PUSH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -165,7 +165,7 @@ jobs:
 
       - name: ECR login
         id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47  # v2
 
       - name: Push (tag = Git SHA, immutable)
         id: push

@@ -92,7 +92,7 @@ def test_create_uses_signer_as_owner_and_customer_upload_prefix(supa):
     b = ok(iam_ev("POST", "/internal/v1/jobs", JIHU, body=spoof), 201)
     fn, args = supa.rpcs[-1]
     assert args["p_principal"] == "jihu"                                       # 본문의 owner 는 무시
-    assert args["p_input_key"] == f"uploads/{b['job_id']}/영상.mp4" == b["upload"]["fields"]["key"]
+    assert args["p_input_key"] == f"uploads/{b['job_id']}/video.mp4" == b["upload"]["fields"]["key"]
     assert set(args) == {"p_id", "p_principal", "p_input_key", "p_input_name", "p_include_copyright"}   # 한도는 DB 상수(인자로 못 늘림)
     assert b["upload"]["conditions"][0] == ["content-length-range", 1, 500 * 1024 * 1024]
 

@@ -28,7 +28,8 @@ logs/
 downloads/
 samples/
 transcripts/
-casedb/          # 사례 인덱스는 이미지에 넣지 않고 시작 시 S3 에서 받는다(T2에서 구현)
+# (.dockerignore 는 줄 끝 주석을 모른다 — 주석은 윗줄에) 사례 인덱스는 이미지에 넣지 않고 시작 시 S3 에서 받는다
+casedb/
 copyright_detector/temp/
 copyright_detector/results/
 copyright_detector/downloads/
@@ -38,9 +39,11 @@ tools/
 data/
 docs/
 tests/
-templates/       # 로컬 Flask(app.py) 화면 — 워커 이미지에는 불필요(루트 templates/ 에서 옮겨 옴)
+# 로컬 Flask(app.py) 화면
+templates/
 _deprecated/
-copyright_detector/font_legacy/      # 폰트 감지(비활성, 재개발 예정)
+# 폰트 감지(비활성, 재개발 예정)
+copyright_detector/font_legacy/
 copyright_detector/models/font_classifier*
 
 # 학습 연습 산출물 (tools/sagemaker/train.py)
@@ -54,5 +57,4 @@ CLAUDE.md
 .gitignore
 requirements-dev.in
 requirements-dev.txt
-ai-engine.ref
 .env.example

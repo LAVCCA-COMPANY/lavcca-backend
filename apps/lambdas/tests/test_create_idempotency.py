@@ -81,11 +81,12 @@ def test_response_loss_retry_does_not_consume_limit_twice(on, monkeypatch):
     assert _post(sb, key="key-0002-abcd")[0] == 429   # 새 키는 한도에 걸린다 — 한도는 1건만 썼다
 
 
-def test_same_key_different_body_is_409(on):
+def test_same_key_different_body_is_409(on, monkeypatch):
+    monkeypatch.setenv("CUSTOMER_COPYRIGHT_ENABLED", "true")
     sb = KeyedSupa()
     _post(sb)
     for body in ({"file_name": "b.mp4", "size_bytes": 10}, {"file_name": "a.mp4", "size_bytes": 11},
-                 {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": False}):
+                 {"file_name": "a.mp4", "size_bytes": 10, "include_copyright": True}):
         status, b = _post(sb, body=body)
         assert status == 409 and b == {"code": "IDEMPOTENCY_KEY_REUSED",
                                        "error": "이전 요청과 내용이 달라 접수할 수 없습니다. 이전 요청의 상태를 확인해 주세요."}
@@ -93,10 +94,10 @@ def test_same_key_different_body_is_409(on):
 
 
 def test_fingerprint_uses_normalized_input(on):
-    """기본값·파일명 정규화 뒤 같은 요청이면 같은 내용(include_copyright 생략 = true)."""
+    """기본값·파일명 정규화 뒤 같은 요청이면 같은 내용(include_copyright 생략 = false, PM13000)."""
     sb = KeyedSupa()
     _post(sb, body={"file_name": "A.MP4", "size_bytes": 10})
-    assert _post(sb, body={"file_name": "A.mp4", "size_bytes": 10, "include_copyright": True})[0] == 200
+    assert _post(sb, body={"file_name": "A.mp4", "size_bytes": 10, "include_copyright": False})[0] == 200
 
 
 def test_other_users_same_key_is_independent(on):

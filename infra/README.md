@@ -144,21 +144,28 @@ python infra/aws/tools/check_worker_secret.py
 ```
 aws cloudformation create-change-set --stack-name lavcca-worker-dev --change-set-name image-<sha7> \
   --use-previous-template --capabilities CAPABILITY_NAMED_IAM \
-  --parameters ParameterKey=ImageTag,ParameterValue=<Git SHA> \
+  --parameters ParameterKey=ImageTag,ParameterValue=<Git SHA> ParameterKey=ImageDigest,ParameterValue=<승격한 sha256:…> \
     ParameterKey=VpcId,UsePreviousValue=true ParameterKey=TaskCpu,UsePreviousValue=true \
     ParameterKey=TaskMemory,UsePreviousValue=true ParameterKey=UploadBucket,UsePreviousValue=true \
     ParameterKey=UploadPrefix,UsePreviousValue=true ParameterKey=OutputBucket,UsePreviousValue=true \
     ParameterKey=OutputPrefix,UsePreviousValue=true ParameterKey=GitHubOrg,UsePreviousValue=true \
     ParameterKey=GitHubRepo,UsePreviousValue=true ParameterKey=GitHubEnvironment,UsePreviousValue=true \
     ParameterKey=GitHubBranch,UsePreviousValue=true ParameterKey=CreateGitHubOidcProvider,UsePreviousValue=true \
-    ParameterKey=PricePer1kIn,UsePreviousValue=true ParameterKey=PricePer1kOut,UsePreviousValue=true
+    ParameterKey=StagingRepositoryName,UsePreviousValue=true ParameterKey=PromoterPrincipalArn,UsePreviousValue=true \
+    ParameterKey=LlmSingleSend,UsePreviousValue=true ParameterKey=PublicLlmProxy,UsePreviousValue=true \
+    ParameterKey=ProxyCodeBucket,UsePreviousValue=true ParameterKey=ProxyCodeKey,UsePreviousValue=true \
+    ParameterKey=PublicProxySecretArn,UsePreviousValue=true ParameterKey=LlmPricesPer1M,UsePreviousValue=true \
+    ParameterKey=EmbedPricesPer1M,UsePreviousValue=true ParameterKey=PublicLlmLengthBudget,UsePreviousValue=true \
+    ParameterKey=PublicVisionProxy,UsePreviousValue=true ParameterKey=LlmMaxOutputTokens,UsePreviousValue=true \
+    ParameterKey=LlmOutputReserveFactor,UsePreviousValue=true ParameterKey=PricePer1kIn,UsePreviousValue=true \
+    ParameterKey=PricePer1kOut,UsePreviousValue=true
 aws cloudformation describe-change-set --stack-name lavcca-worker-dev --change-set-name image-<sha7> \
   --query '[Status,Parameters[?ParameterKey==`ImageTag`||ParameterKey==`GitHubBranch`].[ParameterKey,ParameterValue],Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]]'
 # 기대: CREATE_COMPLETE, ImageTag=<Git SHA>, GitHubBranch=스택의 현재 값, 변경은 [Modify, WorkerTaskDefinition, True] 하나뿐 → execute-change-set
 # 그 외 변경(특히 GitHubEcrPushRole·WorkerExecutionRole)이 보이면 실행하지 말고 delete-change-set
 ```
 `--parameters` 에 빠진 파라미터는 기존 값이 아니라 **템플릿 기본값**으로 돌아간다(예: `GitHubBranch` 기본값 `main` →
-푸시 역할 신뢰 정책이 바뀌어 다음 이미지 푸시가 거부됨). 그래서 `ImageTag` 외 14개 파라미터를 전부 `UsePreviousValue=true` 로 넘긴다. `PricePer1k*` 를 빠뜨리면 단가가 엔진 기본값(2026년)으로 돌아간다. 2027-01-01 단가 변경은 `docs/PRICE_CHANGE_20270101.md`.
+푸시 역할 신뢰 정책이 바뀌어 다음 이미지 푸시가 거부됨). 그래서 `ImageTag`·`ImageDigest` 외 파라미터를 전부 `UsePreviousValue=true` 로 넘긴다. `ImageDigest` 가 있으면 태그가 아니라 digest 로 이미지를 고른다 — 되돌릴 때도 이전 digest 를 넘긴다(승격·검증 절차는 `docs/AWS_DEPLOY_PLAN.md` 8절). `PricePer1k*` 를 빠뜨리면 단가가 엔진 기본값(2026년)으로 돌아간다. 2027-01-01 단가 변경은 `docs/PRICE_CHANGE_20270101.md`.
 템플릿에 파라미터를 추가하면 이 목록에도 추가한다.
 
 ### 6. 실행 (영상 1개)
@@ -185,7 +192,7 @@ S3 Gateway 엔드포인트는 두지 않는다: 같은 리전 S3 전송은 원�
 
 ### 롤백
 - 실행 중 태스크: `aws ecs stop-task --cluster lavcca-dev --task <arn>`.
-- 잘못된 이미지: 5단계를 이전 SHA 로 다시(태스크 정의 새 리비전). ECR 이미지는 남는다.
+- 잘못된 이미지: 5단계를 이전 SHA 와 이전 digest(`ImageDigest`)로 다시(태스크 정의 새 리비전). ECR 이미지는 남는다.
 - 전체 철거: `aws cloudformation delete-stack --stack-name lavcca-worker-dev`
   — ECR 이미지는 **복구 불가로 삭제**(`EmptyOnDelete`; Git SHA 로 다시 빌드 가능), IAM 역할·OIDC 공급자(스택이 만든 경우)·
   보안 그룹·클러스터·로그 그룹도 삭제, 태스크 정의는 INACTIVE.

@@ -9,6 +9,7 @@ supa.py — Lambda 에서 쓰는 최소 Supabase REST 클라이언트 (표준 �
 키: 서버 키는 새 secret 키(sb_secret_…) 기본, 레거시 service_role JWT 도 받는다. anon 자리는 publishable(sb_publishable_…).
 새 sb_ 키는 apikey 헤더로만 보낸다 — Authorization: Bearer 에 넣으면 플랫폼이 JWT 로 파싱해 거부한다.
 """
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -45,6 +46,8 @@ class Supabase:
                 return r.status, dict(r.headers), (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
             return e.code, dict(e.headers or {}), None
+        except (OSError, http.client.HTTPException) as e:   # 연결 실패·시간 초과·본문 끊김(N-044): HTTP 5xx 와 같이 503 으로 답하게
+            raise SupabaseError(f"{method} {path.partition('?')[0]}: {type(e).__name__}") from e
 
     def get_user(self, access_token: str) -> dict | None:
         """유효한 로그인 토큰이면 사용자 dict, 토큰이 틀리면 None.

@@ -107,21 +107,29 @@ def test_upload_layout(tmp_path):
     assert ctypes["ai-output/j1/report.md"].startswith("text/markdown")
 
 
-def test_google_credentials_from_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
-    monkeypatch.setenv("GOOGLE_CREDENTIALS_JSON", '{"type": "service_account"}')
-    path = worker.install_google_credentials(tmp_path)
-    assert path and Path(path).read_text(encoding="utf-8") == '{"type": "service_account"}'
-    assert worker.os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == path
+@pytest.mark.parametrize("content", ['{"type": "service_account"}', "not json", ""])
+def test_google_credentials_are_dropped_not_written(monkeypatch, content):
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/operator/path.json")
+    monkeypatch.setenv("GOOGLE_CREDENTIALS_JSON", content)
+    worker.drop_google_credentials()
     assert "GOOGLE_CREDENTIALS_JSON" not in worker.os.environ          # 하위 프로세스로 내용이 새지 않게
+    assert worker.os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "/operator/path.json"   # 직접 준 경로는 그대로
 
-    monkeypatch.setenv("GOOGLE_CREDENTIALS_JSON", "{}")                # 경로가 이미 있으면 건드리지 않음
-    assert worker.install_google_credentials(tmp_path) is None
 
-    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS")
-    monkeypatch.setenv("GOOGLE_CREDENTIALS_JSON", "not json")
-    with pytest.raises(ValueError):
-        worker.install_google_credentials(tmp_path)
+def test_run_does_not_pass_the_service_account_key_on(tmp_path, monkeypatch):
+    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "GOOGLE_APPLICATION_CREDENTIALS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("GOOGLE_CREDENTIALS_JSON", '{"type": "service_account"}')   # _run 은 이 값을 미리 지우므로 main 을 직접 부른다
+    seen = []
+
+    def report(out):
+        seen.append([k for k in ("GOOGLE_CREDENTIALS_JSON", "GOOGLE_APPLICATION_CREDENTIALS") if k in worker.os.environ])
+        return _report(out, adjudicated=[{"is_controversy": False}])
+    _fake_engine(monkeypatch, report)
+    (tmp_path / "v.mp4").write_bytes(b"x")
+    code = worker.main(["--job-id", "j1", "--input", str(tmp_path / "v.mp4"), "--output-dir", str(tmp_path / "out"),
+                        "--no-copyright"])
+    assert (code, seen) == (0, [[]])
 
 
 def test_job_status_disabled_without_env(monkeypatch):
@@ -351,6 +359,16 @@ def test_lost_answer_failure_and_engine_not_started():
     assert worker.settle_llm_usd({}) is None
 
 
+@pytest.mark.parametrize("now,price,est,want", [
+    ("2026-12-31T14:59:59+00:00", 0.00075, 0.2, 0.2), ("2026-12-31T15:00:00+00:00", 0.00075, 0.2, None),   # KST 새해 0시부터
+    ("2027-03-01T00:00:00+00:00", 0.0015, 0.2, 0.2), ("2027-03-01T00:00:00+00:00", None, 0.2, 0.2),         # 새 단가, 단가 기록 없음
+    ("2027-03-01T00:00:00+00:00", 0.00075, 0.0, 0.0),                                                       # 부른 것이 없으면 그대로 0
+])
+def test_an_old_price_is_not_settled_in_2027(monkeypatch, now, price, est, want):
+    monkeypatch.setattr(worker, "_now", lambda: now)
+    assert worker.settle_llm_usd({"llm_cost": {"est_usd": est, "price_per_1k": {"in": price, "out": 1}}}) == want
+
+
 def test_run_ok(tmp_path, monkeypatch):
     _fake_engine(monkeypatch, lambda out: _report(out, adjudicated=[{"is_controversy": False}]))
     code, res = _run(tmp_path, monkeypatch)
@@ -371,6 +389,20 @@ def test_paid_aws_transcribe_stays_off_whatever_the_deployment_says(tmp_path, mo
         monkeypatch.delenv("TRANSCRIBE_FALLBACK")
     _fake_engine(monkeypatch, lambda out: seen.append(os.environ.get("TRANSCRIBE_FALLBACK")) or _report(out))
     assert _run(tmp_path, monkeypatch)[1]["status"] == "ok" and seen == ["off"]
+
+
+@pytest.mark.parametrize("value", [0, 3])
+def test_refine_failure_count_is_recorded_without_changing_the_outcome(value):
+    quality, retry, fail = worker.quality_issues({"meta": {"natam_evaluation_status": "ok", "refine_failed_segments": value}})
+    assert (quality["refine_failed_segments"], retry, fail) == (value, [], [])
+
+
+@pytest.mark.parametrize("meta", [{}, {"refine_failed_segments": None}, {"refine_failed_segments": "3"},
+                                  {"refine_failed_segments": -1}, {"refine_failed_segments": 1.5},
+                                  {"refine_failed_segments": True}, {"refine_failed_segments": [1]}])
+def test_missing_or_broken_refine_failure_count_is_left_out(meta):
+    quality, retry, fail = worker.quality_issues({"meta": {"natam_evaluation_status": "ok", **meta}})
+    assert "refine_failed_segments" not in quality and (retry, fail) == ([], [])
 
 
 def test_run_records_status_write_errors(tmp_path, monkeypatch, capsys):
@@ -829,6 +861,7 @@ def test_genre_failure_counts_finished_base_checks_as_valid(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("item,want", [
     ({"judged_level": "SAFE"}, "partial"),                          # 전사 누락으로 최종 등급만 거뒀다 — 들은 말의 판정은 했다(PM 105차 4항)
+    ({"judged_level": "SAFE", "status": "UNCERTAIN"}, "partial"),     # 필수 Tier2 실패로 엔진이 말로 본 항목을 모두 거뒀다(PM12300 6절)
     ({}, "failed"), ({"judged_level": "UNKNOWN"}, "failed"),
     ({"judged_level": "SAFE", "status": "NOT_CHECKED"}, "failed"),
     ({"judged_level": "SAFE", "status_reason": "copyright_detector"}, "failed"),
@@ -1232,11 +1265,14 @@ def test_pdf_not_reached_is_none(tmp_path, monkeypatch):
     assert _run(tmp_path, monkeypatch)[1]["pdf_ok"] is None
 
 
-@pytest.mark.parametrize("msg,cause,exempt", [
-    ("503 UNAVAILABLE", None, True), ("429 RESOURCE_EXHAUSTED", None, True),
-    ("lavcca-proxy: UPSTREAM_ERROR", None, True), ("timed out", "ReadTimeout", True), ("lavcca-proxy: LLM_BUDGET_EXCEEDED", None, False)])
-def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, monkeypatch, msg, cause, exempt):
-    """PM 62차: 전사가 일시 장애로 실패하면 다시 돌리지 않되, retry_later 이던 때의 한도 면제 자격은 잇는다. 응답을 잃은 것도 면제 후보(PM 72차), 한도 도달은 차감."""
+LOST = "LLM_RESULT_UNKNOWN: "
+
+
+@pytest.mark.parametrize("msg,cause,head", [
+    ("503 UNAVAILABLE", None, LOST), ("429 RESOURCE_EXHAUSTED", None, LOST),
+    ("lavcca-proxy: UPSTREAM_ERROR", None, LOST), ("timed out", "ReadTimeout", LOST), ("lavcca-proxy: LLM_BUDGET_EXCEEDED", None, "LLM_BUDGET_EXCEEDED: ")])
+def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, monkeypatch, msg, cause, head):
+    """PM 62차: 전사가 일시 장애로 실패하면 다시 돌리지 않되, retry_later 이던 때의 한도 면제 자격은 잇는다. 응답을 잃은 것도 면제 후보(PM 72차), 한도 도달도 같다(PM12200 2.3절)."""
     import ast
     src = (Path(__file__).parents[2] / "lambdas" / "customer_result.py").read_text(encoding="utf-8")
     kept = next(ast.literal_eval(n.value) for n in ast.parse(src).body
@@ -1248,8 +1284,8 @@ def test_transient_transcription_failure_keeps_daily_limit_exemption(tmp_path, m
         raise TransientAPIError(f"Gemini 전사 일시 장애: {msg}", 30.0) from lost
     _fake_engine(monkeypatch, analyze)
     code, res = _run(tmp_path, monkeypatch)
-    assert code != 75 and res["status"] == "failed" and res["error"].startswith("LLM_RESULT_UNKNOWN: " if exempt else "LLM_BUDGET_EXCEEDED: ")
-    assert res["error"].startswith(kept) is exempt
+    assert code != 75 and res["status"] == "failed" and res["error"].startswith(head)
+    assert res["error"].startswith(kept)
 
 
 @pytest.mark.parametrize("copyright_started,llm_calls,events,want", [
@@ -1428,6 +1464,36 @@ def test_managed_run_never_sends_paid_requests_around_the_proxy(tmp_path, monkey
                               "--attempt-id", "00000000-0000-4000-8000-000000000001"])
     result = worker.run_job(args)
     assert result["status"] == "failed" and "Proxy" in result["error"] and not called and worker.settle_llm_usd(result) == 0.0
+    assert result["error"].startswith(worker.SERVER_CONFIG + ": ")
+
+
+@pytest.mark.parametrize("when,exc,config", [
+    ("load", RuntimeError("설정 오류: ENABLE_TIER2='maybe' — 1 또는 0"), True),
+    ("load", ValueError("invalid literal for int() with base 10: '열'"), True),                       # 엔진이 이름을 적지 않는 숫자 설정
+    ("load", RuntimeError("모델 파일 없음"), False), ("load", ImportError("설정 오류: x"), False),   # 다른 시작 실패는 원인 불명 그대로
+    ("analyze", RuntimeError("설정 오류: x"), False)])                                               # 분석을 시작한 뒤의 오류는 이 까닭이 아니다
+def test_only_a_setting_that_stops_the_start_is_marked_as_a_server_setting_error(tmp_path, monkeypatch, when, exc, config):   # PM12100 4.4절
+    import builtins
+    real, called = builtins.__import__, []
+
+    def analyze(out):
+        called.append(1)
+        raise exc
+    _fake_engine(monkeypatch, analyze)
+
+    def load(name, *a, **k):
+        if when == "load" and name == "mvp_ver_1_9_3":
+            raise exc
+        return real(name, *a, **k)
+    monkeypatch.setattr(builtins, "__import__", load)
+    code, res = _run(tmp_path, monkeypatch)
+    assert (code, res["status"], bool(called)) == (1, "failed", when == "analyze") and str(exc) in res["error"]
+    assert res["error"].startswith(worker.SERVER_CONFIG + ": ") is config
+
+
+def test_server_setting_prefix_is_the_one_the_daily_limit_reads():
+    src = (Path(__file__).parents[2] / "lambdas" / "customer_result.py").read_text(encoding="utf-8")
+    assert f'SERVER_CONFIG = "{worker.SERVER_CONFIG}"' in src
 
 
 def _video(tmp_path):

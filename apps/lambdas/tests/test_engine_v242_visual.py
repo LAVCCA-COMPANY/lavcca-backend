@@ -146,12 +146,23 @@ def test_inconsistent_visual_records_are_refused(mutate):
         _build(c)
 
 
-# ── E-1 지원 버전 = v2.3.9·v2.4.2 두 개만(연속 범위 아님) ─────────────────
-@pytest.mark.parametrize("version", ["risk-labels/v2.4.0", "risk-labels/v2.4.1", "risk-labels/v2.4.3", "risk-labels/v2.5.0"])
+# ── E-1 지원 버전 = v2.3.9·v2.4.2·v2.5.0 만(연속 범위 아님) ─────────────────
+@pytest.mark.parametrize("version", ["risk-labels/v2.4.0", "risk-labels/v2.4.1", "risk-labels/v2.4.3", "risk-labels/v2.5.1", "risk-labels/v2.6.0"])
 @pytest.mark.parametrize("name", ["c02_visual_hits_with_subtitle", "c03_visual_ok_no_hit", "c01_ok_copyright_care"])
 def test_e1_other_versions_are_refused(name, version):
     with pytest.raises(cr.ConversionError):
         _build(CASES[name], version)
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_v250_is_read_by_the_same_rules_as_v242(name):   # PM12000 6절: 규칙 버전 이름만 다르다
+    def made(version):
+        try:
+            return {k: v for k, v in _build(CASES[name], version).items() if k not in ("generated_at", "engine")}
+        except (cr.ConversionError, cr.LegacyResult) as e:
+            return str(e)
+    assert made("risk-labels/v2.5.0") == made("risk-labels/v2.4.2")
+    assert _build(CASES["c02_visual_hits_with_subtitle"], "risk-labels/v2.5.0")["engine"]["risk_model"] == "risk-labels/v2.5.0"
 
 
 @PENDING

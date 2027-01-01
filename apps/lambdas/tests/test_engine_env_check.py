@@ -52,3 +52,9 @@ def test_a_paid_switch_left_out_of_the_template_is_reported(tmp_path, monkeypatc
     real = ec.task_env
     monkeypatch.setattr(ec, "task_env", lambda *a: {k: v for k, v in real(*a).items() if k != name})
     assert any(b.startswith(name) for b in _check(tmp_path, f'os.getenv("{name}", "true")\n')[0])
+
+
+def test_settings_read_through_a_checking_helper_are_still_compared(tmp_path):   # PM12000 L-06: 값을 검사하며 읽어도 대조에서 빠지지 않는다
+    (tmp_path / "m.py").write_text('A = _env_switch("WHISPER_FALLBACK", "1")\nB = _env_choice("TRANSCRIBE_ENGINE", "gemini", ("gemini",))\n'
+                                   'C = _env_price("PRICE_PER_1K_IN", 0.1)\ndef _env_switch(name, default):\n    return os.getenv(name, default)\n', encoding="utf-8")
+    assert ec.engine_defaults(tmp_path) == {"WHISPER_FALLBACK": {"1"}, "TRANSCRIBE_ENGINE": {"gemini"}, "PRICE_PER_1K_IN": {"0.1"}}

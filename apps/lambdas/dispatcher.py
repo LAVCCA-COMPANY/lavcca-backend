@@ -61,6 +61,7 @@ Sandbox(Phase 3, 0012): 같은 코드를 LANE=sandbox 로 따로 배포한다(sa
           dispatcher 와 reconcile 이 같은 값), MAX_RUNNING_PER_OWNER(선택), RETRY_LATER_MAX(기본 1), RETRY_LATER_DELAY_SEC(기본 600),
           RETRY_LATER_SINCE(비면 4c 꺼짐 — 이 시각 뒤 제출 작업만 재투입)
 """
+import contextlib
 import json
 import os
 import re
@@ -436,7 +437,8 @@ def dispatch(event, context=None):
                         continue
             attempt_id = str(uuid.uuid4())
             claimed = supabase().update("jobs", {"id": f"eq.{job_id}", "status": "eq.queued", "lane": f"eq.{lane()}"},
-                                        {"status": "running", "started_at": _now(), "attempt_id": attempt_id})
+                                        # 비용은 그 시도가 적은 것만 정산에 쓴다 — 앞 시도의 값을 남기지 않는다(N-061). 비어 있으면 예약의 LLM 상한
+                                        {"status": "running", "started_at": _now(), "attempt_id": attempt_id, "llm_cost_usd": None})
             if not claimed:
                 print(f"건너뜀(queued 아님 — 중복·이미 실행·끝남): {job_id}")
                 continue
@@ -630,7 +632,25 @@ def _replay_lost_stops():
 
 
 def reconcile(event=None, context=None):
-    """고착 작업 정리. 모든 갱신은 조건부(상태 + started_at)라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다."""
+    """고착 작업 정리. 모든 갱신은 조건부(상태 + started_at)라 dispatcher·워커와 겹쳐도 한쪽만 바뀐다.
+    한 작업의 오류는 기록하고 다음 작업과 예산 정리를 마친 뒤 실패로 끝낸다 — Lambda 오류 알람이 그대로 울린다(N-062)."""
+    broken = []
+    out = _reconcile(broken)
+    if broken:
+        raise RuntimeError(f"reconcile: 작업 {len(broken)}건 처리 실패({', '.join(broken[:5])})")
+    return out
+
+
+@contextlib.contextmanager
+def _one_job(job_id: str, broken: list):
+    try:
+        yield
+    except Exception as e:
+        print(f"정리 중 작업 오류(다음 작업 계속): {job_id} {type(e).__name__}")
+        broken.append(job_id)
+
+
+def _reconcile(broken: list) -> dict:
     grace, hard = int(_env("CLAIM_GRACE_SEC", "600")), int(_env("RUNNING_MAX_SEC", "4200"))
     out = {"requeued": [], "failed": [], "stopped": []}
     _replay_lost_stops()
@@ -638,55 +658,58 @@ def reconcile(event=None, context=None):
                                       "select": "id,input_key,include_copyright,risk_genre,error,started_at,attempt_id",
                                       "order": "started_at.asc", "limit": "50"})
     for job in rows:
-        jid = job["id"]
-        if not JOB_ID_RE.match(jid):
-            continue
-        same = {"id": f"eq.{jid}", "status": "eq.running", "started_at": f"eq.{job['started_at']}", "lane": f"eq.{lane()}"}
-        overdue = datetime.fromisoformat(job["started_at"]) < _utcnow() - timedelta(seconds=hard)
-        tasks = live_tasks(jid)
-        if tasks:
-            if overdue:
-                for arn in tasks:
-                    _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca reconcile: 실행 시간 초과")
-                out["stopped"].append(jid)
-            continue
-        # PM 61차 3절: 떴을 수 있으면 다시 돌리지 않는다. 문구가 없거나 바뀌어도 원장에 이 시도의 묶음이 있으면 뜬 것이다
-        launched = (job.get("error") or "").startswith(LAUNCH_MARK) or bool(job.get("attempt_id") and supabase().count(
-            "cost_ledger", {"job_id": f"eq.{jid}", "attempt_id": f"eq.{job['attempt_id']}", "kind": "eq.bind"}))
-        if overdue or launched or (job.get("error") or "").startswith(REQUEUE_MARK):
-            why = ("실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단(태스크 없음): 태스크를 띄운 뒤라 과금 여부 모름 — 자동 재실행 안 함" if launched
-                   else "디스패치 중단 2회(태스크 없음)")
-            if supabase().update("jobs", same, _failed(why)):
+        with _one_job(job["id"], broken):
+            jid = job["id"]
+            if not JOB_ID_RE.match(jid):
+                continue
+            same = {"id": f"eq.{jid}", "status": "eq.running", "started_at": f"eq.{job['started_at']}", "lane": f"eq.{lane()}"}
+            overdue = datetime.fromisoformat(job["started_at"]) < _utcnow() - timedelta(seconds=hard)
+            tasks = live_tasks(jid)
+            if tasks:
+                if overdue:
+                    for arn in tasks:
+                        _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca reconcile: 실행 시간 초과")
+                    out["stopped"].append(jid)
+                continue
+            # PM 61차 3절: 떴을 수 있으면 다시 돌리지 않는다. 문구가 없거나 바뀌어도 원장에 이 시도의 묶음이 있으면 뜬 것이다
+            launched = (job.get("error") or "").startswith(LAUNCH_MARK) or bool(job.get("attempt_id") and supabase().count(
+                "cost_ledger", {"job_id": f"eq.{jid}", "attempt_id": f"eq.{job['attempt_id']}", "kind": "eq.bind"}))
+            if overdue or launched or (job.get("error") or "").startswith(REQUEUE_MARK):
+                why = ("실행 시간 초과(태스크 없음)" if overdue else "디스패치 중단(태스크 없음): 태스크를 띄운 뒤라 과금 여부 모름 — 자동 재실행 안 함" if launched
+                       else "디스패치 중단 2회(태스크 없음)")
+                if supabase().update("jobs", same, _failed(why)):
+                    out["failed"].append(jid)
+                    if not launched:   # RunTask 를 부르기 전에 끊겼다 — 쓰지 않은 예약을 sweep 이 전액으로 닫지 않게(묶인 예약은 DB 가 거부)
+                        _release(jid, "reconcile_never_launched")
+                continue
+            if not supabase().update("jobs", same, {"status": "queued", "error": REQUEUE_MARK}):
+                continue   # 그 사이 워커·다른 처리가 바꿨다
+            try:
+                _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+                    jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
+                out["requeued"].append(jid)
+            except Exception as e:
+                supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
+                                  _failed(f"재투입 실패: {type(e).__name__}"))
+                _release(jid, "requeue_failed")
                 out["failed"].append(jid)
-                if not launched:   # RunTask 를 부르기 전에 끊겼다 — 쓰지 않은 예약을 sweep 이 전액으로 닫지 않게(묶인 예약은 DB 가 거부)
-                    _release(jid, "reconcile_never_launched")
-            continue
-        if not supabase().update("jobs", same, {"status": "queued", "error": REQUEUE_MARK}):
-            continue   # 그 사이 워커·다른 처리가 바꿨다
-        try:
-            _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
-                jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
-            out["requeued"].append(jid)
-        except Exception as e:
-            supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
-                              _failed(f"재투입 실패: {type(e).__name__}"))
-            _release(jid, "requeue_failed")
-            out["failed"].append(jid)
     for job in supabase().select("jobs", {"status": "eq.queued", "submitted_at": f"lt.{_ago(int(_env('QUEUED_MAX_SEC', '21600')))}",
                                           "lane": f"eq.{lane()}", "select": "id", "limit": "50"}):
-        if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
-                             _failed("대기열에서 처리되지 않음(시간 초과)")):
-            _release(job["id"], "queue_expired")
-            out["failed"].append(job["id"])
+        with _one_job(job["id"], broken):
+            if supabase().update("jobs", {"id": f"eq.{job['id']}", "status": "eq.queued", "lane": f"eq.{lane()}"},
+                                 _failed("대기열에서 처리되지 않음(시간 초과)")):
+                _release(job["id"], "queue_expired")
+                out["failed"].append(job["id"])
     # 사용자 취소(0016): API 는 StopTask 권한이 없다 → 최근 취소된 작업의 살아 있는 태스크를 여기서 멈춘다(정산은 task_stopped)
     for job in supabase().select("jobs", {"status": "eq.canceled", "lane": f"eq.{lane()}", "finished_at": f"gt.{_ago(hard)}",
                                           "started_at": "not.is.null",   # 뜬 적 없는 취소가 50개 자리를 채우지 않게
                                           "select": "id", "order": "finished_at.asc", "limit": "50"}):
-        tasks = live_tasks(job["id"]) if JOB_ID_RE.match(job["id"]) else []
-        for arn in tasks:
-            _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca: 사용자 취소")
-        if tasks:
-            out["stopped"].append(job["id"])
+        with _one_job(job["id"], broken):
+            tasks = live_tasks(job["id"]) if JOB_ID_RE.match(job["id"]) else []
+            for arn in tasks:
+                _client("ecs").stop_task(cluster=_env("CLUSTER"), task=arn, reason="lavcca: 사용자 취소")
+            if tasks:
+                out["stopped"].append(job["id"])
     out["retried"] = []
     limit, delay = int(_env("RETRY_LATER_MAX", "1")), int(_env("RETRY_LATER_DELAY_SEC", "600"))
     since = retry_later_since()   # None = 4c 꺼짐. 이 시각 전에 제출된 작업은 재투입하지 않는다(배포 전 작업의 비승인 재실행 방지)
@@ -694,26 +717,27 @@ def reconcile(event=None, context=None):
             "status": "eq.retry_later", "lane": f"eq.{lane()}", "user_id": "is.null",   # M2(PM 2026-12-21): 고객 작업은 재투입하지 않는다
             "select": "*", "submitted_at": f"gt.{since}",
             "or": f"(finished_at.is.null,finished_at.lt.{_ago(delay)})", "order": "submitted_at.asc", "limit": "20"})):
-        jid = job["id"]
-        if not JOB_ID_RE.match(jid):
-            continue
-        if _try_bind_last_run(job) is None:   # 다음 주기에 다시
-            continue
-        runs = supabase().count("cost_ledger", {"job_id": f"eq.{jid}", "kind": "eq.bind"})   # 태스크를 띄운 횟수
-        if runs > limit:
-            continue
-        same = {"id": f"eq.{jid}", "status": "eq.retry_later", "lane": f"eq.{lane()}"}
-        if not supabase().update("jobs", same, {"status": "queued", "error": f"재조정: retry_later → 재투입(실행 {runs}회 뒤)"}):
-            continue
-        try:
-            _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
-                jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
-            out["retried"].append(jid)
-        except Exception as e:
-            supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
-                              _failed(f"재투입 실패: {type(e).__name__}"))
-            _release(jid, "requeue_failed")
-            out["failed"].append(jid)
+        with _one_job(job["id"], broken):
+            jid = job["id"]
+            if not JOB_ID_RE.match(jid):
+                continue
+            if _try_bind_last_run(job) is None:   # 다음 주기에 다시
+                continue
+            runs = supabase().count("cost_ledger", {"job_id": f"eq.{jid}", "kind": "eq.bind"})   # 태스크를 띄운 횟수
+            if runs > limit:
+                continue
+            same = {"id": f"eq.{jid}", "status": "eq.retry_later", "lane": f"eq.{lane()}"}
+            if not supabase().update("jobs", same, {"status": "queued", "error": f"재조정: retry_later → 재투입(실행 {runs}회 뒤)"}):
+                continue
+            try:
+                _client("sqs").send_message(QueueUrl=_env("QUEUE_URL"), MessageBody=jobmsg.build(
+                    jid, job["input_key"], bool(job.get("include_copyright", True)), genre=job.get("risk_genre")))
+                out["retried"].append(jid)
+            except Exception as e:
+                supabase().update("jobs", {"id": f"eq.{jid}", "status": "eq.queued", "lane": f"eq.{lane()}"},
+                                  _failed(f"재투입 실패: {type(e).__name__}"))
+                _release(jid, "requeue_failed")
+                out["failed"].append(jid)
     print(f"reconcile: {json.dumps({k: len(v) for k, v in out.items()})}")
     try:   # 상태 정리 뒤에(방금 failed 로 바뀐 작업도 다음 sweep 에서 본다). 실패해도 위 정리는 유지(다음 10분에 다시)
         print(f"budget sweep: {json.dumps(supabase().rpc('lavcca_budget_sweep', {}), ensure_ascii=False)}")

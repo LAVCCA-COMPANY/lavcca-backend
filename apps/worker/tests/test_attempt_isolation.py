@@ -140,6 +140,26 @@ def test_final_write_retries_transient_failure(lab, monkeypatch):
     assert lab.db.job["status"] == "ok" and lab.db.job["report_prefix"] == out_prefix(A)
 
 
+@pytest.mark.parametrize("fails,left,ends", [(6, None, "ok"), (6, 30, "running"), (99, None, "running")])
+def test_final_write_waits_out_a_longer_db_outage_within_the_hard_stop(lab, monkeypatch, fails, left, ends):
+    """N-065: 약 1분 끊긴 DB 도 기다린다. 강제 종료까지 남은 시간이 모자라면 더 기다리지 않고, 끝없이 시도하지도 않는다."""
+    slept, n, real = [], {"n": 0}, lab.db.request
+    monkeypatch.setattr(worker.time, "sleep", slept.append)
+    if left is not None:   # 최종 기록 시작 때 추가 대기에 쓸 수 있는 시간을 left - 30 초로
+        monkeypatch.setattr(worker, "FINAL_WRITE_SEC", 3600 + worker.HARD_GRACE_SEC - left)
+
+    def flaky(method, url, **kw):
+        if method == "PATCH" and "finished_at" in (kw.get("json") or {}):
+            n["n"] += 1
+            if n["n"] <= fails:
+                return Resp(503)
+        return real(method, url, **kw)
+    monkeypatch.setattr(lab.db, "request", flaky)
+    code = lab.run(A, b"A")
+    assert lab.db.job["status"] == ends and (code == 0) is (ends == "ok")
+    assert n["n"] <= worker.FINAL_WRITE_TRIES + len(worker.FINAL_WRITE_MORE) and sum(slept) + 10 * n["n"] < worker.HARD_GRACE_SEC
+
+
 def test_final_write_failure_is_not_reported_as_success(lab, monkeypatch):
     """계속 실패하면 0 으로 끝내지 않는다 → task_stopped(같은 시도)가 failed 로. 결과 파일은 그 시도 폴더에만 남고 공개되지 않는다."""
     monkeypatch.setattr(worker.time, "sleep", lambda s: None)

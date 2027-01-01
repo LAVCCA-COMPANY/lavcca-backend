@@ -56,3 +56,14 @@ def test_migration_grants_match_allowlist():
                 granted |= {(_norm(name, args), r.strip()) for r in roles.split(",")}
     want = {(s, r) for s, r in _verify_list().items() if r}
     assert granted == want, f"마이그레이션에만: {sorted(granted - want)} / 목록에만: {sorted(want - granted)}"
+
+
+def test_every_table_is_in_post_restore():
+    """N-058: 새 표를 post_restore 에 넣지 않으면 복원 뒤 기본 권한(anon 전체)이 남는다."""
+    import re
+    from pathlib import Path
+    sb = Path(__file__).resolve().parents[3] / "infra/supabase"
+    text = "".join(re.sub(r"--.*", "", f.read_text(encoding="utf-8")) for f in sorted((sb / "migrations").glob("*.sql")))
+    tables = set(re.findall(r"create table (?:if not exists )?public\.(\w+)", text, re.I))
+    restore = re.sub(r"--.*", "", (sb / "rollback/post_restore.sql").read_text(encoding="utf-8"))
+    assert len(tables) > 20 and not {t for t in tables if not re.search(rf"(public\.|'){t}\b", restore)}

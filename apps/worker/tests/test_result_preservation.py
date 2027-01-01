@@ -50,7 +50,7 @@ def _c_only():
         if k[0] in "AB" and v.get("status_reason") != "copyright_detector":
             v.update(status="NOT_CHECKED", status_reason="evaluation_failed", level="UNKNOWN", hold_count=0)
     rep["risk_scoring"].update(hits=[], evaluation_status="partial")
-    rep["meta"].update(natam_evaluation_status="partial", natam_transient=False, natam_failed_axes=["A", "B"])
+    rep["meta"].update(natam_evaluation_status="partial", natam_transient=False, natam_failed_axes=["A", "B"], duration_sec=60.0)   # 시험용 영상 길이(conftest)와 맞춘다
     return c
 
 

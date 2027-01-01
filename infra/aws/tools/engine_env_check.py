@@ -30,6 +30,10 @@ PLAIN_HOSTS = re.compile(r"(^|\.)(youtube\.com|youtu\.be|drive\.google\.com|sche
 REVIEWED_ON = {"ENABLE_COST_METERING", "ENABLE_TIER2", "RISK_LABEL_VISUAL", "MVP_LOGGING", "YOUTUBE_ALIGNED_SCORING"}      # 켜져 있는 것이 맞다
 
 
+# 환경변수를 읽는 부름. _env_* 는 새 엔진이 값을 검사하며 읽는 함수다(PM12000 L-06) — 빼면 그 설정이 대조에서 조용히 사라진다
+READS = ("os.getenv", "getenv", "os.environ.get", "environ.get", "_env_switch", "_env_choice", "_env_price")
+
+
 class _Cfn(yaml.SafeLoader):
     pass
 
@@ -48,7 +52,7 @@ def engine_defaults(root: Path) -> dict:
     for f in _sources(root):
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str) \
-                    and ast.unparse(n.func) in ("os.getenv", "getenv", "os.environ.get", "environ.get"):
+                    and ast.unparse(n.func) in READS:
                 d = n.args[1] if len(n.args) > 1 else None
                 found.setdefault(n.args[0].value, set()).add(None if d is None else str(d.value) if isinstance(d, ast.Constant) else "?")
     return found

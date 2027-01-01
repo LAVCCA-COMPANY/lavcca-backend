@@ -109,7 +109,7 @@ race_settle_gate() {
   same "$(sql postgres -c "select (detail->>'llm_usd')::numeric = (select coalesce(sum(max_usd), 0) from public.llm_calls)
                            from public.cost_ledger where job_id = 'r12s_1' and kind = 'settle'")" t || return 1
   same "$(sql postgres -c "select count(*) from public.llm_calls c join public.cost_ledger l on l.job_id = c.job_id and l.kind = 'settle'
-                           where c.created_at > l.created_at")" 0 || return 1
+                           where c.xmin::text::bigint > l.xmin::text::bigint")" 0 || return 1
   cleanup r12s_
 }
 

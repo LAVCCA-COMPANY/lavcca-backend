@@ -63,8 +63,9 @@ q "update public.control_flags set active = false where key = 'halt'" >/dev/null
 settle v30_0 "$(at 2)" >/dev/null; settle v30_1 "$(at 11)" >/dev/null; settle v30_2 "$(at 21)" >/dev/null; settle v30_3 "$(at 31)" >/dev/null   # 시험 예산을 비운다
 AT="$(at 40)"; mkpub v30_4 "$AT" >/dev/null
 check "다른 작업은 영향 없음" same "$(llm v30_4 "$AT" 42)" GRANTED
+# 앞뒤는 거래 번호로 가린다: 번호는 잠금을 얻은 뒤에 붙는다. 시각(now())은 잠금을 기다리기 전 값이라 순서가 뒤집혀 보인다
 rec 42 failed null 504 > "$WORK/r42" & for i in 43 44 45 46 47 48; do llm v30_4 "$AT" "$i" > "$WORK/g$i" & done; wait
-check "유실 기록과 동시에 온 요청: 기록 뒤의 것은 모두 거절" same "$(cat "$WORK/r42") $(llm v30_4 "$AT" 49) $(q "select count(*) from public.llm_calls c where job_id = 'v30_4' and created_at > (select finished_at from public.llm_calls where call_id = '$(cid 42)')")" "RECORDED BILLING_UNCLEAR/job 0"
+check "유실 기록과 동시에 온 요청: 기록 뒤의 것은 모두 거절" same "$(cat "$WORK/r42") $(llm v30_4 "$AT" 49) $(q "select count(*) from public.llm_calls c where job_id = 'v30_4' and xmin::text::bigint > (select xmin::text::bigint from public.llm_calls where call_id = '$(cid 42)')")" "RECORDED BILLING_UNCLEAR/job 0"
 check "새 함수는 아무 역할도 직접 실행 못 함" expect_fail ppx "select public.lavcca_llm_unclear('v30_1', 'x')"
 sandbox="$(at 50)"; mkrun v30_s "$sandbox" >/dev/null; px "select public.lavcca_llm_gate('v30_s', '$sandbox', '$(cid 51)', 'gemini-3.8-flash', 0.05)" >/dev/null; px "select public.lavcca_llm_record('$(cid 51)', 'failed', null, null, null, '{\"http\": 504}')" >/dev/null
 check "Sandbox 도 같다" same "$(px "select public.lavcca_llm_gate('v30_s', '$sandbox', '$(cid 52)', 'gemini-3.8-flash', 0.05)->>'code'")" BILLING_UNCLEAR

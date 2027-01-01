@@ -14,7 +14,7 @@ worker.py — 영상 1개 = 작업 1개를 비대화식으로 처리하는 서�
   logs/worker_*.log                       콘솔 전체 로그
   job_result.json                         상태·산출물·단계별 소요/메모리·LLM 비용
 --output-s3 를 주면 끝난 뒤 이름을 고정해 올린다(upload_layout).
-  report.pdf, report.md                   고객용 — api 가 이 두 개만 다운로드 링크로 준다
+  report.pdf, report.md                   내부 팀원용 — 고객에게는 파일을 주지 않고 화면으로 보인다(api.CUSTOMER_FILES)
   _internal/report.json, _internal/transcripts/…, _internal/job_result.json   내부용
   logs/ 는 올리지 않는다(CloudWatch 에 같은 내용). job_result.json 은 맨 마지막 = 완료 표시.
 
@@ -76,6 +76,7 @@ GENRE_RE = re.compile(r"^(auto|G(0[1-9]|1[0-9]|20))\Z")   # apps/lambdas/jobmsg.
 ATTEMPT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")   # = apps/lambdas/jobmsg.py
 FINAL_WRITE_SEC = 60       # 강제 종료 전에 최종 상태를 쓸 시간(3번 × 10초 + 대기 6초보다 길다)
 FINAL_WRITE_TRIES = 3
+FINAL_WRITE_MORE = (8, 16, 30, 60, 60)   # N-065: 그 뒤에도 DB 가 끊겨 있으면 강제 종료까지 여유가 있을 때만 약 3분 더 기다려 본다
 # 시작·업로드 전 소유권 확인 기록(P3-6 D4): 네트워크 오류·STATUS_TRANSIENT_HTTP(429·502·503·504) 만 제한적으로 다시 시도(1·2·4초, 최대 4번).
 #   401·403(인증·권한·예산 거부)·400·404·0행(소유권 잃음)은 다시 시도하지 않는다. 상태 기록만 — Gemini 호출과 무관.
 START_WRITE_TRIES = 4
@@ -394,20 +395,11 @@ class JobStatus:
             self._call("POST", "job_steps", [dict(s, job_id=job_id) for s in steps])
 
 
-# ── Google Vision 키 ─────────────────────────────────────────────────
-def install_google_credentials(dest_dir: Path) -> str | None:
-    """GOOGLE_CREDENTIALS_JSON(키 파일 내용, Secrets Manager 주입)이 있고 파일 경로가 따로 없으면
-    소유자만 읽을 수 있는 파일로 써서 GOOGLE_APPLICATION_CREDENTIALS 로 넘긴다(저작권 서브프로세스가 상속)."""
-    content = os.environ.pop("GOOGLE_CREDENTIALS_JSON", "")
-    if not content or os.getenv("GOOGLE_APPLICATION_CREDENTIALS"):
-        return None
-    json.loads(content)   # 형식 오류면 여기서 실패(내용은 출력하지 않는다)
-    path = dest_dir / "gcp-credentials.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(content)
-    os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = str(path)
-    return str(path)
+# ── 쓰지 않는 Google 서비스 계정 키 ──────────────────────────────────
+def drop_google_credentials() -> None:
+    """GOOGLE_CREDENTIALS_JSON 이 주입돼 있으면 환경에서 지우기만 한다. 엔진은 Vision 을 API 키로 부르므로 파일로 쓰지 않고,
+    키 내용이 하위 프로세스에 상속되지도 않게 한다."""
+    os.environ.pop("GOOGLE_CREDENTIALS_JSON", None)
 
 
 # ── 일시 장애 판정 ───────────────────────────────────────────────────
@@ -505,7 +497,9 @@ def quality_issues(report: dict) -> tuple[dict, list, list]:
     if fail:
         fail = retry + fail   # 영구 실패가 있으면 일시 장애 사유만 남기고 재시도는 하지 않는다
         retry = []
+    refine_n = meta.get("refine_failed_segments")   # 교정하지 못해 원문 그대로 분석한 구간 수(기록만 — 상태·등급은 그대로)
     return {
+        **({"refine_failed_segments": refine_n} if type(refine_n) is int and refine_n >= 0 else {}),
         "natam_evaluation_status": natam,
         "tier2_unverified": len(unverified),
         "tier2_transient": transient_n,
@@ -536,7 +530,8 @@ def has_valid_judgment(report: dict) -> bool:
     return isinstance(items, dict) and any(
         code[:1] in ("A", "B") and isinstance(v, dict) and v.get("status_reason") != "copyright_detector"
         and (v.get("level") in {"CHECKED": ("SAFE",) + RISKY_LEVELS, "UNCERTAIN": RISKY_LEVELS}.get(v.get("status"), ())
-             or v.get("status") == "CHECKED" and v.get("judged_level") == "SAFE"   # 전사 누락으로 최종 등급만 거뒀다 — 들은 데까지의 판정은 했다(PM 105차 4항)
+             # 전사 누락(PM 105차 4항)이나 필수 Tier2 실패(PM12300 6절, UNCERTAIN)로 최종 등급만 거뒀다 — 항목 판정은 했다
+             or v.get("status") in ("CHECKED", "UNCERTAIN") and v.get("judged_level") == "SAFE"
              or code in done and v.get("status") == "UNCERTAIN" and not v.get("hold_count"))
         for code, v in items.items())
 
@@ -616,9 +611,13 @@ VIDEO_TOLERANCE_SEC = 1    # 정책 30분에 대한 기술적 허용 오차(PM �
 
 
 def max_video_sec() -> int:
-    n = int(os.getenv("MAX_VIDEO_SEC", str(MAX_VIDEO_SEC_CAP)))
+    v = os.getenv("MAX_VIDEO_SEC", str(MAX_VIDEO_SEC_CAP))
+    try:
+        n = int(v)
+    except ValueError:
+        n = 0
     if not 1 <= n <= MAX_VIDEO_SEC_CAP:
-        raise RuntimeError(f"MAX_VIDEO_SEC 는 1~{MAX_VIDEO_SEC_CAP}: {n}")   # 설정 오류면 분석하지 않는다(failed)
+        raise ServerConfigError(f"MAX_VIDEO_SEC 는 1~{MAX_VIDEO_SEC_CAP}: {v!r}")   # 설정 오류면 분석하지 않는다(failed)
     return n
 
 
@@ -657,6 +656,72 @@ def _last_audio_sec(path, run=subprocess.run) -> float | None:
         return float(a) + float(b)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
+
+
+LENGTH_MISMATCH_SEC = 2
+
+
+def hold_length_mismatch(report: dict, sec: float) -> dict | None:
+    """엔진이 읽은 길이가 워커가 잰 길이와 다르면 그 차이를 전사 못 한 구간으로 적는다(N-002, PM11700 2절). 적은 구간을 돌려준다.
+    짧게 읽었으면 뒷부분을 보내지 않은 것이고, 길게 읽었으면 무엇을 들었는지 확실하지 않다. SAFE 를 거두고 위험은 남기는 일은 엔진의 rollup 이 한다."""
+    meta, scoring = report.get("meta"), report.get("risk_scoring")
+    heard = meta.get("duration_sec") if isinstance(meta, dict) else None
+    if not isinstance(heard, (int, float)) or isinstance(heard, bool) or abs(heard - sec) <= LENGTH_MISMATCH_SEC \
+            or not isinstance(scoring, dict) or not isinstance(scoring.get("items"), dict):
+        return None
+    lo, hi = sorted((float(heard), float(sec)))
+    gaps = scoring.get("transcript_gaps") or []
+    if any(isinstance(g, dict) and g.get("start", hi) <= lo + LENGTH_MISMATCH_SEC   # 칸이 없으면 덮지 않은 것으로 본다(end=None 은 끝까지)
+           and (g.get("end", lo) is None or g.get("end", lo) >= hi - LENGTH_MISMATCH_SEC) for g in gaps):
+        return None   # 엔진이 이미 못 들은 구간으로 적었다
+    gap = {"start": round(lo, 2), "end": round(hi, 2), "reason": "transcript_truncated" if heard < sec else "transcript_skipped", "cause": "length_mismatch"}
+    import risk_labels   # 엔진 폴더(PYTHONPATH). 엔진을 부른 뒤에만 온다
+    scoring["transcript_gaps"] = [*gaps, gap]
+    speech = (scoring.get("scan_scope") or {}).get("speech")
+    if isinstance(speech, dict) and speech.get("status") == "checked":
+        speech.update(status="partial", reason="transcript_gaps")
+    unchecked = (report.get("rule_scan") or {}).get("unchecked")
+    if isinstance(unchecked, list) and "speech" not in unchecked:
+        unchecked.append("speech")
+    risk_labels.rollup(scoring)
+    meta.update(transcript_gaps=scoring["transcript_gaps"], natam_evaluation_status=scoring["evaluation_status"])
+    print(f"⚠️ 엔진이 읽은 길이 {heard}초 ≠ 잰 길이 {sec}초 → {gap['start']}~{gap['end']}초 미검사로 표시")
+    return gap
+
+
+REMUX_TIMEOUT_SEC = 120   # 다시 싸기와 비교 각각의 상한
+# 크롬의 AV1·H.264 녹화는 다시 싸면 그림은 같고 패킷 포장(구분 표시·길이 칸)만 바뀐다 → 비교할 때만 양쪽 포장을 맞춘다(크롬 159 실측)
+REMUX_SAME_WRAP = {"av1": "av1_metadata=td=remove", "h264": "h264_mp4toannexb,filter_units=remove_types=7|8|9"}
+
+
+def remux_webm(path, dest_dir: Path, run=subprocess.run) -> Path:
+    """브라우저가 조각으로 녹화한 WebM 은 길이가 적혀 있지 않다 → 재인코딩 없이 다시 싸서 길이를 만든다(PM11900 11절). 원본은 그대로 둔다.
+    손상·잘림의 흔적이 있거나 내용이 달라지면 원본 경로를 돌려준다 — 뒤의 길이 확인이 전처럼 거절해 손상이 정상 길이로 숨지 않는다."""
+    path, out = Path(path), Path(dest_dir) / "remux" / Path(path).name   # 파일 이름이 리포트 이름이 되므로 유지
+    size = path.stat().st_size
+    if shutil.disk_usage(dest_dir).free < 2 * size + (64 << 20):   # 우리 쪽 원인 — 고객 파일 문제로 적지 않는다
+        raise WorkerInterrupted("failed", "워커 시작 실패: 임시 공간 부족(길이 복구)")
+    out.parent.mkdir()
+    pick, digest = ["-map", "0:v?", "-map", "0:a?", "-c", "copy"], ["-f", "streamhash", "-hash", "sha256", "-"]
+    head, limits = ["ffmpeg", "-nostdin", "-v", "error", *PROBE_INPUT_ARGS, "-i"], {"capture_output": True, "text": True, "timeout": REMUX_TIMEOUT_SEC}
+    done = False
+    try:
+        codec = run(["ffprobe", "-v", "error", *PROBE_INPUT_ARGS, "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
+                    **limits).stdout.strip()
+        digest = [*(["-bsf:v", REMUX_SAME_WRAP[codec]] if codec in REMUX_SAME_WRAP else []), *digest]
+        # matroska: 크롬은 .webm 에 H.264 도 담는데 webm 출력은 이를 거부한다. -fs 는 임시 공간 상한(넘으면 잘려 아래 비교에서 걸린다)
+        a = run([*head, str(path), *pick, "-fs", str(2 * size + (32 << 20)), "-f", "matroska", str(out), *pick, *digest], **limits)
+        b = run([*head, str(out), *pick, *digest], **limits)
+        # ffmpeg 8.0.1 은 멀쩡한 Opus 소리의 끝에서도 오류 한 줄을 찍어 여기서 전부 거절된다(지금 이미지의 7.1.6 은 아님) → 바탕을 8 로 올리기 전에 고친다
+        done = a.returncode == b.returncode == 0 and bool(a.stdout) and a.stdout == b.stdout and not (a.stderr or b.stderr)
+    except subprocess.TimeoutExpired:
+        raise WorkerInterrupted("failed", "제한 시간 안에 파일 길이를 복구하지 못함") from None
+    finally:
+        if not done:
+            shutil.rmtree(out.parent, ignore_errors=True)
+    if not done:
+        print("⚠️ WebM 길이 복구 안 함: 손상 흔적이 있거나 다시 싼 내용이 원본과 다름")
+    return out if done else path
 
 
 def check_duration(path, limit_sec: int, probe=None) -> float:
@@ -739,11 +804,23 @@ def copyright_runner(v193, job_id: str, deadline: Deadline | None):
 REQUIRED_ENV = ("GEMINI_API_KEY",)
 
 
+SERVER_CONFIG = "서버 설정 오류"   # jobs.error 앞머리(PM12100 4.4절). customer_result.SERVER_CONFIG 와 글자가 같아야 한다
+
+
+class ServerConfigError(RuntimeError):
+    """허용되지 않은 서버 설정 때문에 분석을 시작하지 못함. 고객 입력 문제가 아니다."""
+
+
+def config_error(e: BaseException) -> bool:
+    """서버 설정 오류인가: 워커의 설정 검사, 또는 엔진이 import 때 내는 "설정 오류: …"(엔진 _env_*). 그 밖의 시작 실패(꾸러미 누락 등)는 아니다."""
+    return isinstance(e, ServerConfigError) or isinstance(e, RuntimeError) and str(e).startswith("설정 오류: ")
+
+
 def require_env(names) -> None:
     """빈 시크릿(키만 있고 값이 빈 문자열)으로 시작한 태스크를 분석 전에 failed 로 끝낸다. 값은 출력하지 않는다."""
     missing = [n for n in names if not os.getenv(n, "").strip()]
     if missing:
-        raise RuntimeError("필수 환경변수 비어 있음: " + ", ".join(missing))
+        raise ServerConfigError("필수 환경변수 비어 있음: " + ", ".join(missing))
 
 
 def check_vision_route(engine: Path) -> None:
@@ -752,7 +829,7 @@ def check_vision_route(engine: Path) -> None:
     if os.getenv("VISION_API_URL", "").strip():
         src = engine / "copyright_detector/utils/google_vision_searcher.py"
         if 'getenv("VISION_API_URL"' not in src.read_text(encoding="utf-8"):
-            raise RuntimeError("엔진이 VISION_API_URL 을 읽지 않음 — Vision Proxy 를 끄거나 엔진을 바꾼다")
+            raise ServerConfigError("엔진이 VISION_API_URL 을 읽지 않음 — Vision Proxy 를 끄거나 엔진을 바꾼다")
 
 
 def require_proxy_route(attempt_id: str | None) -> None:
@@ -763,7 +840,7 @@ def require_proxy_route(attempt_id: str | None) -> None:
     vision = os.getenv("VISION_API_URL", "").strip()
     if not _is_loopback(os.getenv("GOOGLE_GEMINI_BASE_URL", "")) or vision and not _is_loopback(vision) \
             or os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true"):   # SDK 가 이 값을 보면 위 주소를 쓰지 않는다
-        raise RuntimeError("유료 요청이 Proxy 를 거치지 않는 설정 — PublicLlmProxy 를 켜고 배포한다")
+        raise ServerConfigError("유료 요청이 Proxy 를 거치지 않는 설정 — PublicLlmProxy 를 켜고 배포한다")
 
 
 def scope_transcribe_prefix(job_id: str) -> str:
@@ -818,6 +895,31 @@ def parse_args(argv=None):
     return a
 
 
+_PATH_RE = re.compile(r"""(['"])(?:s3:/)?/[^'"\n]+\1|(?:s3:/|(?<![\w.:/]))/[^\s'",;)]*[^\s'",;):]""")
+
+
+def safe_error(e: BaseException, source="") -> str:
+    """작업 오류·로그에 남길 예외 글(K-03): 종류·코드·요청 번호는 두고 파일 이름과 경로만 가린다."""
+    name = Path(str(source)).name
+    text = f"{type(e).__name__}: {e}"
+    return _PATH_RE.sub("<경로>", text.replace(name, "<파일>") if name else text)
+
+
+def log_error(e: BaseException, source="") -> None:
+    """traceback.print_exc 대신: 코드 위치는 그대로, 예외 글은 가려서(원인 예외까지) 남긴다."""
+    while e is not None:
+        print("".join(traceback.format_tb(e.__traceback__)) + safe_error(e, source), file=sys.stderr)
+        e = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+
+
+def engine_ref() -> str | None:
+    """이 이미지에 겹친 엔진 커밋(L-03). 내부 기록(job_result.json)에만 쓴다. 파일이 없으면 None = 모름."""
+    try:
+        return (Path(__file__).with_name("ai-engine.ref").read_text(encoding="utf-8").strip() or None)
+    except OSError:
+        return None
+
+
 def run_job(args) -> dict:
     out = args.output_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -825,6 +927,7 @@ def run_job(args) -> dict:
 
     result = {
         "job_id": args.job_id,
+        "engine_ref": engine_ref(),
         "status": "failed",
         "input": str(args.input),
         "copyright_requested": do_copyright,
@@ -849,7 +952,10 @@ def run_job(args) -> dict:
         # 엔진이 import 시점에 읽으므로 그 전에: Transcribe 임시 오디오를 transcribe-tmp/{job_id}/ 아래로
         scope_transcribe_prefix(args.job_id)
         # 무거운 import(whisper·torch·faiss·cv2)는 인자 검사 뒤에
-        import mvp_ver_1_9_3 as v193
+        try:
+            import mvp_ver_1_9_3 as v193
+        except ValueError as e:   # 숫자 설정에 숫자가 아닌 값. 엔진이 이름을 적지 않는 설정은 로그의 코드 위치로 찾는다
+            raise ServerConfigError(f"엔진 설정값 형식 오류: {e}") from e
         mvp = v193.mvp
         check_vision_route(Path(__file__).resolve().parent)   # 이미지의 /app = 엔진 루트 + worker.py
         require_proxy_route(args.attempt_id)   # .env 로드 뒤
@@ -883,6 +989,9 @@ def run_job(args) -> dict:
         if isinstance(video, str):   # s3://
             tmp = Path(tempfile.mkdtemp(prefix="natam_in_"))
             video = steps.run("download", download_input, video, tmp)
+        if Path(video).suffix.lower() == ".webm" and probe_duration(video) is None:
+            tmp = tmp or Path(tempfile.mkdtemp(prefix="natam_in_"))
+            video = steps.run("remux", remux_webm, video, tmp)
         # 엔진(LLM) 전에 길이 상한 — 넘으면 분석·과금 없이 failed. 작업별 상한(고객 900초, PM S-7)은 환경 상한을 낮출 수만 있다
         limit = min(max_video_sec(), getattr(args, "max_video_sec", None) or MAX_VIDEO_SEC_CAP)
         result["duration_sec"] = steps.run("duration_check", check_duration, video, limit)
@@ -899,6 +1008,8 @@ def run_job(args) -> dict:
             on_video_ready=runner.start if runner else None,
             transcript_dir=str(out / "transcripts"),
             **({"genre": args.genre} if args.genre else {}))   # 안 골랐으면 인자를 안 넘긴다(장르 인자 없는 엔진과도 동작)
+        if gap := hold_length_mismatch(report or {}, result["duration_sec"]):
+            result["length_mismatch"] = gap
         search = casedb_search((report or {}).get("meta") or {})
         result["casedb"]["search"] = search   # 리포트 생성이 실패해도 증거는 남게 분석 직후에
         result["outputs"]["json"] = json_path   # 생성이 예외로 끝나도 원본은 _internal/report.json 이름으로 올라간다
@@ -1007,8 +1118,10 @@ def run_job(args) -> dict:
         print(f"⛔ {e.reason} → {result['status']}")   # 알람(RetryLater)이 이 문구를 센다 — 실제로 남는 상태를 찍는다
         result["error"] = e.reason
     except Exception as e:
-        traceback.print_exc()
-        result["error"] = f"{type(e).__name__}: {e}"[:500]   # Proxy 는 2000자를 넘는 기록을 거부한다 → 최종 상태가 남지 않는다
+        log_error(e, args.input)
+        result["error"] = safe_error(e, args.input)[:500]   # Proxy 는 2000자를 넘는 기록을 거부한다 → 최종 상태가 남지 않는다
+        if not engine_started and config_error(e):   # 무엇이 틀렸는지는 이 기록과 로그에 남는다. 고객 문구는 앞머리로만 고른다
+            result["error"] = f"{SERVER_CONFIG}: {result['error']}"[:500]
         if BUDGET_EXCEEDED in str(e):   # 예산 소진이 분석 전체를 멈춤(예: 전사 403) — 재시도하지 않는다
             result["error"] = f"{BUDGET_EXCEEDED}: 분석 예산 한도로 중단. {result['error']}"[:500]
         is_transient, retry_after = transient_error(e)
@@ -1061,10 +1174,17 @@ def unknown_llm_calls(system) -> dict:
         return {"required": 1, "optional": 0}
 
 
+PRICE_2027_FROM, PRICE_2027_IN = "2026-12-31T15:00", 0.0015   # KST 2027-01-01 0시(UTC 표기), 입력 1천 토큰당 USD. docs/PRICE_CHANGE_20270101.md
+
+
 def settle_llm_usd(result: dict):
-    """jobs.llm_cost_usd. 과금을 모르는 호출이 있으면 None → DB 가 예약의 LLM 몫 전액으로 정산한다(0011). 추정액은 job_result.json 에 남는다."""
+    """jobs.llm_cost_usd. 과금을 모르는 호출이 있거나 2027년에 옛 단가로 셌으면 None → DB 가 예약의 LLM 몫 전액으로 정산한다(0011). 추정액은 job_result.json 에 남는다."""
     cost = result.get("llm_cost") or {}
     if cost.get("unknown_calls") or str(result.get("error") or "").startswith(RESULT_UNKNOWN):
+        return None
+    used = (cost.get("price_per_1k") or {}).get("in")
+    if cost.get("est_usd") and isinstance(used, (int, float)) and used < PRICE_2027_IN and _now() >= PRICE_2027_FROM:
+        print("⚠️ 2027년인데 워커 단가가 옛 값 → 추정액을 정산에 쓰지 않음(PRICE_PER_1K_IN·OUT 확인)")
         return None
     return cost.get("est_usd")
 
@@ -1111,6 +1231,18 @@ def wait_for_signer(url: str, limit_sec: int = SIGNER_WAIT_SEC, opener=None, sle
 
 def _main(args, deadline: Deadline) -> int:
     status = JobStatus.from_env()
+    try:
+        refused = _start(args, status)
+    except WorkerInterrupted as e:   # N-076: 분석을 시작하기 전에 온 중지·시간 초과. 보낸 유료 요청이 없다 → 비용 0. 기록은 한 번만 시도한다
+        print(f"⛔ 시작 전 {e.reason} → {e.status}")
+        if args.attempt_id and status.enabled:
+            status.update(args.job_id, attempt_id=args.attempt_id, status=e.status, finished_at=_now(), error=e.reason, llm_cost_usd=0.0)
+        return EXIT_RETRY_LATER if e.status == "retry_later" else 1
+    return refused if refused is not None else _analyze(args, deadline, status)
+
+
+def _start(args, status) -> int | None:
+    """분석해도 되면 None, 아니면 종료 코드."""
     if not status.enabled:
         print("ℹ️ Supabase 상태 기록 꺼짐 → job_result.json status_write_errors=null")
     if isinstance(args.input, str) and args.input.startswith("s3://"):
@@ -1129,16 +1261,15 @@ def _main(args, deadline: Deadline) -> int:
     if args.attempt_id and _is_loopback(status.url):   # Sandbox(signer → Proxy)만. 공용 Supabase 에는 video_sec 열이 없다
         args.report_video_sec = lambda sec: status.report_video_sec(args.job_id, args.attempt_id, sec)
 
-    secrets_dir = Path(tempfile.mkdtemp(prefix="natam_sec_"))   # 결과 폴더(S3 업로드 대상) 밖
+    drop_google_credentials()
+    return None
+
+
+def _analyze(args, deadline: Deadline, status) -> int:
     try:
-        try:
-            install_google_credentials(secrets_dir)
-        except ValueError:
-            print("⚠️ GOOGLE_CREDENTIALS_JSON 이 JSON 이 아님 → Google Vision 없이 진행")
         result = run_job(args)
     finally:
         deadline.soften()
-        shutil.rmtree(secrets_dir, ignore_errors=True)
     path = args.output_dir / "job_result.json"
 
     def _write():
@@ -1158,9 +1289,9 @@ def _main(args, deadline: Deadline) -> int:
             result["outputs"]["s3_prefix"] = args.output_s3
             print(f"☁️  S3 업로드 {n}개 → {args.output_s3}")
         except Exception as e:
-            traceback.print_exc()
+            log_error(e, args.input)
             result["status"] = "failed"
-            result["error"] = f"S3 업로드 실패: {type(e).__name__}: {e}"[:500]
+            result["error"] = f"S3 업로드 실패: {safe_error(e, args.input)}"[:500]
             _write()
             try:
                 if not isinstance(e, UploadStalled):   # 멈춘 저장소에 또 보내면 최종 상태를 쓸 시간까지 쓴다
@@ -1172,9 +1303,13 @@ def _main(args, deadline: Deadline) -> int:
     # 일시 오류(None)만 다시 시도한다. 0행(소유권 잃음)은 다시 시도해도 같다. 실패하면 job_result.json 만 다시 올린다
     before = status.errors
     committed = None
-    for i in range(FINAL_WRITE_TRIES if status.enabled else 0):
+    for i in range(FINAL_WRITE_TRIES + len(FINAL_WRITE_MORE) if status.enabled else 0):
+        wait = 2 ** i if i < FINAL_WRITE_TRIES else FINAL_WRITE_MORE[i - FINAL_WRITE_TRIES]
+        if i >= FINAL_WRITE_TRIES and ((status.last_http is not None and status.last_http not in STATUS_TRANSIENT_HTTP)
+                                       or (deadline.ends and time.time() + wait > deadline.ends + HARD_GRACE_SEC - FINAL_WRITE_SEC)):
+            break
         if i:
-            time.sleep(2 ** i)
+            time.sleep(wait)
         committed = status.update(args.job_id, attempt_id=args.attempt_id,
                                   status=result["status"], finished_at=result["finished_at"],
                                   error=result.get("error"),
@@ -1194,7 +1329,9 @@ def _main(args, deadline: Deadline) -> int:
                 upload_outputs(args.output_dir, args.output_s3, result["outputs"], only={path.name})
             except Exception as e:
                 print(f"⚠️ job_result.json 재업로드 실패: {type(e).__name__}")
-    print(f"🧾 job {args.job_id} → {result['status']}  ({path})")
+    # 고객이 올린 파일 때문인 실패는 알람(lavcca-job-failed)에서 뺀다. 오류 글은 찍지 않는다
+    by_input = str(result.get("error") or "").startswith(("VIDEO_TOO_LONG", "VIDEO_UNREADABLE", "NoSpeechError", "NoAudioError"))
+    print(f"🧾 job {args.job_id} → {result['status']}{' (입력 문제)' if by_input else ''}  ({path})")
     if args.attempt_id and committed is not True:
         print("⛔ 최종 상태를 이 시도로 기록하지 못함 — 결과 미공개, 성공으로 끝내지 않는다")
         return 1

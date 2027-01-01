@@ -146,6 +146,11 @@ def safe_file_name(name: str) -> str | None:
     return stem[:150] + ext.lower()
 
 
+def _neutral(name: str) -> str:
+    """저장 경로에 쓸 이름: 형식(확장자)만 남긴다."""
+    return "video" + os.path.splitext(name)[1]
+
+
 def _max_bytes() -> int:
     return int(_env("MAX_UPLOAD_MB", "500")) * 1024 * 1024
 
@@ -208,7 +213,14 @@ def _job_by_owner(owner: dict, job_id, select="id,status,input_key,include_copyr
     return rows[0] if rows else None
 
 
-def _upload_request(body, exts=VIDEO_EXTS):
+def _copyright_blocked():
+    """베타에서 고객 저작권 검사를 막는다(PM13000). 정식 때 환경변수를 켠다 — 없거나 다른 값이면 막힘. 내부·Sandbox 경로는 쓰지 않는다."""
+    if os.getenv("CUSTOMER_COPYRIGHT_ENABLED") == "true":
+        return None
+    return _err(400, "INVALID_OPTION", "저작권 검사는 베타에서 제공하지 않습니다. 저작권 검사를 끄고 다시 업로드해 주세요.")
+
+
+def _upload_request(body, exts=VIDEO_EXTS, copyright_default=True):
     """(파일명, 크기, 저작권 검사 여부) 또는 오류 응답. 고객·내부 공통 검증. exts = 그 경로가 받는 확장자."""
     name = safe_file_name(body.get("file_name"))
     if not name or os.path.splitext(name)[1] not in exts:
@@ -217,7 +229,7 @@ def _upload_request(body, exts=VIDEO_EXTS):
     size = body.get("size_bytes")
     if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= max_bytes:
         return _err(400, "INVALID_SIZE", f"size_bytes 는 1 ~ {max_bytes} 사이 정수")
-    copyright_flag = body.get("include_copyright", True)
+    copyright_flag = body.get("include_copyright", copyright_default)
     if not isinstance(copyright_flag, bool):   # bool("false") 는 True — 문자열·숫자를 조용히 바꾸지 않는다
         return _err(400, "INVALID_OPTION", "include_copyright 는 true 또는 false")
     return name, size, copyright_flag
@@ -257,6 +269,8 @@ def _unconvertible_recent(user_id) -> list:
             result = customer_result.build(job, report, jr)
             if customer_result.system_partial(job, result, jr, report) or customer_result.no_valid_judgment(job, result, report):
                 out.append(job["id"])
+                if customer_result.quota_unclear(report):
+                    print(f"한도 확인 필요: 추가 판정이 이유를 모르는 실패로 끝나 차감하지 않음 {job['id']}")
         except customer_result.LegacyResult:
             pass
         except Exception:
@@ -265,10 +279,12 @@ def _unconvertible_recent(user_id) -> list:
 
 
 def create_job(user, body, idem_key=None):
-    req = _upload_request(body, CUSTOMER_EXTS)
+    req = _upload_request(body, CUSTOMER_EXTS, copyright_default=False)   # 값이 없으면 끔 — 고객이 고르지 않은 유료 검사를 켜지 않는다
     if not isinstance(req, tuple):
         return req
     name, size, copyright_flag = req
+    if copyright_flag and (blocked := _copyright_blocked()):
+        return blocked
     # 요청 키(PM 2026-12-22): 0020 적용 뒤 CREATE_IDEMPOTENCY_ENABLED="true" 일 때만. 꺼져 있거나 키가 없으면 지금 그대로
     keyed = os.getenv("CREATE_IDEMPOTENCY_ENABLED") == "true" and idem_key is not None
     if keyed and not IDEMPOTENCY_KEY_RE.match(idem_key):
@@ -276,7 +292,7 @@ def create_job(user, body, idem_key=None):
     limit = int(_env("DAILY_JOB_LIMIT", "5"))
     job_id = uuid.uuid4().hex
     # 원래 파일 이름은 input_name 에만 둔다 — 경로에 넣으면 워커 로그·결과 경로·S3 감사 기록(180일)에도 남아 삭제할 수 없다(PM 148차)
-    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/video{os.path.splitext(name)[1]}"
+    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{_neutral(name)}"
     # 세기와 넣기를 사용자별 잠금 아래 한 트랜잭션으로 — 따로 부르면 동시 요청이 함께 한도를 넘는다(KST 자정 기준)
     args = {"p_id": job_id, "p_user_id": user["id"], "p_input_key": key, "p_input_name": name,
             "p_include_copyright": copyright_flag, "p_daily_limit": limit}
@@ -400,6 +416,8 @@ def submit_job(user, job_id, body):
     job = _owned_job(user["id"], job_id)
     if job and os.path.splitext(job.get("input_key") or "")[1] in AUDIO_EXTS:   # 접수와 같은 기준 — 이 수정 전에 만든 소리 파일 작업도 제출 전에 막는다
         return _err(400, "UNSUPPORTED_FILE", f"지원하지 않는 파일 형식. 허용: {sorted(CUSTOMER_EXTS)}")
+    if job and job["status"] == "uploading" and job["include_copyright"] and (blocked := _copyright_blocked()):   # 막기 전에 켬으로 만들어 둔 작업. 끝난 작업의 결과는 그대로
+        return blocked
     # shortcut: 확장자로만 가른다. 영상 확장자인데 화면 없이 소리만 든 파일은 통과해 엔진이 '화면 없음'으로 다룬다 — 막으려면 워커가 화면 트랙을 보고 거절해야 한다
     return _submit(job, job_id, {"p_principal": None, "p_user_id": user["id"]}, body=body,
                    limit_env="CUSTOMER_MAX_VIDEO_SEC")
@@ -411,6 +429,13 @@ BUDGET_DENY = {"ALREADY_SUBMITTED": (409, "이미 제출됨"), "JOB_NOT_FOUND": 
                "BUDGET_HOLD": (423, "분석 예산이 보류되어 있습니다(PM 확인 필요)."),
                "HALTED": (503, "분석이 일시 중단되어 있습니다."),
                "BUDGET_UNAVAILABLE": (503, "예산을 확인할 수 없어 제출하지 않았습니다.")}
+
+
+def _s3_down(e) -> bool:
+    """S3 가 잠깐 응답하지 못했나(연결 실패·시간 초과·5xx·429). 403 은 아니다 — 업로드 버킷은 목록 권한이 없어 없는 파일도 403 으로 온다."""
+    from botocore.exceptions import BotoCoreError
+    http = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode") or 0
+    return isinstance(e, (BotoCoreError, OSError)) or http >= 500 or http == 429
 
 
 def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env=None):
@@ -430,7 +455,10 @@ def _submit(job, job_id, owner_args, queue_env="QUEUE_URL", body=None, limit_env
         return _err(409, "ALREADY_SUBMITTED", "이미 제출됨")
     try:
         head = s3().head_object(Bucket=_env("UPLOAD_BUCKET"), Key=job["input_key"])
-    except Exception:
+    except Exception as e:
+        if _s3_down(e):
+            print(f"제출: 업로드 파일을 확인하지 못함(일시 장애일 수 있음) {job_id} {type(e).__name__}")
+            return _err(503, "UPSTREAM_UNAVAILABLE", "잠시 후 다시 시도해 주세요.")
         return _err(400, "UPLOAD_MISSING", "업로드된 파일이 없습니다.")
     # presigned POST 조건이 막지만, 조건 없이 올린 객체(콘솔·다른 경로)는 여기서 거른다
     size, ctype = head.get("ContentLength"), head.get("ContentType")
@@ -840,7 +868,7 @@ def internal_create_job(who, body, lane="public"):
     job_id = uuid.uuid4().hex
     if lane == "sandbox":
         return _sandbox_create_job(who, job_id, name, copyright_flag)
-    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{name}"   # 고객과 같은 접두사(dispatcher·워커 검사 그대로), 소유권은 DB
+    key = f"{_env('UPLOAD_PREFIX', 'uploads/')}{job_id}/{_neutral(name)}"   # 고객과 같은 접두사(dispatcher·워커 검사 그대로), 소유권은 DB
     created = supabase().rpc("lavcca_create_internal_job", {"p_id": job_id, "p_principal": who.principal_id,
                                                             "p_input_key": key, "p_input_name": name,
                                                             "p_include_copyright": copyright_flag})
@@ -855,7 +883,7 @@ def _sandbox_create_job(who, job_id, name, copyright_flag):
     if copyright_flag:   # 기본값 true 를 조용히 끄지 않는다 — Sandbox 는 저작권 검사(외부 유료 API)를 하지 않는다
         return _err(400, "INVALID_OPTION", "Sandbox 작업은 include_copyright 를 false 로 보내야 합니다.")
     # 팀원별 폴더: Sandbox 태스크 역할은 자기 팀원 접두사만 읽는다(스택). 소유권·허용 목록·한도는 DB 한 함수
-    key = f"{_env('SANDBOX_UPLOAD_PREFIX', 'internal/')}{who.principal_id}/{job_id}/{name}"
+    key = f"{_env('SANDBOX_UPLOAD_PREFIX', 'internal/')}{who.principal_id}/{job_id}/{_neutral(name)}"
     try:
         created = supabase().rpc("lavcca_create_sandbox_job", {"p_id": job_id, "p_principal": who.principal_id,
                                                                "p_input_key": key, "p_input_name": name})

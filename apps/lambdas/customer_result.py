@@ -24,9 +24,11 @@ SUGGESTION_RULES = "suggestion-rules/v1"
 MIN_VERSION = (2, 3, 9)   # PM 2026-12-21(4차): 공식 지원 하한 = 검증 상한 = v2.3.9
 # 엔진 main 에서 hits[].reason 이 고객 문장이 된 것은 v2.3.9(ai ebbec4d)부터다. 그 전 main 판(v2.3.8 = ae0711e 포함)의 reason 은
 # 내부 판정 근거(S·P·계수)다. 하한과 별개로(이중 확인) 히트마다 score_note 칸(근거를 따로 적는 새 형식의 표식)이 있을 때만 변환한다
-# E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3·v2.5.0 …)은 새 신호를 더했을 수 있어 변환 거부.
+# E-1(PM 6차·7차): 지원 = 검증한 두 판뿐(연속 범위 아님). 사이·위의 판(v2.4.0·v2.4.1·v2.4.3 …)은 새 신호를 더했을 수 있어 변환 거부.
 # v2.4.2 = ai main 8798c8a(PR #37 병합, PM 8차 — 7차 잠정 기준 49b56a9 와 트리 동일). 합성 입력으로만 검증 — 실제 엔진 출력 검증은 미완료
-SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2))
+# v2.5.0(PM12000 6절): 결과 형식은 v2.4.2 와 같고 판정 규칙만 다르다 → 같은 규칙으로 읽는다. 이 이름을 모르는 API 는 결과를 거절하므로 API 가 엔진보다 먼저 나가야 한다
+SUPPORTED_VERSIONS = ((2, 3, 9), (2, 4, 2), (2, 5, 0))
+SCREEN_VERSIONS = ("risk-labels/v2.4.2", "risk-labels/v2.5.0")
 VISUAL_VERSION = (2, 4, 2)   # 화면 분석(location frame·visual·visual_unchecked)이 있는 판
 VISUAL_STATUS = ("ok", "no_frames", "no_labels", "failed", "budget_exceeded")   # 엔진 visual.status 전부(#37)
 VISUAL_FAILED = ("no_frames", "failed", "budget_exceeded")   # 화면 라벨을 보지 못한 상태 — 영향 항목에 visual_unchecked 가 붙는다
@@ -130,13 +132,14 @@ INDEPENDENT_FAILURE_MARKS = ("Tier2 판정 보류",)
 TIER2_HELD = "Tier2 판정 보류: "
 
 # S-6(PM 2026-12-21 4차): 일일 한도에서 면제하는 실패 = 서버 기록(jobs.error 앞머리)이 서버 쪽 원인을 적은 것만. 목록에 없는
-# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)의
-# 전체 실패는 넣지 않는다. 공급자 응답 유실(LLM_RESULT_UNKNOWN)은 전체 실패(PM 72차, 60차 결정 대체)도 부분 분석(71차, system_partial)도 면제 후보다.
+# 실패(원인 불명 예외, error 없음, 고객 귀책)는 면제하지 않는다. 실행 중 한도 도달(LLM_BUDGET_EXCEEDED)로
+# 전체가 실패한 작업도 필수 판정을 하나도 주지 못했으므로 면제 후보다(PM12200 2.3절, L-2·L-3 의 차감 대체). 공급자 응답 유실(LLM_RESULT_UNKNOWN)은 전체 실패(PM 72차, 60차 결정 대체)도 부분 분석(71차, system_partial)도 면제 후보다.
 # 하루 상한(DAILY_FAULT_EXEMPT_MAX)은 다른 서버 귀책과 함께 쓴다. 한도 도달이 섞이면 워커가 LLM_BUDGET_EXCEEDED 로 적는다. "BUDGET_"·"HALTED" 는 dispatcher 가 실행 전에 거부한 것(분석 안 함)
 # 필수 분석이 일시 장애로 전부 실패: 전에는 partial(변환 불가)로 면제 후보였다 → failed 로 바뀐 뒤에도 자격만 잇는다(PM 2026-12-23).
 # 워커 문구와 글자가 같아야 한다. 그 밖의 LLM_* 실패는 전처럼 차감
-KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: 전 항목 미판정", "LLM_RESULT_UNKNOWN: ")
-SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + ("리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
+KEPT_EXEMPT_PREFIXES = ("LLM_BUDGET_EXCEEDED: ", "LLM_RESULT_UNKNOWN: ")
+SERVER_CONFIG = "서버 설정 오류"   # PM12100 4.4절: 워커가 분석을 시작하기 전에 허용되지 않은 서버 설정값으로 멈춤. worker.SERVER_CONFIG 와 글자가 같아야 한다
+SYSTEM_FAULT_PREFIXES = KEPT_EXEMPT_PREFIXES + (SERVER_CONFIG, "리포트 3종 중 누락", "S3 업로드 실패", "판정 누락", "BUDGET_", "HALTED", "워커 시작 실패", "재투입 실패",
                          "대기열에서 처리되지 않음", "대기열 지연 한도 초과", "실행 시간 초과", "디스패치 중단", "제한 시간",
                          "태스크 중지 요청", "Gemini 일시 장애",
                          "JOB_NOT_FOUND: 예산 확인",   # L-1(PM 6차): 실행 전 거부의 나머지 코드(dispatcher "<코드>: 예산 확인에서 실행 거부")
@@ -168,7 +171,7 @@ KEYWORD_MSG = {k: v + KEYWORD_CAUTION for k, v in {
     "unknown": "키워드 검사 여부를 확인할 수 없습니다."}.items()}
 # 화면 글자를 일부만 읽었을 때(PM 84차). 엔진 PDF·MD 의 문장과 글자까지 같아야 한다 — 보조 문구가 이미 들어 있어 덧붙이지 않는다
 KEYWORD_MSG["screen_partial"] = "화면 글자는 일부 장면에서만 확인했습니다. 확인하지 못한 화면 글자가 안전하다는 뜻은 아닙니다."
-OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary", "keyword_check"}
+OPTIONAL_TOP_KEYS = {"screen_coverage", "low_notes", "check_notes", "undecided_notes", "check_summary", "keyword_check", "input_notes"}
 # PM 74차 3절: 등급은 SAFE 그대로 두고 따로 알리는 낮은 위험. confirmed = 직접 근거, check = 간접 근거·사람 확인(확정 위험이라고 쓰지 않는다). 문장은 PM 75차 확정
 LOW_NOTE_MSG = {"confirmed": "위험 등급에는 해당하지 않지만, 확인해 볼 만한 표현이나 장면이 있습니다. 표시된 구간을 확인해 주세요.",
                 "check": "근거가 충분하지 않아 위험으로 판단하지 않았습니다. 필요하면 표시된 구간을 직접 확인해 주세요."}
@@ -177,6 +180,9 @@ UNREAD_REASON = "판정 결과 일부를 읽지 못함"   # 엔진 risk_labels.U
 UNDECIDED_MSG = {"speech_failed": "영상 속 말을 판정하지 못했습니다. 확인하지 못한 말이 안전하다는 뜻은 아닙니다.",   # 말 판정이 모두 실패한 결과에만(PM 89차 2절)
                  "speech": "일부 발화를 판정하지 못했습니다. 판정하지 못한 발화가 안전하다는 뜻은 아닙니다.",
                  "screen": "일부 화면을 판정하지 못했습니다. 판정하지 못한 화면이 안전하다는 뜻은 아닙니다."}
+# 파일 때문에 알릴 것(PM11900 7·8절 확정 문장). 엔진 risk_labels.INPUT_NOTES, 웹과 글자까지 같다
+INPUT_NOTE_MSG = {"damage_check": "파일의 일부 검사 상태를 확인하지 못했습니다. 검사하지 못한 구간이 안전하다는 뜻은 아닙니다.",
+                  "audio_tracks": "여러 음성 트랙 중 한 개의 트랙을 분석했습니다. 나머지 음성 트랙은 검사 결과에 포함되지 않습니다."}
 # 히트에 덧붙는 안내(PM 80차 확정 문장). 엔진 PDF·MD 의 COUNT_NOTE_KO·TIME_NOTE_KO 와 글자까지 같다
 CHECK_NOTE_MSG = {"count_unknown": "위험 표현의 발생 횟수를 정확히 확인하지 못했습니다. 해당 내용을 직접 확인해 주세요.",
                   "time_unknown": "정확한 발생 시각을 확인하지 못했습니다.",
@@ -434,7 +440,7 @@ def _suggest(rule, level, location, needs_review) -> dict:
 
 
 def _item_status(code, v, copyright_status, gaps=False, visual=False) -> tuple:
-    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 전사 못 한 구간 있음(R4). visual = 이 항목의 화면 라벨을 보지 못함(E-3·E-4)."""
+    """§3-6 ①~⑨, 처음 맞는 규칙 하나. gaps = 말을 다 듣지 못함(R4, _unheard). visual = 이 항목의 화면 라벨을 보지 못함(E-3·E-4)."""
     st, why = v.get("status"), v.get("status_reason")
     if st == "NOT_CHECKED":
         if why not in NOT_CHECKED_RULE:
@@ -577,7 +583,7 @@ def _visual(scoring, version) -> tuple:
     항목 코드가 계약 15개 밖이면 어느 항목인지 모른다 → 영향 범위 모름(E-4 보수 판정)."""
     visual = scoring.get("visual")
     status = visual.get("status") if isinstance(visual, dict) else None
-    if visual is not None and (version != "risk-labels/v2.4.2" or status not in VISUAL_STATUS):
+    if visual is not None and (version not in SCREEN_VERSIONS or status not in VISUAL_STATUS):
         raise ConversionError("visual 형식")
     expect = {"failed": "evaluation_failed", "budget_exceeded": "budget_exceeded", "no_frames": "no_frames", "ok": "screen_not_read"}.get(status)
     items = set()
@@ -589,7 +595,7 @@ def _visual(scoring, version) -> tuple:
                 and all(isinstance(x, str) for x in vu["labels"])):
             raise ConversionError(f"{code}: visual_unchecked 가 화면 분석 상태와 맞지 않음")
         items.add(code)
-    items |= _screen_off(scoring) if version == "risk-labels/v2.4.2" else set()
+    items |= _screen_off(scoring) if version in SCREEN_VERSIONS else set()
     if status != "ok" and any(isinstance(h, dict) and h.get("location") == "frame" for h in scoring.get("hits") or []):
         raise ConversionError("화면 분석이 끝나지 않았는데 화면 히트가 있음")
     unscoped = status in VISUAL_FAILED and not items
@@ -636,10 +642,16 @@ def _axis(axis, items, unexplained=False) -> dict:
             "driving_items": [i["code"] for i in mine if top in RISKY and i["level"] == top]}
 
 
+LENGTH_MISMATCH_SEC = 2   # worker.py 와 같은 값
+
+
 def _video(job, report, job_result) -> dict:
     d = (report.get("meta") or {}).get("duration_sec") if isinstance(report.get("meta"), dict) else None
     if not _num(d) or job_result.get("length_mismatch"):   # 엔진이 길이를 잘못 읽었다(N-002) — 워커가 잰 값을 보인다
         d = job_result.get("duration_sec")
+    else:   # 파일에 적힌 길이가 실제보다 짧다 — 엔진이 그 뒤에서 못 들은 소리를 찾았으면 소리가 끝나는 곳까지다(N-002, PM11800 8절)
+        ends = [g["end"] for g in report["risk_scoring"].get("transcript_gaps") or [] if isinstance(g, dict) and _num(g.get("end"))]
+        d = max([d, *(e for e in ends if e > d + LENGTH_MISMATCH_SEC)])
     return {"input_name": job.get("input_name"), "duration_sec": d if _num(d) else None, "source_id": None}
 
 
@@ -769,6 +781,12 @@ def build(job: dict, report: dict, job_result: dict) -> dict:
     return _public(build_internal(job, report, job_result))
 
 
+def _unheard(scoring: dict):
+    """말을 다 들었다고 할 수 없는 까닭: 전사 누락, 또는 끝내지 못한 손상 검사·듣지 않은 음성 트랙(엔진 speech_unverified, PM11900 7·8절).
+    뒤의 둘은 확인된 누락이 아니다 — SAFE 는 거두되 한도는 그 까닭이 없을 때와 같게 둔다(_suspected 와 같은 원칙)."""
+    return scoring.get("transcript_gaps") or scoring.get("speech_unverified")
+
+
 def _suspected(gap) -> bool:
     """확인되지 않은 전사 누락인가: 소리는 있는데 받은 말이 오래 없음(transcript_skipped), 또는 이웃 조각의 전사만 근거인 누락(neighbor_heard).
     이웃 조각만으로는 면제하지 않는다(PM 101차 2절 4항). 엔진 5fa9d61 은 이것을 transcript_truncated 로 적으므로 cause 도 본다.
@@ -784,6 +802,22 @@ def _lone_signal(scoring: dict) -> set:
             and v.get("judged_level") == "SAFE" and v.get("hold_count")}
 
 
+def _withheld_for_c(out: dict, report: dict) -> set:
+    """소리만 있는 파일에서 기록용 C 축의 답만 잃어 등급을 거둔 A·B 항목(item_id). 말은 다 판정했지만 고객은 그 A·B 결과를 받지 못했다 → 면제한다(PM12200 2.5절).
+    영향 범위를 몰라 거둔 결과(undecided)에는 쓰지 않는다."""
+    scoring = report["risk_scoring"]
+    scan, items = scoring.get("scan_scope"), scoring["items"]
+    speech = scan.get("speech") if isinstance(scan, dict) else None
+    if not (_sound_only(report) and isinstance(speech, dict) and speech.get("status") == "partial" and speech.get("failed_axes") == ["C"]):
+        return set()
+    mine = {ITEM_ID[c]: c for c, v in items.items() if c[0] in AXIS_NAME and c != "B03" and v.get("status") == "CHECKED" and not v.get("hold_count")}
+    if any(s["scope"] == "undecided" and s["item_id"] in mine for s in out["check_summary"]["item_scopes"]):
+        return set()
+    heard, unasked = {**scan, "speech": {"status": "checked"}}, _required_missing(scoring, True)
+    return {i["item_id"] for i in out["items"] if i["item_id"] in mine and i["check_reason"] == "undetermined"
+            and _item_scope({**i, "code": mine[i["item_id"]], "check_status": "checked"}, items[mine[i["item_id"]]], unasked, heard, "no_screen", "full") == "full"}
+
+
 def _for_quota(out: dict, report: dict) -> dict:
     """한도를 판단할 때만 쓰는 결과: 아래 까닭만으로 못 끝낸 것으로 둔 항목을 그 까닭이 없을 때의 상태로 되돌린다. 고객에게 보이는 결과는 바꾸지 않는다.
     - 누락 의심(_suspected): 확인된 사실이 아니라서 차감도 면제도 바꾸지 않는다(PM 100차 1절). 확인된 누락이 하나라도 섞였으면 그대로다.
@@ -793,7 +827,9 @@ def _for_quota(out: dict, report: dict) -> dict:
     gaps, code = scoring.get("transcript_gaps") or [], {v: k for k, v in ITEM_ID.items()}
     unsure = {u["item"] for u in (scoring.get("visual") or {}).get("uncertain") or [] if isinstance(u.get("item"), str)}
     half = (_half_seen(report) | _screen_off(scoring)) - unsure   # 모델이 판정 불가로 답한 항목은 화면을 다 봤어도 미완료다
-    back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete" and gaps and all(map(_suspected, gaps))
+    # 말을 다 들었다고 못 하는 까닭과 화면 실패가 겹친 항목은 앞의 까닭만 적힌다 → 화면 실패는 그대로 미완료다
+    blind = set() if gaps or not scoring.get("speech_unverified") or _sound_only(report) else _visual(scoring, _check_version(report))[1] - half
+    back = {i["item_id"] for i in out["items"] if i["check_reason"] == "transcript_incomplete" and all(map(_suspected, gaps)) and code[i["item_id"]] not in blind
             or i["check_reason"] == "visual_incomplete" and code[i["item_id"]] in half
             or i["check_reason"] == "pending_review" and code[i["item_id"]] in _lone_signal(scoring)}
     if not back:
@@ -808,7 +844,8 @@ def _for_quota(out: dict, report: dict) -> dict:
 
 
 def _lost_only_c(report: dict) -> bool:
-    """잃은 응답이 기록용 C축의 판정(또는 거기에 Tier2 까지)뿐이라고 엔진이 적었나(PM 108차). 하나라도 축을 모르거나 다른 단계면 False."""
+    """잃은 응답이 기록용 C축의 판정(또는 거기에 Tier2 까지)뿐이라고 엔진이 적었나(PM 108차). 하나라도 축을 모르거나 다른 단계면 False.
+    Tier2 까지 잃었는지는 부르는 쪽이 _tier2_down 으로 따로 본다."""
     meta = report["meta"] if isinstance(report.get("meta"), dict) else {}
     events = meta.get("llm_result_unknown")
     if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
@@ -818,18 +855,121 @@ def _lost_only_c(report: dict) -> bool:
         {**report, "meta": {**meta, "llm_result_unknown": rest}}, "llm_result_unknown", False, False) == {"tier2"})
 
 
+def _failed_answers(report: dict) -> tuple:
+    """엔진이 적은 못 받은 답(meta.llm_result_unknown)과 받았지만 깨지거나 잘려 읽지 못한 답(meta.llm_answer_unusable) → (잃은 것, 못 읽은 것) 목록.
+    칸이 없거나(옛 엔진) 모르는 모양이면 뺀다 — 이유 문장으로 짐작하지 않는다."""
+    meta = report["meta"] if isinstance(report.get("meta"), dict) else {}
+    lost, bad = ([e for e in v if isinstance(e, dict)] if isinstance(v := meta.get(k), list) else [] for k in ("llm_result_unknown", "llm_answer_unusable"))
+    return lost, [e for e in bad if e.get("cause") in ("cut", "damaged")]
+
+
+TIER2_CAUSES = {"request_invalid", "auth", "provider", "budget", "lost", "cut", "damaged", "not_sent", "input", "undecided"}   # 엔진 two_tier.adjudicated[].fail_cause(PM12300 4절). 그 밖은 unknown
+
+
+def _tier2_required(report: dict) -> bool | None:
+    """끝내지 못한 Tier2 가 필수였나. 엔진이 적은 값(risk_scoring.tier2_hold.required)을 그대로 믿는다. None = 적지 않던 엔진."""
+    hold = report["risk_scoring"].get("tier2_hold")
+    return hold["required"] if isinstance(hold, dict) and type(hold.get("required")) is bool else None
+
+
+def _tier2_causes(report: dict) -> set:
+    """판정하지 못한 Tier2 문장의 까닭. 없으면 빈 집합. undecided = 답은 왔는데 모델이 판정하지 못했다고 한 것(PM12400 4절: 이것도 필수 검사 미완료다).
+    엔진이 fail_cause 를 적지 않던 결과는 예산 거절·응답 기록으로 찾고, 호출 실패라는 것만 알면 unknown 이다. HTTP 코드로 고객 책임(input)을 짐작하지 않는다."""
+    two = report.get("two_tier")
+    rows = two.get("adjudicated") if isinstance(two, dict) else None
+    rows = [a for a in rows if tier2_held_entry(a)] if isinstance(rows, list) else []
+    told = {a["fail_cause"] if isinstance(a["fail_cause"], str) and a["fail_cause"] in TIER2_CAUSES else "unknown" for a in rows if a.get("fail_cause") is not None}
+    if told or type(_tier2_required(report)) is bool:   # 까닭을 적는 엔진이다
+        return told
+    found = {"budget"} if any(a.get("hold_reason") == "budget_exceeded" for a in rows) else set()
+    if _tier2_unsure(report)[0]:
+        lost, bad = _failed_answers(report)
+        found |= {"lost" for e in lost if e.get("stage") == "tier2"} | {e["cause"] for e in bad if e.get("stage") == "tier2"}
+    # 옛 엔진의 _tier2_hold 는 실패한 줄마다 이 고정 문구로 시작하는 글을 적는다
+    return found or ({"unknown"} if any(str(a.get("rationale")).startswith("Tier2 호출 실패") for a in rows) else {"undecided"} if rows else set())
+
+
+def _tier2_down(report: dict, risky: bool) -> bool:
+    """필수 Tier2 판정을 끝내지 못했나. 고객 입력 탓이라는 근거(input)만 있으면 아니다. 까닭을 모르는 것은 차감하지 않는다(PM12300 4절).
+    옛 엔진은 필수였는지 적지 않는다. 그때는 확인한 A·B 위험이 없을 때만 필수로 본다(PM12200 2.2절): 그 엔진은 유효한 A·B 히트가 0건일 때만 Tier2 답으로 SAFE 를 거두고
+    (risk_labels.withhold_unmatched_tier2), 하나라도 있으면 A·B 판정에 쓰지 않는다. 상한을 넘어 묻지 못한 문장은 줄이 없으므로 엔진의 표시로만 안다."""
+    need, causes = _tier2_required(report), _tier2_causes(report)
+    return causes != {"input"} and (need if need is not None else bool(causes) and not risky)
+
+
+def quota_unclear(report: dict) -> bool:
+    """Tier2 가 이유를 모르는 실패로 끝났나 — 차감하지 않고 서버 기록에만 남겨 사람이 확인한다(PM12300 4절)."""
+    return isinstance(report, dict) and isinstance(report.get("risk_scoring"), dict) and "unknown" in _tier2_causes(report)
+
+
+def _withhold_lost_tier2(report: dict) -> dict:
+    """필수 Tier2 판정을 끝내지 못했으면 말로 본 A·B 항목의 SAFE 를 거둔 사본을 낸다(PM12300 6절, PM12400 4절). 새 엔진은 스스로 거둔다 — 거두지 않던 엔진의 결과를 같은 모양으로 읽는다.
+    저장된 리포트, 위험 등급, 화면만 본 항목, 저작권(B03)은 그대로다. 말을 다 못 들은 결과는 그 까닭으로 이미 SAFE 를 거뒀다. 모양이 다른 리포트는 뒤의 형식 검사에 맡긴다."""
+    scoring = report.get("risk_scoring")
+    items, hits = (scoring.get("items"), scoring.get("hits")) if isinstance(scoring, dict) else (None, None)
+    if not isinstance(items, dict) or not isinstance(hits, list) or _unheard(scoring):
+        return report
+    need = _tier2_required(report)
+    if need is None:   # 엔진이 적지 않았으면 유효한 A·B 히트가 없을 때만 필수다
+        need = bool(_tier2_causes(report)) and not any(
+            isinstance(h, dict) and h.get("counted") is True and str(h.get("item"))[:1] in AXIS_NAME for h in hits) and not any(
+            c[:1] in AXIS_NAME and c != "B03" and isinstance(v, dict) and v.get("level") in RISKY for c, v in items.items())
+    if not need:
+        return report
+
+    def spoken(v):
+        seen = v.get("checked_labels")
+        return not isinstance(seen, list) or any(x not in SCREEN_LABELS for x in seen)   # 본 기록이 없으면 말로 봤다고 본다
+    only = _tier2_unsure(report)[1]   # 엔진이 어느 항목인지 적었으면 그것만
+    held = {c for c, v in items.items() if c[:1] in AXIS_NAME and c != "B03" and (only is None or c in only) and isinstance(v, dict) and v.get("status") == "CHECKED"
+            and v.get("level") == "SAFE" and spoken(v)}
+    gone = {c: dict(v, status="UNCERTAIN", level="UNKNOWN", judged_level="SAFE") if c in held else v for c, v in items.items()}
+    return {**report, "risk_scoring": {**scoring, "items": gone}} if held else report
+
+
+def _required_down(out: dict, report: dict) -> bool:
+    """필수 A·B 판정(말의 A·B 축, 그 항목들의 화면 판정)을 서버 쪽 실패로 끝내지 못했나(PM12100 4.2·4.3절, PM12200 2.1·2.3·2.6절).
+    판정 호출이 실패했거나 예산이 거절했다고 엔진이 항목에 적었으면 그것으로 안다. 답을 잃었거나 못 읽어 판정 불가로 남은 항목은 답의 기록도 있어야 한다 —
+    답 일부가 깨졌어도 항목을 다 판정했으면 False. 전사 누락·사람 확인 대기·모델의 판정 불가, 기록용 C, 저작권(B03)은 세지 않는다."""
+    eng, code = report["risk_scoring"]["items"], {v: k for k, v in ITEM_ID.items()}
+    if any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["check_status"] in INCOMPLETE
+           and _system_undecided(code[i["item_id"]], eng[code[i["item_id"]]], report["risk_scoring"], False) for i in out["items"]):
+        return True
+    left = {i["axis"] for i in out["items"] if i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["check_reason"] in ("evaluation_failed", "undetermined")}
+    unseen = any(ITEMS[c][0] in AXIS_NAME and c != "B03" for c in _visual(report.get("risk_scoring") or {}, _check_version(report))[1])
+    lost, bad = _failed_answers(report)
+    axes = [e.get("axis") for e in lost + bad if e.get("stage") == "risk"]
+    # 깨진 줄이 다른 축의 항목을 가리킬 수 있다 → 엔진이 '읽지 못함'으로 적은 A·B 항목은 어느 축의 답이었는지 묻지 않는다
+    unread = any(e.get("stage") == "risk" for e in bad) and any(ITEMS[c][0] in AXIS_NAME and v.get("status") == "UNCERTAIN" and v.get("status_reason") == UNREAD_REASON
+                                                                 for c, v in report["risk_scoring"]["items"].items() if c in ITEMS)
+    return unread or any(a == "visual" and bool(left or unseen) or a in ("A", "B") and a in left for a in axes)
+
+
+def _speech_lost(report: dict) -> bool:
+    """필수 검사인 말을 시스템 쪽 실패(전사 호출 실패·잘림·미전송)로 못 들은 구간이 있나(PM12300 5절). 시간 오차는 엔진이 누락으로 적지 않는다.
+    누락 의심(_suspected)과 파일 쪽 문제(audio_unreadable)는 아니다."""
+    gaps = report["risk_scoring"].get("transcript_gaps") or []   # build 가 목록임을 확인했다
+    return any(isinstance(g, dict) and g.get("reason") == "transcript_truncated" and not _suspected(g) for g in gaps)
+
+
 def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool:
-    """build 가 낸 부분 분석(out)이 시스템 원인으로 미완료인가 — 공급자 응답 유실, 또는 저작권 검사만 시스템 원인으로 못 끝냄.
-    저작권만 못 끝냈을 때는 유효한 A·B 판정이 하나라도 있으면 False(PM 92차). 응답 유실 예외는 그대로다(87차) — 말을 모두 못 봤고 화면 위험만 준 결과는 뺀다(91차 C25).
-    한도 도달과 입력 문제가 섞였거나, 못 끝낸 까닭을 모르면 False(보통의 부분 분석 — 차감)."""
+    """build 가 낸 부분 분석(out)이 시스템 원인으로 미완료인가 — 공급자 응답 유실, 깨지거나 잘린 필수 답, 또는 저작권 검사만 시스템 원인으로 못 끝냄.
+    필수 A·B 판정을 못 끝냈으면 다른 축에서 위험을 찾았어도 True, 기록용 C 만 못 끝냈으면 위험이 없어도 False(PM12100 4.1·4.2절).
+    저작권만 못 끝냈을 때는 유효한 A·B 판정이 하나라도 있으면 False(PM 92차). 응답 유실 예외는 그대로다(87차).
+    필수인 말을 시스템 실패로 못 들은 구간이 있으면 위험을 찾았어도 True(PM12300 5절).
+    필수 판정을 못 끝낸 것이 먼저다: 예산 한도 도달이나 선택 검사 실패가 겹쳐도 면제한다(PM12200 2.3·2.7절). 입력 문제가 섞였거나, 못 끝낸 까닭을 모르거나,
+    필수 판정은 끝났고 선택 호출만 예산으로 멈췄으면 False(보통의 부분 분석 — 차감)."""
     if out["status"] != "partial":
         return False
+    if _speech_lost(report) or _withheld_for_c(out, report):
+        return True
     out = _for_quota(out, report)
     err, meta, why = str(job.get("error") or ""), report.get("meta") or {}, job_result.get("copyright_fail_reason")
-    # PM 91차 C25: 말 판정이 모두 실패했어도 화면에서 확인한 위험을 준 결과는 차감한다(응답 유실이 겹쳐도)
-    if _speech_failed(report.get("risk_scoring") or {}) and any(h["axis"] in AXIS_NAME and h["item_id"] != ITEM_ID["B03"]
-                                                                  and any(o["location"] == "frame" for o in h["occurrences"]) for h in out["hits"]):
-        return False
+    budget = err.startswith("LLM_BUDGET_EXCEEDED") or bool(meta.get("llm_budget_exceeded"))
+    # PM12100 4.2절: 필수 판정을 못 끝냈으면 화면 위험이나 저작권 미완료가 함께 있어도 면제한다
+    risky = any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"])
+    if _required_down(out, report) or _tier2_down(report, risky):
+        return True
     cov = out["coverage"]
     # 음악 검사를 못 해 저작권 SAFE 를 거둔 것은 면제 까닭이 아니다(응답 유실 면제는 그대로)
     withdrawn = job_result.get("copyright_ok") is True and (_sound_only(report) or _music_gap(report.get("copyright")) == "failed")
@@ -841,20 +981,23 @@ def system_partial(job: dict, out: dict, job_result: dict, report: dict) -> bool
     # 기록용 C 항목의 미완료만 겹친 것도 차감한다(PM 106차 3항). 엔진이 A·B 축을 모두 마쳤다고 적었을 때만 — 화면 일부 미검사, 저작권 실패, 기록 없음은 전처럼 면제
     scoring = report.get("risk_scoring") or {}
     axes = scoring.get("axes") if isinstance(scoring.get("axes"), dict) else {}
-    failed, lone = scoring.get("failed_axes") or [], set() if scoring.get("transcript_gaps") else _lone_signal(scoring) | _screen_off(scoring)
+    gaps = scoring.get("transcript_gaps")
+    failed, lone = scoring.get("failed_axes") or [], set() if gaps else _lone_signal(scoring) | _screen_off(scoring)
+    # speech_unverified 만으로 미완료인 축은 엔진이 항목을 적지 않는다(incomplete_items 가 빔) — 한도에서는 마친 축이다
+    noted = not gaps and bool(scoring.get("speech_unverified"))
     # 표시만 거둔 항목(_lone_signal·_screen_off)뿐인 축은 마친 것으로 본다. 전사 누락이 있으면 축은 그것만으로도 미완료다
-    ab_done = all(isinstance(axes.get(a), dict) and (axes[a].get("incomplete") is False or a not in failed and bool(axes[a].get("incomplete_items"))
-                                                      and lone.issuperset(axes[a]["incomplete_items"])) for a in AXIS_NAME)
+    ab_done = all(isinstance(axes.get(a), dict) and (axes[a].get("incomplete") is False or a not in failed and (bool(axes[a].get("incomplete_items")) or noted)
+                                                      and lone.issuperset(axes[a].get("incomplete_items") or ())) for a in AXIS_NAME)
     c_only = bool(cov["reference_incomplete_items"]) and not missing and not _half_seen(report) and ab_done
     only_lone = bool(lone) and ab_done and not failed and not missing and not cov["reference_incomplete_items"] and not _half_seen(report)
-    more = scoring.get("evaluation_status") != "ok" and not scoring.get("transcript_gaps") and not c_only and not only_lone
-    # 잃은 응답이 기록용 C축인 것도 같다(PM 108차) — 엔진이 어느 축인지 적었을 때만. 축 기록이 없으면(옛 엔진) 면제 그대로
-    if not more and not set(missing) - {ITEM_ID["B03"]} \
-            and (_proven_stages(report, "llm_result_unknown", False, False) == {"tier2"} or c_only and _lost_only_c(report)) \
-            and any(i["axis"] in AXIS_NAME and i["item_id"] != ITEM_ID["B03"] and i["level"] in RISKY for i in out["items"]):
+    more = scoring.get("evaluation_status") != "ok" and not _unheard(scoring) and not c_only and not only_lone
+    # 잃은 응답이 기록용 C축뿐이면 위험이 없어도 차감한다(PM 108차, PM12100 4.1절) — 엔진이 어느 축인지 적었을 때만. 축 기록이 없으면(옛 엔진) 면제 그대로.
+    lost_c = c_only and _lost_only_c(report)
+    if not more and not set(missing) - {ITEM_ID["B03"]} and (
+            lost_c or risky and _proven_stages(report, "llm_result_unknown", False, False) == {"tier2"}):
         return False
     if err.startswith("LLM_RESULT_UNKNOWN") or meta.get("llm_result_unknown"):
-        return not (err.startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded"))
+        return not budget
     return (missing == [ITEM_ID["B03"]] and not cov["reference_incomplete_items"] and not _valid_ab(out, report)
             # 항목에 드러나지 않는 미완료(예산·Tier2 보류)는 워커 문구에만 있다. B03 하나가 판정 불가일 때의 문구만 받는다
             and (not err or err.startswith("NATAM 일부 미검사")) and TIER2_HELD not in err)
@@ -865,7 +1008,8 @@ def _system_undecided(code: str, v: dict, scoring: dict, cut: bool) -> bool:
     장르 실패와 모델의 판정 불가가 한 항목에 겹치면 True 다: 장르 실패만으로도 그 항목은 유효하지 않다."""
     genre, axes = scoring.get("genre_status"), scoring.get("failed_axes")
     missing = genre.get("unchecked_labels") if isinstance(genre, dict) and genre.get("status") == "failed" else None
-    return (v.get("status_reason") == "evaluation_failed" or v.get("status") != "UNCERTAIN" and (v.get("visual_unchecked") or {}).get("reason") == "evaluation_failed"
+    down = ("evaluation_failed", "budget_exceeded")   # 엔진 risk_labels.FAILED_REASONS: 판정 호출이 실패했을 때만 쓴다
+    return (v.get("status_reason") in down or v.get("status") != "UNCERTAIN" and (v.get("visual_unchecked") or {}).get("reason") in down
             or isinstance(axes, list) and code[0] in axes or isinstance(missing, dict) and code in missing
             or cut and v.get("status") == "CHECKED")   # 엔진은 나머지를 다 봤고, 전사 응답이 잘린 구간 때문에 등급을 거뒀다
 
@@ -884,18 +1028,16 @@ def _valid_ab(out: dict, report: dict) -> bool:
 def no_valid_judgment(job: dict, out: dict, report: dict) -> bool:
     """build 가 낸 부분 분석(out)이 시스템 원인으로 유효한 A·B 위험 판정을 하나도 주지 못했나 — 일일 한도 면제 후보(PM 83·86차).
     판정하지 못한 항목 모두에 시스템 실패 기록이 있어야 한다. 입력 문제(전사 응답 잘림이 아닌 빈 구간)·모델의 판정 불가·
-    실행 중 한도 도달(PM 결정 전)·원인 기록 없음이 섞이면 전처럼 차감한다. 공급자 응답 유실은 system_partial 이 다룬다.
+    원인 기록 없음이 섞이면 전처럼 차감한다. 예산 한도 도달이 겹친 것은 막지 않는다(PM12200 2.3절). 공급자 응답 유실은 system_partial 이 다룬다.
     저작권 등급만 나온 결과도 면제 후보다(PM 84차, 86차의 '기존 정책 유지' 대체)."""
     out = _for_quota(out, report)
     if out["status"] != "partial" or _valid_ab(out, report):
         return False
     scoring, code = report["risk_scoring"], {v: k for k, v in ITEM_ID.items()}
-    meta = report["meta"] if isinstance(report.get("meta"), dict) else {}   # 여기서 예외가 나면 API 가 변환 불가로 보고 면제한다
     eng, mine = scoring["items"], [(code[i["item_id"]], i) for i in out["items"] if i["axis"] in AXIS_NAME]
     undecided = [c for c, i in mine if c != "B03" and (i["check_status"] in INCOMPLETE or i["level"] is not None)]
     gaps = [g for g in scoring.get("transcript_gaps") or [] if not _suspected(g)]   # build 가 목록임을 확인했다
-    if str(job.get("error") or "").startswith("LLM_BUDGET_EXCEEDED") or meta.get("llm_budget_exceeded") \
-            or not all(isinstance(g, dict) and g.get("reason") == "transcript_truncated" for g in gaps):
+    if not all(isinstance(g, dict) and g.get("reason") == "transcript_truncated" for g in gaps):
         return False
     return bool(undecided) and all(_system_undecided(c, eng[c], scoring, bool(gaps)) for c in undecided)
 
@@ -966,7 +1108,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         m = report["meta"]
         back = {k: [*(m.get(k) or []), *bad] for k in ("llm_budget_exceeded", "llm_result_unknown") if (bad := split_optional(m, k)[1])}
         report = {**report, "meta": {**m, **back}}
-    report = _hold_unverified(report)
+    report = _withhold_lost_tier2(_hold_unverified(report))
     scoring = report["risk_scoring"]
     b03 = (scoring.get("items") or {}).get("B03")
     if isinstance(b03, dict) and b03.get("level") == "SAFE" and (_sound_only(report) or _music_gap(report.get("copyright")) == "failed") and _copyright(job, report, job_result)["status"] == "failed":
@@ -981,6 +1123,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     # 목록·축 표시의 형식이 다르거나 서로 어긋나면 추정하지 않는다
     if not isinstance(gaps, list) or any(f is not None and type(f) is not bool for f in flags) or any(f is True for f in flags) != bool(gaps):
         raise ConversionError("transcript_gaps 형식")
+    unheard = bool(_unheard(scoring))
     eng = scoring.get("items")
     if not isinstance(eng, dict) or set(eng) != set(ITEMS):
         raise ConversionError("항목 집합이 계약 15개와 다름")
@@ -992,14 +1135,14 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     sound_only = _sound_only(report)
     if sound_only:
         vis_items, visual_unscoped = set(), False   # 원래 화면이 없는 파일이다 — 화면을 못 본 실패가 아니다(PM 84차 2절). 기록이 없으면 실패로 둔다
-    hits = _hits(job["id"], scoring, version == "risk-labels/v2.4.2")
+    hits = _hits(job["id"], scoring, version in SCREEN_VERSIONS)
 
     items = []
     for code, (axis, name) in ITEMS.items():
         v = eng[code]
         if not isinstance(v, dict):
             raise ConversionError(f"{code}: 항목 형식")
-        cs, reason = _item_status(code, v, copyright_["status"], bool(gaps), code in vis_items)
+        cs, reason = _item_status(code, v, copyright_["status"], unheard, code in vis_items)
         lv = v.get("level") if v.get("level") in LEVELS else None   # UNKNOWN·null·N/A → null
         if cs in ("unsupported", "not_requested", "failed", "pending_review") or (cs == "undetermined" and lv not in RISKY):   # SAFE → null
             lv = None
@@ -1042,7 +1185,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     c_only_record = job["status"] == scoring["evaluation_status"] == "ok" or err.startswith("PARTIAL_RECORD_ONLY") or (err.startswith("NATAM 일부 미검사") and meta.get("natam_failed_axes") == ["C"])
     late = {i["code"] for i in items if i["code"] in late and i["check_reason"] == "visual_incomplete"}
     known, known_c = ([i for i in rows if i["code"] not in late] for rows in (incomplete, reference))
-    reference_only = bool(known_c) and not known and not gaps and c_only_record
+    reference_only = bool(known_c) and not known and not unheard and c_only_record
     # 워커는 한도·응답 불명확으로 partial 이라는데 그 사유가 붙은 항목이 없다(보류·보정 단계) — 다른 사유 항목이 있어도 남은 축을 믿지 않는다
     # PM 2026-12-21: 교정·Tier2 단계의 예산 소진은 위험 항목 판정에 영향이 없다 → 등급·항목 보존, 상태는 partial.
     # 소진 단계는 추론하지 않고 리포트의 명시 기록으로만 정한다 — 확인이 안 되면 아래 hidden(불완전 분석) 그대로
@@ -1072,7 +1215,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     def explained(x):
         rows = x.get("incomplete_items") if isinstance(x, dict) else None
         return isinstance(x, dict) and (x.get("incomplete") is False or x.get("incomplete") is True and isinstance(rows, list)
-                                        and bool(rows or gaps) and settled.issuperset(c for c in rows if isinstance(c, str)))
+                                        and bool(rows or unheard) and settled.issuperset(c for c in rows if isinstance(c, str)))
     ab_done = scoring["evaluation_status"] == "ok" or bool(known or known_c) and all(explained(axes.get(a)) for a in AXIS_NAME)
     # 응답 유실은 다른 단계뿐인데 판정 실패 사유가 붙은 항목이 있다: 엔진이 통째로 실패했다고 적은 축(natam_failed_axes)의 항목뿐이면
     # 그 축만 못 끝낸 것이다 — 마친 축의 판정은 남긴다(PM 106차 1항. 유실 뒤 새 유료 호출을 멈춰 남은 축을 못 부른 결과가 이 모양이다)
@@ -1088,7 +1231,7 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
     held_only = err.startswith(TIER2_HELD) and not checks and scoring["evaluation_status"] == "ok" and tier2_unsure
     hidden = (not side_only and any(c != (True, True) for c in checks.values())) or visual_unscoped
     scoped = bool(checks) and not hidden and not side_only   # 미완료가 사유 붙은 항목까지만 — 그 항목이 C 뿐이어도 A·B 는 그대로
-    cut = bool(known or known_c or gaps or job["status"] == "partial"
+    cut = bool(known or known_c or unheard or job["status"] == "partial"
                or scoring["evaluation_status"] == "partial" or checks or side_call or visual_unscoped)
     status = "partial" if cut or late else "ok"
     unexplained = cut and (hidden or (not known and not reference_only and not side_only and not held_only and not scoped))
@@ -1134,12 +1277,14 @@ def build_internal(job: dict, report: dict, job_result: dict) -> dict:
         out["error"]["message"] = COPYRIGHT_TIMEOUT_MSG
     if screen := _screen_coverage(report, vis_status, out["video"]["duration_sec"]):
         out["screen_coverage"] = screen
-    if notes := _low_notes(scoring, version == "risk-labels/v2.4.2"):
+    if notes := _low_notes(scoring, version in SCREEN_VERSIONS):
         out["low_notes"] = notes
-    if notes := _check_notes(scoring, version == "risk-labels/v2.4.2"):
+    if notes := _check_notes(scoring, version in SCREEN_VERSIONS):
         out["check_notes"] = notes
     if undecided := _undecided_notes(scoring, vis_status, tier2_unsure):
         out["undecided_notes"] = undecided
+    if sent := [{"kind": k, "message": m} for k, m in INPUT_NOTE_MSG.items() if k in (scoring.get("input_notes") or [])]:
+        out["input_notes"] = sent
     if keyword := _keyword_check(report):
         out["keyword_check"] = keyword
     out["check_summary"] = _check_summary(out, report, unexplained, withheld)
@@ -1429,6 +1574,7 @@ def _undecided_notes(scoring, visual_status, tier2_held=False) -> list:
     """일부 미판정 안내 → [{kind, message}]. 등급·검사 상태는 바꾸지 않는다. 해당이 없으면 빈 목록(칸을 내지 않는다).
     조건은 엔진 PDF·MD 의 신호 줄(risk_labels.speech_signal·visual_signal)과 같다 — 한쪽만 바꾸면 리포트와 웹이 어긋난다.
     tier2_held = 판정이 끝나지 않은 Tier2 문장이 있다(PM 95차 — 등급은 그대로 두고 알린다).
+    tier2_unmatched = Tier2 는 위험이라 했는데 유효한 위험 라벨이 없어 엔진이 SAFE 를 거뒀다(N-003, PM11800 4절).
     화면을 통째로 못 본 경우는 '일부'가 아니다 — 항목의 visual_incomplete 와 screen_coverage 가 알린다."""
     vis, items = scoring.get("visual") or {}, scoring.get("items") or {}
     held = [h.get("location") == "frame" for h in scoring.get("hits") or [] if isinstance(h, dict) and h.get("status") == "hold"]
@@ -1443,7 +1589,7 @@ def _undecided_notes(scoring, visual_status, tier2_held=False) -> list:
                  for v in items.values())
     lost = _speech_failed(scoring)
     kinds = {"speech_failed": lost,   # 전부 못 한 것을 '일부'라고 하지 않는다
-             "speech": not lost and bool(tier2_held or scoring.get("failed_axes") or scoring.get("transcript_gaps") or unsure or False in held),
+             "speech": not lost and bool(tier2_held or scoring.get("tier2_unmatched") or scoring.get("failed_axes") or _unheard(scoring) or unsure or False in held),
              "screen": visual_status == "ok" and bool(True in held or vis.get("uncertain") or vis.get("held"))}
     return [{"kind": k, "message": UNDECIDED_MSG[k]} for k in UNDECIDED_MSG if kinds[k]]
 

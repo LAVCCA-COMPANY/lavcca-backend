@@ -8,6 +8,10 @@ on:
   push:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "비밀값 검사를 시작할 커밋. main 에서 직접 돌릴 때만 필요(그 뒤에 더해진 커밋을 본다)"
+        required: false
 
 permissions:
   contents: read
@@ -30,14 +34,24 @@ jobs:
       # (과거 이력의 유출은 PM 수용 잔존 위험 — 전체 이력 검사는 매번 실패하므로 하지 않는다). 값은 --redact 로 가린다.
       - name: gitleaks (new commits only, offline container, digest-pinned)
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          MAIN: origin/${{ github.event.repository.default_branch }}
         run: |
           img=ghcr.io/gitleaks/gitleaks@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then range="$HEAD~1..$HEAD"; else range="$BASE..$HEAD"; fi
-          echo "scan range: $range"
+          # 어디부터 볼지 모르면 성공으로 넘기지 않고 여기서 실패한다
+          fail() { echo "::error::비밀값 검사 범위를 정할 수 없음: $1"; exit 1; }
+          [ "$(git rev-parse --is-shallow-repository)" = false ] || fail "이력이 얕음"
+          head=$(git rev-parse --verify --quiet "$HEAD^{commit}") || fail "검사할 커밋이 없음"
+          # 0000… = 첫 push, 빈 값 = 수동 실행, 없는 커밋 = 강제 push 로 사라진 기준 → main 에서 갈라진 곳부터 본다
+          if ! base=$(git rev-parse --verify --quiet "$BASE^{commit}"); then
+            base=$(git merge-base "$MAIN" "$head") || fail "main 과 이어지지 않음"
+            [ "$base" != "$head" ] || fail "main 에서 기준 커밋 없이 실행됨(수동 실행이면 base 를 적는다)"
+          fi
+          range="$base..$head"
+          echo "scan range: $range ($(git rev-list --count "$range") commits)"
           docker run --rm --network none --read-only --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -w /repo \
-            "$img" git . --redact --no-banner --log-opts="$range"
+            "$img" git . --redact --no-banner --log-opts="-m $range"   # -m: 병합하면서만 들어온 내용도 본다
 
       - uses: actions/setup-python@v5
         with:
@@ -52,14 +66,29 @@ jobs:
       - name: pm-gate tests
         run: python -m unittest discover -s .github/pm-gate -p "test_*.py" -v
 
-      - name: Worker tests
-        working-directory: "apps/worker"
-        run: python -m pytest tests -q
+      # 길이 확인·WebM 복구 시험은 실제 ffmpeg 를 쓴다. 결과가 ffmpeg 판에 따라 달라서 배포 이미지와 같은 바탕(Dockerfile 의 FROM)과
+      # 같은 패키지로 돌린다. 러너의 8.0.1 은 멀쩡한 Opus 소리의 끝에서도 오류 한 줄을 찍는다. 바탕이 바뀌면 이 시험도 따라 바뀐다.
+      # 건너뛴 시험이 있으면 성공으로 보지 않는다(N-090: 워커 24건을 건너뛰고도 초록색이었다)
+      - name: Worker tests (base image and ffmpeg of the deployed worker)
+        run: |
+          set -o pipefail   # 시험 실패가 tee 뒤에 가려지지 않게
+          base=$(sed -n 's/^FROM //p' apps/worker/Dockerfile)
+          echo "base image: $base"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo/apps/worker -e PYTHONDONTWRITEBYTECODE=1 "$base" bash -ec '
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+            ffmpeg -version | head -n 1
+            ffprobe -version | head -n 1
+            pip install -q --root-user-action=ignore --disable-pip-version-check --require-hashes -r /repo/requirements-dev.txt
+            python -m pytest tests -q -rs -p no:cacheprovider' | tee "$RUNNER_TEMP/pytest.log"
+          if tail -n 1 "$RUNNER_TEMP/pytest.log" | grep -q ' skipped'; then echo "::error::건너뛴 시험이 있습니다"; exit 1; fi
 
       # 워커 테스트가 실패해도 Lambda 결과는 따로 본다
       - name: Lambda tests
         if: ${{ !cancelled() }}
-        run: python -m pytest apps/lambdas/tests -q
+        run: |
+          set -o pipefail
+          python -m pytest apps/lambdas/tests -q -rs | tee "$RUNNER_TEMP/pytest.log"
+          if tail -n 1 "$RUNNER_TEMP/pytest.log" | grep -q ' skipped'; then echo "::error::건너뛴 시험이 있습니다"; exit 1; fi
 
       # 에이전트 셸 가드(main 푸시·강제 푸시·비밀 파일 차단) 규칙
       - name: Agent guard tests
