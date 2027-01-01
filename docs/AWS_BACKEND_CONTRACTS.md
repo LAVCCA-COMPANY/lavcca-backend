@@ -275,6 +275,7 @@ reconcile 이 10분마다 `sweep`(뜬 적 없는 예약 해제, 정산 누락은
 
 큐 설정(템플릿에 넣을 값): 본 큐 `VisibilityTimeout` = dispatcher 제한 시간(30초)의 6배 = **180초**, `RedrivePolicy maxReceiveCount` = **3**
 (= `MAX_RECEIVES`), DLQ 보관 14일. 마지막 수신에서 실패하면 jobs=failed 로 남기고 DLQ 로 — 사용자는 "실패"를 본다.
+RunTask 가 자리 부족·호출 제한으로 거부되면 시도로 세지 않고 `DEFER_SECONDS` 뒤로 미룬다(N-047). 끝은 미룸 한도(`MAX_DEFERS` → retry_later)와 `QUEUED_MAX_SEC` 이 정한다. 간격은 120초 고정이다(PM13200, 점점 늘리지 않는다). 한도가 끝난 고객에게는 `QUEUE_TIMEOUT` "대기 시간이 초과되었습니다."만 보이고 재요청을 권하지 않는다(`retryable: false`). 일일 한도 면제 규칙은 그대로다.
 사용자 취소(0016 뒤): API 가 uploading·queued·retry_later·running → canceled(이전 상태 조건부, 본인 작업만). reconcile 이 최근(RUNNING_MAX_SEC 안) 취소된 작업의 살아 있는 태스크를 StopTask(사유 `lavcca: 사용자 취소`), task_stopped 가 실제 실행분을 정산하고 canceled 는 그대로 둔다. 워커는 최종 기록이 0행이면 같은 시도의 canceled 행에 `llm_cost_usd` 만 남긴다(결과 비공개).
 관리자 재처리(`dispatcher.redrive`, 배포 형태는 PM 승인 후): failed → queued, 승인 기록 필수·기본 dry run·5건·작업당 실행 2회 미만, 이전 오류는 error 에 보존, submitted_at 새로, 새 실행은 새 예약(예산 경로 그대로). DLQ 메시지는 지우지 않는다.
 

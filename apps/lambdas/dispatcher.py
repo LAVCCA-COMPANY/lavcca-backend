@@ -77,6 +77,10 @@ PRINCIPAL_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}\Z")   # internal_principals.pr
 ROLE_ARN_RE = re.compile(r"^arn:aws:iam::\d{12}:role/LavccaSandboxTaskRole[A-Za-z0-9]{0,32}\Z")   # sandbox 태스크 역할만
 from supa import Supabase, config as supa_config
 
+class NoCapacity(RuntimeError):
+    """RunTask 가 자리 부족으로 거부됨(태스크 없음이 확실). 작업 탓이 아니므로 시도로 세지 않고 미룬다(N-047)."""
+
+
 class LaunchUnknown(RuntimeError):
     """RunTask 호출이 응답 없이 끝남 — 태스크가 떴는지 모른다."""
 
@@ -210,12 +214,19 @@ def run_worker(msg: dict, attempt_id: str, principal: str | None = None) -> str:
                                           principal if sandbox else None, msg.get("max_video_sec"))}] + signer},
         )
     except Exception as e:
-        status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode", 0)
+        meta = (getattr(e, "response", None) or {}).get("ResponseMetadata") or {}
+        status = meta.get("HTTPStatusCode", 0)
+        if ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code") == "ThrottlingException":
+            if meta.get("RetryAttempts") and _maybe_launched(job_id):   # SDK 가 안에서 다시 부른 뒤의 답 — 앞 호출이 띄웠을 수 있다
+                raise LaunchUnknown(type(e).__name__) from e
+            raise NoCapacity(f"RunTask 실패: {type(e).__name__}") from e   # 호출 제한·동시 vCPU 한도
         if 400 <= status < 500:
             raise   # 거부됨(권한·파라미터·스로틀) — 태스크는 안 떴다
         raise LaunchUnknown(type(e).__name__) from e
     if r.get("failures") or not r.get("tasks"):
-        raise RuntimeError(f"RunTask 실패: {r.get('failures')}")
+        reasons = [str(f.get("reason") or "") for f in r.get("failures") or []]
+        short = bool(reasons) and not r.get("tasks") and all(x.startswith("RESOURCE:") or "capacity is unavailable" in x.lower() for x in reasons)
+        raise (NoCapacity if short else RuntimeError)(f"RunTask 실패: {r.get('failures')}")
     return r["tasks"][0]["taskArn"]
 
 
@@ -490,6 +501,15 @@ def dispatch(event, context=None):
             print(f"시작: {job_id} → {arn}")
         except LaunchUnknown as e:
             print(f"RunTask 결과 불명({e}) — running 유지, 재시도 안 함(태스크가 없으면 reconcile 이 처리): {job_id}")
+        except NoCapacity as e:
+            print(f"RunTask 자리 부족: {job_id} {e}")
+            _jobs(job_id, "eq.running", {"status": "queued", "error": before}, attempt_id)
+            if not swapped:   # 바꿔 잡은 작업은 자기 메시지가 남아 있다
+                try:
+                    _defer(msg)   # 미룸 한도와 QUEUED_MAX_SEC 이 끝을 정한다
+                except Exception as e2:   # 다시 넣지 못했다 — 원래 메시지를 살려 둔다
+                    print(f"미룸 실패: {job_id} {type(e2).__name__}")
+                    failures.append({"itemIdentifier": rec["messageId"]})
         except Exception as e:
             last = not swapped and int((rec.get("attributes") or {}).get("ApproximateReceiveCount", 1)) >= int(_env("MAX_RECEIVES", "3"))
             if last:
@@ -608,6 +628,14 @@ def live_tasks(job_id: str) -> list:
     startedBy 는 ListTasks 의 유일한 필터여야 한다(ECS 문서 — 다른 필터를 더하면 InvalidParameterException).
     desiredStatus 기본값이 RUNNING 이라 결과는 같다."""
     return _client("ecs").list_tasks(cluster=_env("CLUSTER"), startedBy=f"job-{job_id}").get("taskArns", [])
+
+
+def _maybe_launched(job_id: str) -> bool:
+    """이 작업의 태스크가 떠 있거나, 떠 있는지 알 수 없다."""
+    try:
+        return bool(live_tasks(job_id))
+    except Exception:
+        return True
 
 
 def _replay_lost_stops():

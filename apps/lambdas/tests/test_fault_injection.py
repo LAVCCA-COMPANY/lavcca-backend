@@ -73,7 +73,7 @@ class SimECS:
 
     def run_task(self, **kw):
         if self.fail:
-            return {"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}]}
+            return {"tasks": [], "failures": [{"reason": self.fail if isinstance(self.fail, str) else "MISSING"}]}   # True = 자리 부족이 아닌 거부
         self.started += 1
         arn = f"arn:task/{self.started}"
         cmd = kw["overrides"]["containerOverrides"][0]["command"]
@@ -469,6 +469,96 @@ def test_refused_launch_of_an_older_job_does_not_copy_the_message(world, n):
             w.ecs.tasks[arn]["status"] = "STOPPED"
         w.clock.advance(20)
     assert {j["status"] for j in w.db.jobs.values()} == {"ok"} and w.ecs.started == n and not w.sqs.dlq
+
+
+class _Throttled(Exception):
+    response = {"Error": {"Code": "ThrottlingException"}, "ResponseMetadata": {"HTTPStatusCode": 400}}
+
+
+@pytest.mark.parametrize("why", ["RESOURCE:CPU", "Capacity is unavailable at this time. Please try again later", _Throttled])
+def test_a_capacity_shortage_delays_jobs_and_fails_none(world, monkeypatch, why):
+    """N-047: 20분 동안 자리가 없어도 기다리던 작업이 실패하지 않고, 풀리면 모두 한 번씩 돈다. 예약도 그대로다."""
+    w, real = world, world.ecs.run_task
+    for i in range(6):
+        w.submit(f"j{i}")
+        assert w.db.budget._reserve(w.db.jobs[f"j{i}"])["ok"]
+        w.clock.advance(1)
+    if isinstance(why, str):
+        w.ecs.fail = why
+    else:
+        monkeypatch.setattr(w.ecs, "run_task", lambda **k: (_ for _ in ()).throw(why()))
+    for _ in range(120):
+        w.poll()
+        w.poll()
+        w.clock.advance(10)
+    assert {j["status"] for j in w.db.jobs.values()} == {"queued"} and not w.sqs.dlq and w.ecs.started == 0
+    assert all(w.db.budget.is_open(j) and not w.db.budget.rows(j, "bind") for j in w.db.jobs)
+    w.ecs.fail = False
+    monkeypatch.setattr(w.ecs, "run_task", real)
+    for _ in range(400):
+        w.poll()
+        for t in w.ecs.tasks.values():
+            if t["status"] == "RUNNING":
+                w.db.jobs[t["job_id"]].update(status="ok")
+                t["status"] = "STOPPED"
+        w.clock.advance(20)
+    assert {j["status"] for j in w.db.jobs.values()} == {"ok"} and w.ecs.started == 6 and not w.sqs.dlq
+
+
+@pytest.mark.parametrize("seen,again", [("task", False), ("error", False), ("none", True)])
+def test_a_throttled_answer_after_an_inner_retry_is_not_relaunched_if_a_task_may_exist(world, monkeypatch, seen, again):
+    """SDK 가 한 호출 안에서 다시 부르다가 제한에 걸렸다. 앞 호출이 띄웠거나 확인할 수 없으면 다시 띄우지 않고, 없음이 보일 때만 미룬다."""
+    w, real, listed = world, world.ecs.run_task, world.ecs.list_tasks
+    w.submit("j1")
+    assert w.db.budget._reserve(w.db.jobs["j1"])["ok"]
+
+    class Retried(Exception):
+        response = {"Error": {"Code": "ThrottlingException"}, "ResponseMetadata": {"HTTPStatusCode": 400, "RetryAttempts": 2}}
+    called = []
+
+    def run(**kw):
+        called.append(1)
+        if seen == "task":
+            real(**kw)
+        raise Retried()
+
+    def tasks(**kw):
+        if seen == "error" and called:
+            raise ConnectionError()
+        return listed(**kw)
+    monkeypatch.setattr(w.ecs, "run_task", run)
+    monkeypatch.setattr(w.ecs, "list_tasks", tasks)
+    w.poll()
+    assert w.db.jobs["j1"]["status"] == ("queued" if again else "running") and len(called) == 1
+    assert bool(w.db.budget.rows("j1", "bind")) is not again   # 떴을 수 있으면 예약을 묶어 비용을 놓치지 않는다
+    if not again:
+        assert not w.sqs.msgs
+
+
+@pytest.mark.parametrize("why", ["MISSING", "ATTRIBUTE", "AGENT", "LOCATION", "RESOURCE", "알 수 없는 새 이유"])
+def test_a_refusal_that_is_not_a_shortage_is_not_waited_out(world, why):
+    """설정이 틀린 거부는 기다려도 풀리지 않는다 → 전처럼 정해진 횟수 뒤 실패로 끝난다."""
+    world.submit("j1")
+    assert world.db.budget._reserve(world.db.jobs["j1"])["ok"]
+    world.ecs.fail = why
+    _drain(world, rounds=6, step=VT)
+    assert world.db.jobs["j1"]["status"] == "failed" and not world.db.budget.is_open("j1")
+
+
+def test_a_capacity_shortage_that_never_ends_still_ends_the_job(world, monkeypatch):
+    monkeypatch.setenv("MAX_DEFERS", "2")
+    world.submit("j1")
+    assert world.db.budget._reserve(world.db.jobs["j1"])["ok"]
+    world.ecs.fail = "RESOURCE:CPU"
+    _drain(world, rounds=20, step=VT)
+    assert world.db.jobs["j1"]["status"] == "retry_later" and not world.db.budget.is_open("j1") and not world.sqs.msgs
+
+
+def test_a_capacity_shortage_keeps_the_message_when_the_queue_is_down_too(world, monkeypatch):
+    world.submit("j1")
+    world.ecs.fail = "RESOURCE:CPU"
+    monkeypatch.setattr(world.sqs, "send_message", lambda *a, **k: (_ for _ in ()).throw(ConnectionError()))
+    assert world.poll()["batchItemFailures"] and world.db.jobs["j1"]["status"] == "queued" and len(world.sqs.msgs) == 1
 
 
 def test_canceled_jobs_that_never_ran_do_not_hide_a_running_one(world, monkeypatch):
