@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 
 SAFE_CODE = re.compile(r"[a-z_]{1,64}")
-TERMINAL = {"ok", "partial", "failed", "retry_later"}
+TERMINAL = {"ok", "partial", "failed", "retry_later", "canceled"}
 RANK = {"uploading": 0, "queued": 1, "running": 2, **{t: 3 for t in TERMINAL}}   # 정상 흐름은 앞으로만 간다
 
 
@@ -117,6 +117,7 @@ def smoke(cfg, video: Path, opener=urllib.request.urlopen, sleep=time.sleep, now
             why2, new = login()
             auth = new or auth
             out(f"      re-login {why2}")
+            sleep(poll_sec)   # 재로그인이 통하지 않아도 로그인 요청을 몰아 보내지 않는다(N-102)
             continue
         status = (rows or [{}])[0].get("status") if st == 200 else None
         if status and (not seen or seen[-1] != status):
