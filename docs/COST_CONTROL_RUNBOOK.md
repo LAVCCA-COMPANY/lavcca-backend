@@ -99,6 +99,20 @@ update public.control_flags set active = false, reason = '해제: <사유>', set
 보류가 걸린 원인을 먼저 확인한다.
 - `hold:bucket:<b>`: 정산이 예약의 1.2배를 넘은 작업을 찾는다. 원장의 settle 행 detail에 fargate_sec과 llm_usd가 있다. 대개 엔진 LLM 사용량이 늘었거나 실행 시간이 길었다. 필요하면 §8로 파라미터를 올린다.
 - `hold:program`: 이번 달 전액 정산이 3건 이상이다. task-stopped 로그에서 정산 실패 원인(권한, RPC 오류, 이벤트 누락)을 고친 뒤 해제한다.
+  0032 를 적용한 뒤에는 해제한 시각 다음에 생긴 전액 정산만 다시 센다. `set_at = now()`를 빠뜨리면 다음 정리 때 다시 걸린다.
+  해제 순서: ① 아래 조회가 0건인지 본다. 0건이 아니면 정리 함수가 닫을 때까지(약 105분: 유예 95분 + 정리 주기 10분) 기다렸다 다시 본다. 먼저 풀면 옛 사고분이 "해제 뒤"로 세어져 다시 걸릴 수 있다. 방금 끝난 작업은 정산되는 동안 잠깐 나올 수 있다.
+```sql
+select r.job_id, r.created_at, j.status from public.cost_ledger r left join public.jobs j on j.id = r.job_id
+where r.kind = 'reserve'
+  and not exists (select 1 from public.cost_ledger x where x.job_id = r.job_id and x.seq = r.seq and x.kind = 'release')
+  and (coalesce(j.status, '') not in ('queued', 'running')
+       or exists (select 1 from public.cost_ledger b where b.job_id = r.job_id and b.seq = r.seq and b.kind = 'bind' and b.attempt_id::text is distinct from j.attempt_id::text));
+```
+  ② 0건을 확인한 뒤에만 해제한다. `and active`가 있어 다시 실행해도 기준 시각이 밀리지 않는다.
+```sql
+update public.control_flags set active = false, reason = '해제: <원인·조치>', set_by = 'pm', set_at = now() where key = 'hold:program' and active;
+```
+  그 밖의 보류:
 ```sql
 select * from public.control_flags where active;
 update public.control_flags set active = false, reason = '해제: <원인·조치>', set_by = 'pm', set_at = now() where key = 'hold:bucket:ai_dev';
